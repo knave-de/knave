@@ -394,32 +394,21 @@ fn process_input(event: InputEvent<LibinputInputBackend>, state: &mut Villain) {
         }
         InputEvent::Keyboard { event } => crate::keybinds::handle_keyboard_event(state, event),
         InputEvent::PointerMotion { event } => {
-            let delta = event.delta();
-            state.pointer_location.x += delta.x / state.config.output_scale;
-            state.pointer_location.y += delta.y / state.config.output_scale;
-            state.pointer_location.x = state
-                .pointer_location
-                .x
-                .clamp(0.0, f64::from(state.output_size.w - 1));
-            state.pointer_location.y = state
-                .pointer_location
-                .y
-                .clamp(0.0, f64::from(state.output_size.h - 1));
-            if crate::screenshot::pointer_motion(state) {
-                return;
-            }
-            state.refresh_pointer_motion(event.time().millis());
+            state.handle_relative_pointer_motion(smithay::input::pointer::RelativeMotionEvent {
+                delta: event.delta(),
+                delta_unaccel: event.delta_unaccel(),
+                time: event.time(),
+            });
         }
         InputEvent::PointerMotionAbsolute { event } => {
-            state.pointer_location = (
-                event.x_transformed(state.output_size.w),
-                event.y_transformed(state.output_size.h),
-            )
-                .into();
-            if crate::screenshot::pointer_motion(state) {
-                return;
-            }
-            state.refresh_pointer_motion(event.time().millis());
+            state.handle_absolute_pointer_motion(
+                (
+                    event.x_transformed(state.output_size.w),
+                    event.y_transformed(state.output_size.h),
+                )
+                    .into(),
+                event.time(),
+            );
         }
         InputEvent::PointerButton { event } => {
             if crate::screenshot::pointer_button(
@@ -589,26 +578,21 @@ impl smithay::wayland::virtual_pointer::VirtualPointerHandler for Villain {
         use smithay::backend::input::{AbsolutePositionEvent, Event, PointerButtonEvent};
         match event {
             InputEvent::PointerMotion { event } => {
-                let delta = event.delta();
-                self.pointer_location.x = (self.pointer_location.x
-                    + delta.x / self.config.output_scale)
-                    .clamp(0.0, f64::from(self.output_size.w - 1));
-                self.pointer_location.y = (self.pointer_location.y
-                    + delta.y / self.config.output_scale)
-                    .clamp(0.0, f64::from(self.output_size.h - 1));
-                if !crate::screenshot::pointer_motion(self) {
-                    self.refresh_pointer_motion(event.time().millis());
-                }
+                self.handle_relative_pointer_motion(smithay::input::pointer::RelativeMotionEvent {
+                    delta: event.delta(),
+                    delta_unaccel: event.delta_unaccel(),
+                    time: event.time(),
+                });
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                self.pointer_location = (
-                    event.x_transformed(self.output_size.w),
-                    event.y_transformed(self.output_size.h),
-                )
-                    .into();
-                if !crate::screenshot::pointer_motion(self) {
-                    self.refresh_pointer_motion(event.time().millis());
-                }
+                self.handle_absolute_pointer_motion(
+                    (
+                        event.x_transformed(self.output_size.w),
+                        event.y_transformed(self.output_size.h),
+                    )
+                        .into(),
+                    event.time(),
+                );
             }
             InputEvent::PointerButton { event } => {
                 let time = event.time().millis();

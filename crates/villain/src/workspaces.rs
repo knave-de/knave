@@ -2381,18 +2381,25 @@ impl Villain {
     pub(crate) fn input_window_at_pointer(
         &self,
     ) -> Option<(Window, Point<i32, smithay::utils::Logical>)> {
+        self.input_window_at(self.pointer_location)
+    }
+
+    fn input_window_at(
+        &self,
+        location: Point<f64, smithay::utils::Logical>,
+    ) -> Option<(Window, Point<i32, smithay::utils::Logical>)> {
         if self.timed_workspace_motion() {
             return None;
         }
         // Match rendered bounds while a client retains an old or oversized buffer.
+        let pointer_location = location;
         let layout = self.workspace_layout(self.active_workspace);
         for window in self.space.elements().rev() {
             let location = self.space.element_location(window)?;
             let origin = Self::pointer_origin(window, location);
-            let Some((surface, _)) = window.surface_under(
-                self.pointer_location - origin.to_f64(),
-                WindowSurfaceType::ALL,
-            ) else {
+            let Some((surface, _)) =
+                window.surface_under(pointer_location - origin.to_f64(), WindowSurfaceType::ALL)
+            else {
                 continue;
             };
             let rect = layout
@@ -2405,7 +2412,7 @@ impl Villain {
                     .last();
             if root == Self::window_surface(window) {
                 let (_, _, frame, radii) = self.input_shape(window, rect);
-                if !crate::appearance::rounded_contains(frame, radii, self.pointer_location) {
+                if !crate::appearance::rounded_contains(frame, radii, pointer_location) {
                     continue;
                 }
             }
@@ -2559,11 +2566,15 @@ impl Villain {
 
     pub fn refresh_pointer_and_focus(&mut self, time: u32) {
         self.request_repaint();
-        self.refresh_pointer_surface(time);
+        let focus = self.pointer_focus_at(self.pointer_location);
+        self.send_pointer_motion(focus.clone(), time);
         if !self.pointer.is_grabbed() {
             self.focus_window_at_pointer();
             // Raising a floating family can expose a dialog under the cursor.
-            self.refresh_pointer_surface(time);
+            let raised_focus = self.pointer_focus_at(self.pointer_location);
+            if raised_focus != focus {
+                self.send_pointer_motion(raised_focus, time);
+            }
         }
     }
 
@@ -2578,40 +2589,55 @@ impl Villain {
         }
     }
 
-    pub fn refresh_pointer_surface(&mut self, time: u32) {
-        let hit = self.input_window_at_pointer();
-        let focus = if self.host_focused {
-            self.layer_under_pointer(true)
+    pub(crate) fn pointer_focus_at(
+        &self,
+        location: Point<f64, smithay::utils::Logical>,
+    ) -> Option<crate::pointer_capture::SurfaceFocus> {
+        if self.host_focused {
+            self.layer_at(location, true)
                 .map(|(surface, origin, _)| (surface, origin))
                 .or_else(|| {
-                    hit.and_then(|(window, origin)| {
+                    self.input_window_at(location).and_then(|(window, origin)| {
                         window
-                            .surface_under(
-                                self.pointer_location - origin.to_f64(),
-                                WindowSurfaceType::ALL,
-                            )
+                            .surface_under(location - origin.to_f64(), WindowSurfaceType::ALL)
                             .map(|(surface, location)| {
                                 (surface, location.to_f64() + origin.to_f64())
                             })
                     })
                 })
                 .or_else(|| {
-                    self.layer_under_pointer(false)
+                    self.layer_at(location, false)
                         .map(|(surface, origin, _)| (surface, origin))
                 })
         } else {
             None
-        };
+        }
+    }
+
+    pub fn refresh_pointer_surface(&mut self, time: u32) {
+        let focus = self.pointer_focus_at(self.pointer_location);
+        self.send_pointer_motion(focus, time);
+    }
+
+    fn send_pointer_motion(
+        &mut self,
+        focus: Option<crate::pointer_capture::SurfaceFocus>,
+        time: u32,
+    ) {
         let pointer = self.pointer.clone();
+        if self.pointer_locked_at(focus.as_ref()) {
+            return;
+        }
         pointer.motion(
             self,
-            focus,
+            focus.clone(),
             &MotionEvent {
                 location: self.pointer_location,
                 serial: SERIAL_COUNTER.next_serial(),
                 time: smithay::backend::input::InputTime::from_millis(time),
             },
         );
+        self.activate_pointer_constraint(focus.as_ref());
         pointer.frame(self);
         if std::mem::take(&mut self.interaction_cleanup_pending) {
             self.release_pointer_buttons();

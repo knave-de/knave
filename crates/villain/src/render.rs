@@ -132,15 +132,14 @@ pub fn init_winit(
                 crate::keybinds::handle_keyboard_event(state, event);
             }
             WinitEvent::Input(InputEvent::PointerMotionAbsolute { event }) => {
-                state.pointer_location = (
-                    event.x() / state.config.output_scale,
-                    event.y() / state.config.output_scale,
-                )
-                    .into();
-                if crate::screenshot::pointer_motion(state) {
-                    return;
-                }
-                state.refresh_pointer_motion(event.time().millis());
+                state.handle_absolute_pointer_motion(
+                    (
+                        event.x() / state.config.output_scale,
+                        event.y() / state.config.output_scale,
+                    )
+                        .into(),
+                    event.time(),
+                );
             }
             WinitEvent::Input(InputEvent::PointerButton { event }) => {
                 if crate::screenshot::pointer_button(
