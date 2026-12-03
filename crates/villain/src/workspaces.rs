@@ -1510,15 +1510,19 @@ impl Villain {
         if !self.ensure_workspace_exists(index) {
             return;
         }
-        let source = self.active_workspace;
-        self.switch_workspace_immediate(index);
-        if source != index {
-            self.start_workspace_motion(source, index, direction);
-        }
+        self.switch_workspace_with_motion(index, Some(direction));
         self.trim_dynamic_workspaces();
     }
 
     pub(crate) fn switch_workspace_immediate(&mut self, index: usize) {
+        self.switch_workspace_with_motion(index, None);
+    }
+
+    fn switch_workspace_with_motion(
+        &mut self,
+        index: usize,
+        direction: Option<crate::workspace_navigation::Direction>,
+    ) {
         self.cancel_swipe(0);
         if !self.ensure_workspace_exists(index) {
             return;
@@ -1541,10 +1545,18 @@ impl Villain {
             self.space.unmap_elem(&window);
             Self::set_activated(&window, false);
         }
-        if index != self.active_workspace {
-            self.last_workspace = Some(self.active_workspace);
+        let source = self.active_workspace;
+        if index != source {
+            self.last_workspace = Some(source);
         }
         self.active_workspace = index;
+        // Suppress window hit testing during relayout so a destination client
+        // cannot acquire and immediately lose pointer capture as motion starts.
+        if source != index
+            && let Some(direction) = direction
+        {
+            self.start_workspace_motion(source, index, direction);
+        }
         self.relayout_active_workspace();
     }
 
