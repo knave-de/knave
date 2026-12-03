@@ -172,7 +172,7 @@ fn native_wayland_pointer_lock_probe() {
             &surface,
             &pointer,
             None,
-            zwp_pointer_constraints_v1::Lifetime::Oneshot,
+            zwp_pointer_constraints_v1::Lifetime::Persistent,
             &qh,
             locked.clone(),
         );
@@ -206,6 +206,42 @@ fn native_wayland_pointer_lock_probe() {
             assert_eq!(state.pointer_location, center.to_f64())
         });
 
+        inspect(&sender, |state| state.release_pointer_buttons());
+        queue.roundtrip(&mut client).unwrap();
+        assert!(
+            *locked.lock().unwrap(),
+            "idle button cleanup dropped pointer lock"
+        );
+        assert!(
+            client.pointer_positions.is_empty(),
+            "idle cleanup sent position events"
+        );
+
+        inspect(&sender, |state| state.switch_workspace_immediate(1));
+        queue.roundtrip(&mut client).unwrap();
+        assert!(
+            !*locked.lock().unwrap(),
+            "leaving the workspace must unlock"
+        );
+        inspect(&sender, |state| state.switch_workspace_immediate(0));
+        queue.roundtrip(&mut client).unwrap();
+        assert!(
+            *locked.lock().unwrap(),
+            "returning must reactivate the persistent lock"
+        );
+        client.pointer_positions.clear();
+        input.motion(7, -4.0, 3.0);
+        input.frame();
+        queue.roundtrip(&mut client).unwrap();
+        assert_eq!(
+            std::mem::take(&mut *deltas.lock().unwrap()),
+            [(-4.0, 3.0, -4.0, 3.0)]
+        );
+        assert!(
+            client.pointer_positions.is_empty(),
+            "position events after relock"
+        );
+
         let hint = (initial_local.0 + 16.0, initial_local.1 + 8.0);
         let hinted_position = center.to_f64() + smithay::utils::Point::from((16.0, 8.0));
         lock.set_cursor_position_hint(hint.0, hint.1);
@@ -229,7 +265,7 @@ fn native_wayland_pointer_lock_probe() {
         );
 
         client.pointer_positions.clear();
-        input.motion(7, 2.0, -1.0);
+        input.motion(8, 2.0, -1.0);
         input.frame();
         queue.roundtrip(&mut client).unwrap();
         assert_eq!(client.pointer_positions, [(hint.0 + 2.0, hint.1 - 1.0)]);

@@ -62,9 +62,10 @@ impl Villain {
     pub(crate) fn handle_relative_pointer_motion(&mut self, event: RelativeMotionEvent) {
         let pointer = self.pointer.clone();
         if self.host_focused && !self.screenshot.intercepting_pointer() {
-            // Smithay delivers relative motion to the existing pointer focus.
-            // The absolute update below picks the new focus after movement.
-            pointer.relative_motion(self, None, &event);
+            // Smithay also uses this target to restore focus when a grab ends.
+            // A locked pointer skips the absolute update that normally sets it.
+            let focus = self.pointer_focus_at(self.pointer_location);
+            pointer.relative_motion(self, focus, &event);
         }
         let scale = self.config.output_scale;
         let location =

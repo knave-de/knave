@@ -2555,11 +2555,13 @@ impl Villain {
                 },
             );
         }
-        pointer.unset_grab(
-            self,
-            SERIAL_COUNTER.next_serial(),
-            smithay::backend::input::InputTime::now(),
-        );
+        if pointer.is_grabbed() {
+            pointer.unset_grab(
+                self,
+                SERIAL_COUNTER.next_serial(),
+                smithay::backend::input::InputTime::now(),
+            );
+        }
         pointer.frame(self);
     }
     pub fn refresh_pointer(&mut self, time: u32) {
