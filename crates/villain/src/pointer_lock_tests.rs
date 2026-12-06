@@ -269,6 +269,17 @@ fn native_wayland_pointer_lock_probe() {
         input.frame();
         queue.roundtrip(&mut client).unwrap();
         assert_eq!(client.pointer_positions, [(hint.0 + 2.0, hint.1 - 1.0)]);
+
+        client.pointer_positions.clear();
+        for _ in 0..5 {
+            surface.damage(0, 0, WIDTH, HEIGHT);
+            surface.commit();
+            queue.roundtrip(&mut client).unwrap();
+        }
+        assert!(
+            client.pointer_positions.is_empty(),
+            "stationary client commits emitted absolute pointer motion"
+        );
     });
 
     let deadline = Instant::now() + Duration::from_secs(10);

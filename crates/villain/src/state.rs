@@ -131,6 +131,7 @@ pub struct Villain {
     pub seat: smithay::input::Seat<Self>,
     pub keyboard: KeyboardHandle<Self>,
     pub pointer: smithay::input::pointer::PointerHandle<Self>,
+    pub(crate) last_pointer_motion_focus: Option<crate::pointer_capture::SurfaceFocus>,
     pub pointer_location: smithay::utils::Point<f64, smithay::utils::Logical>,
     pub cursor: CursorState,
     pub workspaces: Vec<Workspace>,
@@ -299,6 +300,7 @@ impl Villain {
             seat,
             keyboard,
             pointer,
+            last_pointer_motion_focus: None,
             pointer_location: (0.0, 0.0).into(),
             cursor: CursorState::new(),
             workspaces: std::iter::repeat_with(Workspace::default)

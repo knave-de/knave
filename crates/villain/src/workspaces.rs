@@ -2664,15 +2664,26 @@ impl Villain {
         if self.pointer_locked_at(focus.as_ref()) {
             return;
         }
-        pointer.motion(
-            self,
-            focus.clone(),
-            &MotionEvent {
-                location: self.pointer_location,
-                serial: SERIAL_COUNTER.next_serial(),
-                time: smithay::backend::input::InputTime::from_millis(time),
-            },
-        );
+        let grabbed = pointer.is_grabbed();
+        let focused_surface = focus.as_ref().map(|(surface, _)| surface);
+        // A commit may refresh hit testing without moving the pointer.
+        // Repeating absolute motion can undo an X11 client's cursor warp.
+        if grabbed
+            || self.last_pointer_motion_focus != focus
+            || pointer.current_location() != self.pointer_location
+            || pointer.current_focus().as_ref() != focused_surface
+        {
+            pointer.motion(
+                self,
+                focus.clone(),
+                &MotionEvent {
+                    location: self.pointer_location,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: smithay::backend::input::InputTime::from_millis(time),
+                },
+            );
+        }
+        self.last_pointer_motion_focus = if grabbed { None } else { focus.clone() };
         self.activate_pointer_constraint(focus.as_ref());
         pointer.frame(self);
         if std::mem::take(&mut self.interaction_cleanup_pending) {
