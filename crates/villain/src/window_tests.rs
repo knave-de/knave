@@ -1717,13 +1717,13 @@ delegate_noop!(Client: ignore ZwpVirtualKeyboardV1);
 /// A wtype-style Ctrl+V reaches the focused client under the virtual
 /// keyboard's own keymap and modifiers, and the seat keymap comes back.
 fn virtual_keyboard_keymap_and_modifiers_reach_focused_client() {
-    // Like wtype: keycode 1 (xkb 9) is `v`, so the seat keymap reads it as Escape.
+    // wtype's keymap: keycode 1 (xkb 9) is `v`, so the seat keymap reads it
+    // as Escape, and it is the keymap's only and highest key.
     const VIRTUAL_KEYMAP: &str = "xkb_keymap {\n\
-        xkb_keycodes \"(unnamed)\" { minimum = 8; maximum = 255; <K1> = 9; <LCTL> = 37; };\n\
+        xkb_keycodes \"(unnamed)\" { minimum = 8; maximum = 10; <K1> = 9; };\n\
         xkb_types \"(unnamed)\" { include \"complete\" };\n\
         xkb_compatibility \"(unnamed)\" { include \"complete\" };\n\
-        xkb_symbols \"(unnamed)\" { key <K1> { [ v ] }; key <LCTL> { [ Control_L ] }; \
-        modifier_map Control { <LCTL> }; };\n\
+        xkb_symbols \"(unnamed)\" { key <K1> { [ v ] }; };\n\
         };\n";
     const CONTROL_MASK: u32 = 1 << 2;
 
@@ -1820,6 +1820,22 @@ fn virtual_keyboard_keymap_and_modifiers_reach_focused_client() {
                 .iter()
                 .position(|event| matches!(event, KeyboardLog::Keymap(k) if k.contains("<K1>")))
                 .expect("the virtual keymap reaches the client");
+            let KeyboardLog::Keymap(source) = &log[keymap] else {
+                unreachable!()
+            };
+            use smithay::input::keyboard::xkb;
+            let sent = xkb::Keymap::new_from_string(
+                &xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
+                source.trim_end_matches('\0').to_owned(),
+                xkb::KEYMAP_FORMAT_TEXT_V1,
+                xkb::KEYMAP_COMPILE_NO_FLAGS,
+            )
+            .expect("the client can compile the virtual keymap");
+            // GTK3 and XWayland skip the highest keycode when matching shortcuts.
+            assert!(
+                sent.max_keycode().raw() > 9,
+                "`v` must not be the highest keycode"
+            );
             let ctrl = log
                 .iter()
                 .position(|event| *event == KeyboardLog::Modifiers(CONTROL_MASK))
