@@ -1155,8 +1155,10 @@ impl Villain {
             {
                 tracing::warn!(%error, "could not update X11 maximized state");
             }
-            let geometry = Rectangle::new(location, size);
-            if surface.geometry() != geometry
+            // Layout rects are visible client geometry; CSD toolkits draw
+            // `_GTK_FRAME_EXTENTS` shadows outside it inside the X window.
+            let geometry = Rectangle::new(location, size) + surface.frame_extents();
+            if surface.last_configure() != geometry
                 && let Err(error) = surface.configure(geometry)
             {
                 tracing::warn!(%error, window = surface.window_id(), "could not configure X11 window");
