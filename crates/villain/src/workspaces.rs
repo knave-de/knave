@@ -1550,8 +1550,8 @@ impl Villain {
             self.last_workspace = Some(source);
         }
         self.active_workspace = index;
-        // Suppress window hit testing during relayout so a destination client
-        // cannot acquire and immediately lose pointer capture as motion starts.
+        // Start the transition before relayout so pointer focus is selected
+        // once with the destination workspace's input policy.
         if source != index
             && let Some(direction) = direction
         {
@@ -2237,6 +2237,20 @@ impl Villain {
         if remember {
             self.remember_focused_window(window);
         }
+        // Wine may confine or recenter the cursor immediately on X11 FocusIn.
+        // During a workspace slide the destination has no pointer target yet.
+        if self.workspace_motion.active()
+            && matches!(surface, KeyboardFocus::X11(_))
+            && self.workspaces[index].fullscreen == Some(id)
+            && self.exclusive_layer_focus().is_none()
+        {
+            if self.keyboard.current_focus().is_some() {
+                self.keyboard
+                    .clone()
+                    .set_focus(self, None, SERIAL_COUNTER.next_serial());
+            }
+            return true;
+        }
         for entry in &self.workspaces[self.active_workspace].windows {
             Self::set_activated(&entry.window, entry.window == *window);
         }
@@ -2400,13 +2414,21 @@ impl Villain {
         &self,
         location: Point<f64, smithay::utils::Logical>,
     ) -> Option<(Window, Point<i32, smithay::utils::Logical>)> {
-        if self.timed_workspace_motion() {
+        let animating = self.timed_workspace_motion();
+        let fullscreen = self.workspaces[self.active_workspace].fullscreen;
+        if animating && (!self.workspace_motion.active() || fullscreen.is_none()) {
             return None;
         }
         // Match rendered bounds while a client retains an old or oversized buffer.
         let pointer_location = location;
         let layout = self.workspace_layout(self.active_workspace);
         for window in self.space.elements().rev() {
+            // Let XWayland process pointer enter during the slide, before
+            // giving the fullscreen client X11 keyboard focus on completion.
+            if animating && (window.x11_surface().is_none() || self.window_id(window) != fullscreen)
+            {
+                continue;
+            }
             let location = self.space.element_location(window)?;
             let origin = Self::pointer_origin(window, location);
             let Some((surface, _)) =
