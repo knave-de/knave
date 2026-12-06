@@ -59,9 +59,14 @@ impl Villain {
                     .as_ref()
                     .is_none_or(|parent| self.space.element_location(parent).is_some())
             {
-                let geometry = entry.window.x11_surface().unwrap().geometry();
-                self.space
-                    .map_element(entry.window.clone(), geometry.loc, false);
+                // X11 positions the window origin; Space positions its visible
+                // geometry, which is inset by any client frame extents.
+                let origin = entry.window.x11_surface().unwrap().last_configure().loc;
+                self.space.map_element(
+                    entry.window.clone(),
+                    origin + entry.window.geometry().loc,
+                    false,
+                );
             }
         }
     }
@@ -264,7 +269,7 @@ impl XwmHandler for Villain {
             return;
         }
 
-        let mut geometry = window.geometry();
+        let mut geometry = window.last_configure();
         geometry.loc.x = x.unwrap_or(geometry.loc.x);
         geometry.loc.y = y.unwrap_or(geometry.loc.y);
         geometry.size.w = width
@@ -837,7 +842,7 @@ mod tests {
             assert_eq!(typed, Some(expected), "key reached the wrong X11 window");
         }
         // A configure event from a hidden popup must not remap it or steal focus.
-        conn.configure_window(popup, &ConfigureWindowAux::new().x(20))
+        conn.configure_window(popup, &ConfigureWindowAux::new().x(20).y(30))
             .unwrap();
         conn.flush().unwrap();
         pump_until(&mut event_loop, &mut state, |state| {
@@ -846,10 +851,9 @@ mod tests {
                 .unwrap()
                 .x11_surface()
                 .unwrap()
-                .geometry()
+                .last_configure()
                 .loc
-                .x
-                == 20
+                == (20, 30).into()
         });
         assert!(
             state
@@ -861,6 +865,15 @@ mod tests {
             conn.get_input_focus().unwrap().reply().unwrap().focus,
             first
         );
+        // Menus render at their X11 position, not at the output origin.
+        state.switch_workspace(4);
+        let popup_window = state.window_for_x11_id(popup).unwrap();
+        assert_eq!(
+            state.space.element_location(&popup_window).unwrap() - popup_window.geometry().loc,
+            (20, 30).into()
+        );
+        state.switch_workspace(0);
+        state.display_handle.flush_clients().unwrap();
         // A background app can create a popup after we switch away.
         let late_popup = create(true, Some(second), false);
         pump_until(&mut event_loop, &mut state, |state| {
@@ -942,7 +955,7 @@ mod tests {
                 .unwrap()
                 .x11_surface()
                 .unwrap()
-                .geometry()
+                .last_configure()
                 .size
                 == (300, 200).into()
         });
