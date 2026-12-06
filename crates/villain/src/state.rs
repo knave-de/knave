@@ -132,6 +132,7 @@ pub struct Villain {
     pub seat: smithay::input::Seat<Self>,
     pub keyboard: KeyboardHandle<Self>,
     pub pointer: smithay::input::pointer::PointerHandle<Self>,
+    pub(crate) last_pointer_motion_focus: Option<crate::pointer_capture::SurfaceFocus>,
     pub pointer_location: smithay::utils::Point<f64, smithay::utils::Logical>,
     pub cursor: CursorState,
     pub workspaces: Vec<Workspace>,
@@ -212,6 +213,12 @@ impl Villain {
 
         crate::capture::init(&display_handle);
         smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(&display_handle);
+        smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(
+            &display_handle,
+        );
+        smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(
+            &display_handle,
+        );
         Self {
             foreign_toplevel_state:
                 smithay::wayland::foreign_toplevel_list::ForeignToplevelListState::new::<Self>(
@@ -295,6 +302,7 @@ impl Villain {
             seat,
             keyboard,
             pointer,
+            last_pointer_motion_focus: None,
             pointer_location: (0.0, 0.0).into(),
             cursor: CursorState::new(),
             workspaces: std::iter::repeat_with(Workspace::default)
@@ -463,8 +471,6 @@ impl SeatHandler for Villain {
 impl smithay::input::tablet::TabletSeatHandler for Villain {
     type ToolFocus = smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 }
-
-impl smithay::wayland::pointer_constraints::PointerConstraintsHandler for Villain {}
 
 /// Data attached to each connected client.
 ///

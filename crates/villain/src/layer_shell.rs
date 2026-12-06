@@ -237,6 +237,14 @@ impl Villain {
         &self,
         upper: bool,
     ) -> Option<(WlSurface, Point<f64, Logical>, Option<KeyboardFocus>)> {
+        self.layer_at(self.pointer_location, upper)
+    }
+
+    pub(crate) fn layer_at(
+        &self,
+        location: Point<f64, Logical>,
+        upper: bool,
+    ) -> Option<(WlSurface, Point<f64, Logical>, Option<KeyboardFocus>)> {
         let kinds = if upper {
             [Layer::Overlay, Layer::Top]
         } else {
@@ -254,7 +262,7 @@ impl Villain {
                     }
                     let origin = map.layer_geometry(layer)?.loc.to_f64();
                     if let Some((surface, offset)) =
-                        layer.surface_under(self.pointer_location - origin, WindowSurfaceType::ALL)
+                        layer.surface_under(location - origin, WindowSurfaceType::ALL)
                     {
                         let keyboard = layer
                             .can_receive_keyboard_focus()

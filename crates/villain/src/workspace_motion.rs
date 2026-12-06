@@ -112,6 +112,7 @@ impl Villain {
             self.workspace_motion.tracks.clear();
             self.request_repaint();
             self.refresh_pointer_surface(0);
+            self.restore_active_workspace_focus();
         }
         self.retire_motion_timer();
         self.trim_dynamic_workspaces();
@@ -183,6 +184,7 @@ impl Villain {
                     state.workspace_motion.timer = None;
                     state.trim_dynamic_workspaces();
                     state.refresh_pointer_surface(0);
+                    state.restore_active_workspace_focus();
                     TimeoutAction::Drop
                 }
             }) {
@@ -192,6 +194,7 @@ impl Villain {
                 self.workspace_motion.tracks.clear();
                 self.stop_swipe_visual();
                 self.refresh_pointer_surface(0);
+                self.restore_active_workspace_focus();
                 self.request_repaint();
             }
         }

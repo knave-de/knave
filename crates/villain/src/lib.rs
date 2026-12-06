@@ -23,6 +23,7 @@ mod layer_shell;
 mod motion;
 mod night_light;
 mod overview_render;
+mod pointer_capture;
 mod preview;
 mod render;
 mod screenshot;

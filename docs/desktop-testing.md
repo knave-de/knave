@@ -219,3 +219,25 @@ four hover controls, repeated float/tile actions, and compositor resource
 counts. Inspect the client-header and hover screenshots, and use the saved MP4
 and assertions to review the interaction. Wayland protocol tests separately
 cover CSD/SSD negotiation and the XWayland tests cover Motif hints.
+
+## Native Wayland pointer-lock probe
+
+Run the headless Villain probe with a private runtime and configuration directory:
+
+```sh
+(
+    run=$(mktemp -d)
+    trap 'rm -rf "$run"' EXIT
+    XDG_RUNTIME_DIR="$run" XDG_CONFIG_HOME="$run/config" \
+        cargo test --locked -p villain native_wayland_pointer_lock_probe -- --ignored --nocapture
+)
+```
+
+The probe maps one native Wayland window and uses virtual input to check
+ordinary pointer delivery before requesting a lock. It then checks that the
+lock activates, motion deltas reach the client with a stationary cursor and no
+absolute motion events, and unlocking applies the cursor-position hint without
+a nonzero relative delta. Builds without the two required globals fail with
+both missing interface names. The probe exercises Villain's Wayland client and
+virtual input paths. Physical devices, XWayland, and Proton require separate
+verification.

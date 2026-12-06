@@ -1510,15 +1510,19 @@ impl Villain {
         if !self.ensure_workspace_exists(index) {
             return;
         }
-        let source = self.active_workspace;
-        self.switch_workspace_immediate(index);
-        if source != index {
-            self.start_workspace_motion(source, index, direction);
-        }
+        self.switch_workspace_with_motion(index, Some(direction));
         self.trim_dynamic_workspaces();
     }
 
     pub(crate) fn switch_workspace_immediate(&mut self, index: usize) {
+        self.switch_workspace_with_motion(index, None);
+    }
+
+    fn switch_workspace_with_motion(
+        &mut self,
+        index: usize,
+        direction: Option<crate::workspace_navigation::Direction>,
+    ) {
         self.cancel_swipe(0);
         if !self.ensure_workspace_exists(index) {
             return;
@@ -1541,10 +1545,18 @@ impl Villain {
             self.space.unmap_elem(&window);
             Self::set_activated(&window, false);
         }
-        if index != self.active_workspace {
-            self.last_workspace = Some(self.active_workspace);
+        let source = self.active_workspace;
+        if index != source {
+            self.last_workspace = Some(source);
         }
         self.active_workspace = index;
+        // Start the transition before relayout so pointer focus is selected
+        // once with the destination workspace's input policy.
+        if source != index
+            && let Some(direction) = direction
+        {
+            self.start_workspace_motion(source, index, direction);
+        }
         self.relayout_active_workspace();
     }
 
@@ -2225,6 +2237,20 @@ impl Villain {
         if remember {
             self.remember_focused_window(window);
         }
+        // Wine may confine or recenter the cursor immediately on X11 FocusIn.
+        // During a workspace slide the destination has no pointer target yet.
+        if self.workspace_motion.active()
+            && matches!(surface, KeyboardFocus::X11(_))
+            && self.workspaces[index].fullscreen == Some(id)
+            && self.exclusive_layer_focus().is_none()
+        {
+            if self.keyboard.current_focus().is_some() {
+                self.keyboard
+                    .clone()
+                    .set_focus(self, None, SERIAL_COUNTER.next_serial());
+            }
+            return true;
+        }
         for entry in &self.workspaces[self.active_workspace].windows {
             Self::set_activated(&entry.window, entry.window == *window);
         }
@@ -2381,18 +2407,33 @@ impl Villain {
     pub(crate) fn input_window_at_pointer(
         &self,
     ) -> Option<(Window, Point<i32, smithay::utils::Logical>)> {
-        if self.timed_workspace_motion() {
+        self.input_window_at(self.pointer_location)
+    }
+
+    fn input_window_at(
+        &self,
+        location: Point<f64, smithay::utils::Logical>,
+    ) -> Option<(Window, Point<i32, smithay::utils::Logical>)> {
+        let animating = self.timed_workspace_motion();
+        let fullscreen = self.workspaces[self.active_workspace].fullscreen;
+        if animating && (!self.workspace_motion.active() || fullscreen.is_none()) {
             return None;
         }
         // Match rendered bounds while a client retains an old or oversized buffer.
+        let pointer_location = location;
         let layout = self.workspace_layout(self.active_workspace);
         for window in self.space.elements().rev() {
+            // Let XWayland process pointer enter during the slide, before
+            // giving the fullscreen client X11 keyboard focus on completion.
+            if animating && (window.x11_surface().is_none() || self.window_id(window) != fullscreen)
+            {
+                continue;
+            }
             let location = self.space.element_location(window)?;
             let origin = Self::pointer_origin(window, location);
-            let Some((surface, _)) = window.surface_under(
-                self.pointer_location - origin.to_f64(),
-                WindowSurfaceType::ALL,
-            ) else {
+            let Some((surface, _)) =
+                window.surface_under(pointer_location - origin.to_f64(), WindowSurfaceType::ALL)
+            else {
                 continue;
             };
             let rect = layout
@@ -2405,7 +2446,7 @@ impl Villain {
                     .last();
             if root == Self::window_surface(window) {
                 let (_, _, frame, radii) = self.input_shape(window, rect);
-                if !crate::appearance::rounded_contains(frame, radii, self.pointer_location) {
+                if !crate::appearance::rounded_contains(frame, radii, pointer_location) {
                     continue;
                 }
             }
@@ -2536,11 +2577,13 @@ impl Villain {
                 },
             );
         }
-        pointer.unset_grab(
-            self,
-            SERIAL_COUNTER.next_serial(),
-            smithay::backend::input::InputTime::now(),
-        );
+        if pointer.is_grabbed() {
+            pointer.unset_grab(
+                self,
+                SERIAL_COUNTER.next_serial(),
+                smithay::backend::input::InputTime::now(),
+            );
+        }
         pointer.frame(self);
     }
     pub fn refresh_pointer(&mut self, time: u32) {
@@ -2559,11 +2602,15 @@ impl Villain {
 
     pub fn refresh_pointer_and_focus(&mut self, time: u32) {
         self.request_repaint();
-        self.refresh_pointer_surface(time);
+        let focus = self.pointer_focus_at(self.pointer_location);
+        self.send_pointer_motion(focus.clone(), time);
         if !self.pointer.is_grabbed() {
             self.focus_window_at_pointer();
             // Raising a floating family can expose a dialog under the cursor.
-            self.refresh_pointer_surface(time);
+            let raised_focus = self.pointer_focus_at(self.pointer_location);
+            if raised_focus != focus {
+                self.send_pointer_motion(raised_focus, time);
+            }
         }
     }
 
@@ -2578,40 +2625,66 @@ impl Villain {
         }
     }
 
-    pub fn refresh_pointer_surface(&mut self, time: u32) {
-        let hit = self.input_window_at_pointer();
-        let focus = if self.host_focused {
-            self.layer_under_pointer(true)
+    pub(crate) fn pointer_focus_at(
+        &self,
+        location: Point<f64, smithay::utils::Logical>,
+    ) -> Option<crate::pointer_capture::SurfaceFocus> {
+        if self.host_focused {
+            self.layer_at(location, true)
                 .map(|(surface, origin, _)| (surface, origin))
                 .or_else(|| {
-                    hit.and_then(|(window, origin)| {
+                    self.input_window_at(location).and_then(|(window, origin)| {
                         window
-                            .surface_under(
-                                self.pointer_location - origin.to_f64(),
-                                WindowSurfaceType::ALL,
-                            )
+                            .surface_under(location - origin.to_f64(), WindowSurfaceType::ALL)
                             .map(|(surface, location)| {
                                 (surface, location.to_f64() + origin.to_f64())
                             })
                     })
                 })
                 .or_else(|| {
-                    self.layer_under_pointer(false)
+                    self.layer_at(location, false)
                         .map(|(surface, origin, _)| (surface, origin))
                 })
         } else {
             None
-        };
+        }
+    }
+
+    pub fn refresh_pointer_surface(&mut self, time: u32) {
+        let focus = self.pointer_focus_at(self.pointer_location);
+        self.send_pointer_motion(focus, time);
+    }
+
+    fn send_pointer_motion(
+        &mut self,
+        focus: Option<crate::pointer_capture::SurfaceFocus>,
+        time: u32,
+    ) {
         let pointer = self.pointer.clone();
-        pointer.motion(
-            self,
-            focus,
-            &MotionEvent {
-                location: self.pointer_location,
-                serial: SERIAL_COUNTER.next_serial(),
-                time: smithay::backend::input::InputTime::from_millis(time),
-            },
-        );
+        if self.pointer_locked_at(focus.as_ref()) {
+            return;
+        }
+        let grabbed = pointer.is_grabbed();
+        let focused_surface = focus.as_ref().map(|(surface, _)| surface);
+        // A commit may refresh hit testing without moving the pointer.
+        // Repeating absolute motion can undo an X11 client's cursor warp.
+        if grabbed
+            || self.last_pointer_motion_focus != focus
+            || pointer.current_location() != self.pointer_location
+            || pointer.current_focus().as_ref() != focused_surface
+        {
+            pointer.motion(
+                self,
+                focus.clone(),
+                &MotionEvent {
+                    location: self.pointer_location,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: smithay::backend::input::InputTime::from_millis(time),
+                },
+            );
+        }
+        self.last_pointer_motion_focus = if grabbed { None } else { focus.clone() };
+        self.activate_pointer_constraint(focus.as_ref());
         pointer.frame(self);
         if std::mem::take(&mut self.interaction_cleanup_pending) {
             self.release_pointer_buttons();

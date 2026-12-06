@@ -2225,3 +2225,6 @@ fn xdg_decoration_negotiation_and_geometry() {
     }
     thread.join().unwrap();
 }
+
+#[path = "pointer_lock_tests.rs"]
+mod pointer_lock_tests;
