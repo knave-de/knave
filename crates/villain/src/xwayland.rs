@@ -249,16 +249,34 @@ impl XwmHandler for Villain {
                 } else {
                     0
                 };
-                geometry.loc.x = x.unwrap_or(geometry.loc.x);
+                // Requests name the X window, including any toolkit shadow extents.
+                let extents = window.frame_extents();
+                geometry.loc.x = x
+                    .map(|value| value.saturating_add(extents.left))
+                    .unwrap_or(geometry.loc.x);
                 geometry.loc.y = y
-                    .map(|value| value.saturating_sub(titlebar_height))
+                    .map(|value| {
+                        value
+                            .saturating_add(extents.top)
+                            .saturating_sub(titlebar_height)
+                    })
                     .unwrap_or(geometry.loc.y);
                 geometry.size.w = width
                     .and_then(|value| i32::try_from(value).ok())
+                    .map(|value| {
+                        value
+                            .saturating_sub(extents.left.saturating_add(extents.right))
+                            .max(1)
+                    })
                     .unwrap_or(geometry.size.w);
                 geometry.size.h = height
                     .and_then(|value| i32::try_from(value).ok())
-                    .map(|value| value.saturating_add(titlebar_height))
+                    .map(|value| {
+                        value
+                            .saturating_sub(extents.top.saturating_add(extents.bottom))
+                            .max(1)
+                            .saturating_add(titlebar_height)
+                    })
                     .unwrap_or(geometry.size.h);
                 self.set_floating_geometry(&managed, geometry);
             }
@@ -320,6 +338,13 @@ impl XwmHandler for Villain {
             if property == WmWindowProperty::MotifHints {
                 self.update_window_decoration(&window);
             }
+        }
+        // Toolkits drop or restore shadow extents after state changes, so the
+        // X window must be resized to keep the visible area on its layout rect.
+        if property == WmWindowProperty::FrameExtents
+            && let Some(window) = self.window_for_x11_surface(&surface)
+        {
+            self.update_window_decoration(&window);
         }
         if matches!(
             property,
@@ -1554,5 +1579,145 @@ mod tests {
             });
             assert_eq!(state.floating_geometry(&window).unwrap(), frame, "{mode}");
         }
+    }
+
+    /// Client-side-decorated X11 windows (Electron, GTK) report their drop
+    /// shadow through `_GTK_FRAME_EXTENTS`; the visible area, not the shadowed
+    /// X window, must fill the tile.
+    #[test]
+    #[ignore = "requires Xwayland and an isolated XDG_RUNTIME_DIR"]
+    fn x11_frame_extents_fill_tiled_slot() {
+        let mut event_loop = EventLoop::try_new().unwrap();
+        let mut state = Villain::new(
+            &mut event_loop,
+            Display::new().unwrap(),
+            crate::config::RuntimeConfig::load().unwrap(),
+        );
+        let output = smithay::output::Output::new(
+            "test".into(),
+            smithay::output::PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: smithay::output::Subpixel::Unknown,
+                make: "test".into(),
+                model: "test".into(),
+                serial_number: String::new(),
+            },
+        );
+        output.create_global::<Villain>(&state.display_handle);
+        let mode = smithay::output::Mode {
+            size: (800, 600).into(),
+            refresh: 60_000,
+        };
+        output.change_current_state(Some(mode), None, None, Some((0, 0).into()));
+        output.set_preferred(mode);
+        state.space.map_output(&output, (0, 0));
+        init(&mut event_loop, &mut state);
+        pump_until(&mut event_loop, &mut state, |state| {
+            state.xwayland_display.is_some()
+        });
+        let display = format!(":{}", state.xwayland_display.unwrap());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            sender
+                .send(smithay::reexports::x11rb::connect(Some(&display)))
+                .unwrap()
+        });
+        let mut connection = None;
+        pump_until(&mut event_loop, &mut state, |_| {
+            connection = receiver.try_recv().ok();
+            connection.is_some()
+        });
+        let (conn, screen) = connection.unwrap().unwrap();
+        let root = conn.setup().roots[screen].root;
+        let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
+        let frame_extents = atom(b"_GTK_FRAME_EXTENTS");
+        let motif = atom(b"_MOTIF_WM_HINTS");
+        let id = conn.generate_id().unwrap();
+        conn.create_window(
+            0,
+            id,
+            root,
+            0,
+            0,
+            300,
+            200,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().background_pixel(0x123456),
+        )
+        .unwrap();
+        // Electron's CSD frame: no WM decorations, shadows left/right/top/bottom.
+        conn.change_property32(PropMode::REPLACE, id, motif, motif, &[2, 0, 0, 0, 0])
+            .unwrap();
+        conn.change_property32(
+            PropMode::REPLACE,
+            id,
+            frame_extents,
+            AtomEnum::CARDINAL,
+            &[16, 16, 10, 32],
+        )
+        .unwrap();
+        conn.map_window(id).unwrap();
+        conn.flush().unwrap();
+        pump_until(&mut event_loop, &mut state, |state| {
+            state.window_for_x11_id(id).is_some_and(|window| {
+                state.space.element_location(&window).is_some()
+                    && window.x11_surface().unwrap().frame_extents().bottom == 32
+            })
+        });
+        let window = state.window_for_x11_id(id).unwrap();
+        assert!(state.floating_geometry(&window).is_none());
+        let slot = state
+            .workspace_layout(state.active_workspace)
+            .into_iter()
+            .find(|entry| entry.0 == window && entry.5)
+            .unwrap()
+            .1;
+        // Smithay reparents managed windows, so read root-relative coordinates.
+        let x_rect = |conn: &smithay::reexports::x11rb::rust_connection::RustConnection| {
+            let geometry = conn.get_geometry(id).unwrap().reply().unwrap();
+            let origin = conn
+                .translate_coordinates(id, root, 0, 0)
+                .unwrap()
+                .reply()
+                .unwrap();
+            (origin.dst_x, origin.dst_y, geometry.width, geometry.height)
+        };
+        let shadowed = (
+            (slot.loc.x - 16) as i16,
+            (slot.loc.y - 10) as i16,
+            (slot.size.w + 32) as u16,
+            (slot.size.h + 42) as u16,
+        );
+        pump_until(&mut event_loop, &mut state, |_| x_rect(&conn) == shadowed);
+        pump_until(&mut event_loop, &mut state, |_| {
+            window.x11_surface().unwrap().geometry().size == slot.size
+        });
+        // The shadow is drawn outside the slot; the visible area is on it.
+        assert_eq!(state.space.element_location(&window), Some(slot.loc));
+        assert_eq!(
+            state.space.element_bbox(&window).unwrap().loc,
+            slot.loc - smithay::utils::Point::from((16, 10)),
+        );
+
+        // Toolkits drop the shadow when they consider themselves maximized or
+        // tiled; the X window must shrink back onto the slot.
+        conn.change_property32(
+            PropMode::REPLACE,
+            id,
+            frame_extents,
+            AtomEnum::CARDINAL,
+            &[0, 0, 0, 0],
+        )
+        .unwrap();
+        conn.flush().unwrap();
+        let bare = (
+            slot.loc.x as i16,
+            slot.loc.y as i16,
+            slot.size.w as u16,
+            slot.size.h as u16,
+        );
+        pump_until(&mut event_loop, &mut state, |_| x_rect(&conn) == bare);
     }
 }
