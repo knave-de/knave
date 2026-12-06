@@ -287,17 +287,19 @@ fn activate_in_background(
     }
 
     if restart_portal {
+        // The broker chooses its settings backend on startup. If the old
+        // backend is still stopping, activation can time out and leave the
+        // broker serving the default appearance for the whole session.
         if !run(
             Command::new("systemctl")
                 .args([
                     "--user",
                     "try-restart",
-                    "--no-block",
                     "xdg-desktop-portal-gtk.service",
                     "xdg-desktop-portal-knave.service",
                 ])
                 .envs(&environment),
-            "restart the GTK portal backend for Villain",
+            "restart the portal backends for Villain",
             stop,
         ) {
             return;
