@@ -2,7 +2,9 @@
 
 use std::{fmt, io};
 
-use knave_desktop_api::{DesktopCommand, OverviewWindowAction, ResizeEdge, WindowId, WindowTarget};
+use knave_desktop_api::{
+    DesktopCommand, OverviewWindowAction, ResizeEdge, WindowId, WindowTarget, WorkspaceId,
+};
 
 use crate::{state::Villain, workspace_navigation::Direction};
 
@@ -27,6 +29,11 @@ pub enum Dispatch {
     SetNightLight(Option<u16>),
     ToggleFloatingFocused,
     ControlOverviewWindow(WindowId, OverviewWindowAction),
+    MoveOverviewWindowToWorkspace {
+        window: WindowId,
+        source: WorkspaceId,
+        destination: WorkspaceId,
+    },
     MoveWindow(WindowTarget),
     ResizeWindow(WindowTarget, Option<ResizeEdge>),
     ReloadConfig,
@@ -76,6 +83,15 @@ impl From<DesktopCommand> for Dispatch {
             DesktopCommand::ControlOverviewWindow { window, control } => {
                 Self::ControlOverviewWindow(window, control)
             }
+            DesktopCommand::MoveOverviewWindowToWorkspace {
+                window,
+                source,
+                destination,
+            } => Self::MoveOverviewWindowToWorkspace {
+                window,
+                source,
+                destination,
+            },
             DesktopCommand::MoveWindow { target } => Self::MoveWindow(target),
             DesktopCommand::ResizeWindow { target, edge } => Self::ResizeWindow(target, edge),
             DesktopCommand::ReloadConfiguration => Self::ReloadConfig,
@@ -139,6 +155,47 @@ impl fmt::Display for DispatchError {
 impl std::error::Error for DispatchError {}
 
 impl Villain {
+    /// Validate an Overview drop against current state before reusing the
+    /// keyboard move core; the Shell's snapshot may be older than this state.
+    fn move_overview_window(
+        &mut self,
+        id: WindowId,
+        source: WorkspaceId,
+        destination: WorkspaceId,
+    ) -> Result<(), DispatchError> {
+        if !self.overview_visible {
+            return Err(DispatchError::Interaction("overview is closed"));
+        }
+        if source.0 as usize != self.active_workspace + 1 {
+            return Err(DispatchError::Interaction(
+                "source workspace is no longer shown in overview",
+            ));
+        }
+        let target = (destination.0 as usize)
+            .checked_sub(1)
+            .filter(|index| *index < self.workspaces.len())
+            .ok_or(DispatchError::InvalidWorkspace(destination.0 as usize))?;
+        if target == self.active_workspace {
+            return Err(DispatchError::Interaction(
+                "window is already on that workspace",
+            ));
+        }
+        let window = self
+            .capture_window(id)
+            .ok_or(DispatchError::UnknownWindow(id))?;
+        // Only windows drawn in the active preview can be dragged from it.
+        if !self
+            .workspace_layout(self.active_workspace)
+            .into_iter()
+            .any(|entry| entry.0 == window && entry.5)
+        {
+            return Err(DispatchError::Interaction("window is not visible"));
+        }
+        self.move_active_window_to_workspace(id, target)
+            .then_some(())
+            .ok_or(DispatchError::Interaction("window could not be moved"))
+    }
+
     pub fn dispatch(&mut self, dispatch: Dispatch) -> Result<(), DispatchError> {
         match dispatch {
             Dispatch::SetNightLight(temperature) => {
@@ -181,6 +238,11 @@ impl Villain {
                 }
                 Ok(())
             }
+            Dispatch::MoveOverviewWindowToWorkspace {
+                window,
+                source,
+                destination,
+            } => self.move_overview_window(window, source, destination),
             Dispatch::MoveWindow(target) => self.begin_window_interaction(target, false, None),
             Dispatch::ResizeWindow(target, edge) => {
                 self.begin_window_interaction(target, true, edge)
@@ -394,6 +456,18 @@ mod tests {
         assert_eq!(
             Dispatch::from(DesktopCommand::MinimizeFocused),
             Dispatch::MinimizeFocused
+        );
+        assert_eq!(
+            Dispatch::from(DesktopCommand::MoveOverviewWindowToWorkspace {
+                window: WindowId(7),
+                source: WorkspaceId(1),
+                destination: WorkspaceId(3),
+            }),
+            Dispatch::MoveOverviewWindowToWorkspace {
+                window: WindowId(7),
+                source: WorkspaceId(1),
+                destination: WorkspaceId(3),
+            }
         );
     }
 }

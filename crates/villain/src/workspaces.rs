@@ -1409,12 +1409,31 @@ impl Villain {
         let index = self.workspace_for_pid(surface.get_client_pid().ok());
         self.add_workspace_window(index, Window::new_x11_window(surface));
     }
-    /// Move the transient family together so parent hints cannot pull dialogs back.
     pub(crate) fn move_focused_to_workspace(&mut self, target: usize) -> bool {
         let Some(focused) = self.focused_window() else {
             return false;
         };
+        let Some(id) = self.window_id(&focused) else {
+            return false;
+        };
+        self.move_active_window_to_workspace(id, target)
+    }
+
+    /// Move an active-workspace window and its transient family together so
+    /// parent hints cannot pull dialogs back. Shared by keyboard and Overview.
+    pub(crate) fn move_active_window_to_workspace(
+        &mut self,
+        window: WindowId,
+        target: usize,
+    ) -> bool {
         let source = self.active_workspace;
+        if !self.workspaces[source]
+            .windows
+            .iter()
+            .any(|entry| entry.id == window)
+        {
+            return false;
+        }
         if source == target {
             return true;
         }
@@ -1425,7 +1444,7 @@ impl Villain {
         }
         self.release_pointer_buttons();
         let workspace = &self.workspaces[source];
-        let mut root = self.window_id(&focused).unwrap();
+        let mut root = window;
         for _ in 0..workspace.windows.len() {
             let Some(parent) = workspace
                 .windows

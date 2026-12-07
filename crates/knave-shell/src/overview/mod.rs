@@ -1,4 +1,5 @@
 //! Workspace-first overview with a compact minimized-window icon tray.
+mod drag;
 pub(crate) mod icons;
 pub(crate) mod loader;
 mod pins_reload;
@@ -73,6 +74,7 @@ pub struct Overview {
     panes: Vec<PaneGeometry>,
     main_pane: Option<knave_ui::Rect>,
     hovered_window: Option<WindowId>,
+    window_drag: Option<drag::WindowDrag>,
     pane_cards: Vec<(ElementId, WorkspaceId, ElementId)>,
     workspace: Option<WorkspaceId>,
     scene: Scene,
@@ -153,6 +155,7 @@ impl Overview {
             panes: Vec::new(),
             main_pane: None,
             hovered_window: None,
+            window_drag: None,
             pane_cards: Vec::new(),
             workspace: None,
             scene,
@@ -286,6 +289,7 @@ impl Overview {
                 command,
                 DesktopCommand::SetOverviewVisible { .. }
                     | DesktopCommand::ControlOverviewWindow { .. }
+                    | DesktopCommand::MoveOverviewWindowToWorkspace { .. }
             );
             self.request = Some(HostRequest::Desktop(command));
             self.pending = true;
@@ -428,6 +432,7 @@ impl Overview {
         self.pane_cards.clear();
         self.main_pane = None;
         self.hovered_window = None;
+        self.window_drag = None;
         self.workspace = None;
         self.page = 0;
         self.dock_page = 0;
@@ -602,7 +607,9 @@ impl Overview {
                     };
                     let _ = scene.set_focus(fallback);
                 }
-                if let Some(p) = self.pointer {
+                if let Some(p) = self.pointer
+                    && self.active_drag().is_none()
+                {
                     scene.event(Input::PointerMove(p));
                 }
                 self.scene = scene;
@@ -751,6 +758,7 @@ impl Application for Overview {
             }
         }
         self.snapshot = Some(snapshot.clone());
+        self.revalidate_window_drag();
         // Minimized icons resolve through the catalog; warm it up before any
         // query when the desktop already reports minimized windows. This is
         // event-driven here, never on the frame path.
@@ -864,6 +872,9 @@ impl Application for Overview {
         self.dirty = true;
     }
     fn cursor(&self) -> CursorShape {
+        if self.active_drag().is_some() {
+            return CursorShape::Grabbing;
+        }
         self.scene.cursor()
     }
     fn text_input(&self) -> Option<TextInputState> {
@@ -896,6 +907,9 @@ impl Application for Overview {
         self.pins_reload = Some(pins_reload::PinsReload::start(waker));
     }
     fn input(&mut self, event: Input) {
+        if self.window_drag_input(&event) {
+            return;
+        }
         if let Input::Scroll { position, delta } = &event
             && self.query.text().is_empty()
             && self.scroll_workspace_grid(*position, *delta)

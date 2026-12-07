@@ -32,6 +32,12 @@ fn control(id: u64, value: impl Into<String>, r: Rect) -> Element {
     e.layout = e.layout.with_padding(Insets::symmetric(10.0, 14.0));
     e
 }
+pub(super) fn contains(rect: Rect, point: [f32; 2]) -> bool {
+    point[0] >= rect.x
+        && point[0] < rect.x + rect.width
+        && point[1] >= rect.y
+        && point[1] < rect.y + rect.height
+}
 fn short(value: &str, limit: usize) -> String {
     let mut s: String = value.chars().take(limit).collect();
     if value.chars().count() > limit {
@@ -47,6 +53,7 @@ const BAR_ELEMENT_ID_BASE: u64 = 0x800_0000_0000;
 const TRAY_ICON_ELEMENT_BASE: u64 = 0x500_0000_0000;
 pub(super) const DOCK_ELEMENT_ID_BASE: u64 = 0x600_0000_0000;
 const SEARCH_TEXT_ELEMENT_ID_BASE: u64 = 0x700_0000_0000;
+const DRAG_ELEMENT_ID_BASE: u64 = 0x230_0000_0000;
 
 struct DockItem {
     name: String,
@@ -281,12 +288,17 @@ impl Overview {
                     pane.height as f32,
                 )
             });
-            let hovered = self.hovered_preview();
+            let hovered = self
+                .hovered_preview()
+                .filter(|_| self.active_drag().is_none());
             self.hovered_window = hovered.map(|(id, _)| id);
             if let Some((id, toolbar)) = hovered
                 && let Some(controls) = self.window_controls(id, toolbar)
             {
                 root.children.push(controls);
+            }
+            if let Some(source) = self.drag_source_outline() {
+                root.children.push(source);
             }
             if let Some(shelf) = self.minimized_shelf(ws, rect) {
                 root.children.push(shelf);
@@ -341,6 +353,9 @@ impl Overview {
             );
             status.style.text.align = TextAlign::Center;
             root.children.push(status);
+        }
+        if let Some(ghost) = self.drag_ghost() {
+            root.children.push(ghost);
         }
         // Drawn last so the status bar strip stays on top of overview content.
         root.children.push(self.status_bar(width));
@@ -668,27 +683,23 @@ impl Overview {
         }
         .unwrap_or_else(|| icons::FALLBACK.to_owned())
     }
-    pub(super) fn hovered_preview(&self) -> Option<(WindowId, Rect)> {
-        let point = self.pointer?;
+    /// The live pane and its windows, front to back, projected with
+    /// Villain's centered Zoom transform and clipped to the pane.
+    pub(super) fn preview_projection(
+        &self,
+    ) -> Option<(Rect, impl Iterator<Item = (WindowId, Rect)> + Clone + '_)> {
         let pane = self.main_pane?;
         let layout = self.snapshot.as_ref()?.overview_layout.as_ref()?;
         if Some(layout.workspace) != self.workspace || layout.width <= 0 || layout.height <= 0 {
             return None;
         }
-        let contains = |rect: Rect| {
-            point[0] >= rect.x
-                && point[0] < rect.x + rect.width
-                && point[1] >= rect.y
-                && point[1] < rect.y + rect.height
-        };
-        if !contains(pane) || pane.width < 132.0 || pane.height < 42.0 {
+        if pane.width < 132.0 || pane.height < 42.0 {
             return None;
         }
-        // Match Villain's centered Zoom transform for the live pane.
         let scale = (pane.width / layout.width as f32).max(pane.height / layout.height as f32);
         let origin_x = pane.x + (pane.width - scale * layout.width as f32) / 2.0;
         let origin_y = pane.y + (pane.height - scale * layout.height as f32) / 2.0;
-        let projected = layout.windows.iter().filter_map(|window| {
+        let windows = layout.windows.iter().filter_map(move |window| {
             let rect = Rect::new(
                 origin_x + window.x as f32 * scale,
                 origin_y + window.y as f32 * scale,
@@ -696,20 +707,128 @@ impl Overview {
                 window.height as f32 * scale,
             )
             .intersection(pane)?;
+            Some((window.id, rect))
+        });
+        Some((pane, windows))
+    }
+    pub(super) fn hovered_preview(&self) -> Option<(WindowId, Rect)> {
+        let point = self.pointer?;
+        let (pane, windows) = self.preview_projection()?;
+        if !contains(pane, point) {
+            return None;
+        }
+        let mut projected = windows.map(|(id, rect)| {
             let toolbar = Rect::new(
                 (rect.x + rect.width - 128.0).max(pane.x + 4.0),
                 (rect.y + 6.0).min(pane.y + pane.height - 36.0),
                 124.0,
                 32.0,
             );
-            Some((window.id, rect, toolbar))
+            (id, rect, toolbar)
         });
         // Keep the group reachable even when it extends past a narrow preview.
         projected
             .clone()
-            .find(|(id, _, toolbar)| Some(*id) == self.hovered_window && contains(*toolbar))
-            .or_else(|| projected.into_iter().find(|(_, rect, _)| contains(*rect)))
+            .find(|(id, _, toolbar)| Some(*id) == self.hovered_window && contains(*toolbar, point))
+            .or_else(|| projected.find(|(_, rect, _)| contains(*rect, point)))
             .map(|(id, _, toolbar)| (id, toolbar))
+    }
+
+    /// Marks the dragged window inside the live preview.
+    fn drag_source_outline(&self) -> Option<Element> {
+        let drag = self.active_drag()?;
+        let (_, mut windows) = self.preview_projection()?;
+        let (_, rect) = windows.find(|(id, _)| *id == drag.window)?;
+        Some(panel(DRAG_ELEMENT_ID_BASE, rect).class("overview-drag-source"))
+    }
+
+    /// A themed card that follows the pointer and names the drop result.
+    fn drag_ghost(&mut self) -> Option<Element> {
+        let drag = self.active_drag()?;
+        let point = self.pointer?;
+        let window = self.window(drag.window)?.clone();
+        let width = 196.0;
+        let height = 64.0;
+        let offset = 16.0;
+        let [output_width, output_height] = self.size;
+        // Keep the drop target visible beneath the pointer.
+        let x = if point[0] + offset + width <= output_width {
+            point[0] + offset
+        } else {
+            (point[0] - offset - width).max(0.0)
+        };
+        let y = if point[1] + offset + height <= output_height {
+            point[1] + offset
+        } else {
+            (point[1] - offset - height).max(0.0)
+        };
+        let rect = Rect::new(x, y, width, height);
+        let mut ghost = panel(DRAG_ELEMENT_ID_BASE + 1, rect).class("overview-drag-ghost");
+        if drag.target.is_some() {
+            ghost.classes.push("overview-drag-ghost-ready".into());
+        }
+        ghost.layout.clip = ClipMode::Bounds;
+        let icon_name = self.window_icon_name(&window.app_id);
+        if self.icons.needs_request(&icon_name)
+            && self.loader().submit(loader::Job::Icon(icon_name.clone()))
+        {
+            self.icons.requested(&icon_name);
+        }
+        let icon_rect = Rect::new(10.0, 10.0, 28.0, 28.0);
+        ghost
+            .children
+            .push(match self.icons.get(&icon_name).cloned() {
+                Some(image) => placed(
+                    Element::new(
+                        DRAG_ELEMENT_ID_BASE + 2,
+                        Widget::Image(
+                            image,
+                            ImageStyle {
+                                fit: ImageFit::Contain,
+                                ..Default::default()
+                            },
+                        ),
+                    ),
+                    icon_rect,
+                ),
+                None => {
+                    let mut glyph = text(
+                        DRAG_ELEMENT_ID_BASE + 2,
+                        "▣",
+                        icon_rect,
+                        20.0,
+                        "overview-muted",
+                    );
+                    glyph.style.text.align = TextAlign::Center;
+                    glyph
+                }
+            });
+        let title = if window.title.is_empty() {
+            window.app_id.as_str()
+        } else {
+            window.title.as_str()
+        };
+        let mut title = text(
+            DRAG_ELEMENT_ID_BASE + 3,
+            short(title, 60),
+            Rect::new(46.0, 13.0, (width - 56.0).max(0.0), 20.0),
+            13.0,
+            "overview-drag-title",
+        );
+        title.layout.clip = ClipMode::Bounds;
+        ghost.children.push(title);
+        let hint = match drag.target {
+            Some(workspace) => format!("Move to workspace {}", workspace.0),
+            None => "Drop on another workspace".to_owned(),
+        };
+        ghost.children.push(text(
+            DRAG_ELEMENT_ID_BASE + 4,
+            hint,
+            Rect::new(10.0, 39.0, width - 20.0, 18.0),
+            12.0,
+            "overview-drag-hint",
+        ));
+        Some(ghost)
     }
 
     fn window_controls(&mut self, id: WindowId, rect: Rect) -> Option<Element> {
@@ -784,6 +903,12 @@ impl Overview {
         } else {
             "overview-card-idle".into()
         });
+        if self
+            .active_drag()
+            .is_some_and(|drag| drag.target == Some(ws))
+        {
+            card.classes.push("overview-drop-target".into());
+        }
         // The compositor supplies each workspace preview beneath this
         // transparent button; retain only its visible selection border.
         card.layout.clip = ClipMode::Bounds;

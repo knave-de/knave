@@ -1901,3 +1901,225 @@ fn application_watch_recovers_missing_and_replaced_directories() {
     install_entry(&directory.join("replacement.desktop"), "Still Watched");
     wait_for_apps(&mut app, &["Still Watched"]);
 }
+
+const DRAG_GHOST_HINT: ElementId = ElementId(0x230_0000_0004);
+fn strip_card(workspace: u32) -> ElementId {
+    ElementId(0x100_0000_0000 + u64::from(workspace) * 512 + u64::from(workspace))
+}
+fn center(app: &Overview, id: ElementId) -> [f32; 2] {
+    let r = app.scene.bounds(id).unwrap();
+    [r.x + r.width / 2.0, r.y + r.height / 2.0]
+}
+/// Window 1 fills the middle of workspace 2's live preview.
+fn drag_app() -> Overview {
+    let mut app = app();
+    let mut desktop = snapshot();
+    desktop.overview_layout = Some(knave_desktop_api::OverviewLayout {
+        workspace: WorkspaceId(2),
+        width: 1200,
+        height: 800,
+        windows: vec![knave_desktop_api::OverviewWindow {
+            id: WindowId(1),
+            x: 300,
+            y: 200,
+            width: 600,
+            height: 400,
+        }],
+    });
+    app.desktop_snapshot(&desktop);
+    app.frame([1200.0, 800.0], &mut Metrics);
+    app
+}
+fn preview_window_point(app: &Overview) -> [f32; 2] {
+    let pane = app.main_pane.unwrap();
+    // Below the hover toolbar so the press lands on the window body.
+    [pane.x + pane.width / 2.0, pane.y + pane.height * 0.6]
+}
+fn begin_drag(app: &mut Overview) {
+    let start = preview_window_point(app);
+    app.input(Input::PointerDown(start));
+    app.input(Input::PointerMove([start[0] + 20.0, start[1] + 20.0]));
+    assert!(app.active_drag().is_some(), "threshold starts the drag");
+    app.frame([1200.0, 800.0], &mut Metrics);
+}
+fn ghost_hint(app: &Overview) -> Option<String> {
+    match app.scene.widget(DRAG_GHOST_HINT) {
+        Some(Widget::Text(text)) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn dragging_a_preview_window_onto_a_workspace_moves_it_and_keeps_overview_open() {
+    let mut app = drag_app();
+    let idle_border = app.scene.computed_style(strip_card(3)).unwrap().borders;
+    begin_drag(&mut app);
+    assert_eq!(app.cursor(), CursorShape::Grabbing);
+    assert_eq!(
+        ghost_hint(&app).as_deref(),
+        Some("Drop on another workspace")
+    );
+    assert!(
+        app.scene.bounds(ElementId(0x230_0000_0000)).is_some(),
+        "source outline"
+    );
+    assert!(
+        app.scene.bounds(ElementId(0x220_0000_0000)).is_none(),
+        "window controls hide while dragging"
+    );
+    let target = center(&app, strip_card(3));
+    app.input(Input::PointerMove(target));
+    app.frame([1200.0, 800.0], &mut Metrics);
+    assert_eq!(ghost_hint(&app).as_deref(), Some("Move to workspace 3"));
+    assert_ne!(
+        app.scene.computed_style(strip_card(3)).unwrap().borders,
+        idle_border,
+        "the destination card is highlighted"
+    );
+    app.input(Input::PointerMove(target));
+    assert!(
+        !app.dirty,
+        "stationary motion does not rebuild the drag view"
+    );
+    app.input(Input::PointerUp(target));
+    assert!(matches!(
+        app.take_request(),
+        Some(HostRequest::Desktop(
+            DesktopCommand::MoveOverviewWindowToWorkspace {
+                window: WindowId(1),
+                source: WorkspaceId(2),
+                destination: WorkspaceId(3),
+            }
+        ))
+    ));
+    assert!(app.active_drag().is_none());
+    app.desktop_action_finished(Ok(()));
+    assert!(
+        app.take_request().is_none(),
+        "the drop does not hide Overview"
+    );
+    assert!(app.surface_visible());
+    app.frame([1200.0, 800.0], &mut Metrics);
+    assert!(ghost_hint(&app).is_none());
+}
+
+#[test]
+fn dragging_onto_a_side_card_names_that_workspace() {
+    let mut app = drag_app();
+    begin_drag(&mut app);
+    let side = app.scene.bounds(ElementId(0x200_0000_0000 + 1)).unwrap();
+    let point = [
+        (side.x + side.width - 20.0).max(4.0),
+        side.y + side.height / 2.0,
+    ];
+    app.input(Input::PointerMove(point));
+    app.input(Input::PointerUp(point));
+    assert!(matches!(
+        app.take_request(),
+        Some(HostRequest::Desktop(
+            DesktopCommand::MoveOverviewWindowToWorkspace {
+                destination: WorkspaceId(1),
+                ..
+            }
+        ))
+    ));
+}
+
+#[test]
+fn a_short_press_on_a_preview_window_still_enters_the_workspace() {
+    let mut app = drag_app();
+    let start = preview_window_point(&app);
+    app.input(Input::PointerDown(start));
+    app.input(Input::PointerMove([start[0] + 3.0, start[1] + 2.0]));
+    app.input(Input::PointerUp([start[0] + 3.0, start[1] + 2.0]));
+    assert!(matches!(
+        app.take_request(),
+        Some(HostRequest::Desktop(DesktopCommand::FocusWorkspace {
+            workspace: WorkspaceId(2)
+        }))
+    ));
+    assert!(app.active_drag().is_none());
+}
+
+#[test]
+fn invalid_drops_and_escape_cancel_without_activating_cards() {
+    for release in ["source", "empty", "escape"] {
+        let mut app = drag_app();
+        begin_drag(&mut app);
+        let point = match release {
+            "source" => center(&app, strip_card(2)),
+            _ => [6.0, 790.0],
+        };
+        app.input(Input::PointerMove(point));
+        app.frame([1200.0, 800.0], &mut Metrics);
+        assert_eq!(
+            ghost_hint(&app).as_deref(),
+            Some("Drop on another workspace"),
+            "{release}"
+        );
+        if release == "escape" {
+            key(&mut app, Key::Escape, true);
+            assert!(app.active_drag().is_none());
+            assert!(app.surface_visible(), "escape cancels only the drag");
+        }
+        app.input(Input::PointerUp(point));
+        assert!(app.take_request().is_none(), "{release}");
+        assert!(!app.pending);
+        assert!(app.active_drag().is_none());
+    }
+}
+
+#[test]
+fn stale_snapshots_and_lost_pointer_cancel_a_drag() {
+    let target = |app: &Overview| center(app, strip_card(3));
+    // The window closes, or moves away, during the drag.
+    for change in ["closed", "moved", "workspace", "hidden"] {
+        let mut app = drag_app();
+        begin_drag(&mut app);
+        let point = target(&app);
+        let mut next = app.snapshot().unwrap().clone();
+        match change {
+            "closed" => next.windows.retain(|w| w.id != WindowId(1)),
+            "moved" => next.windows[0].workspace = WorkspaceId(1),
+            "workspace" => {
+                for w in &mut next.workspaces {
+                    w.active = w.workspace == WorkspaceId(1);
+                }
+            }
+            _ => next.overview_visible = false,
+        }
+        app.desktop_snapshot(&next);
+        assert!(app.active_drag().is_none(), "{change}");
+        app.input(Input::PointerUp(point));
+        assert!(app.take_request().is_none(), "{change}");
+    }
+    let mut app = drag_app();
+    begin_drag(&mut app);
+    app.input(Input::Cancel);
+    assert!(app.active_drag().is_none());
+    let point = target(&app);
+    app.input(Input::PointerUp(point));
+    assert!(app.take_request().is_none());
+}
+
+#[test]
+fn window_controls_and_pending_actions_do_not_start_a_drag() {
+    let mut app = drag_app();
+    let body = preview_window_point(&app);
+    app.input(Input::PointerMove(body));
+    app.frame([1200.0, 800.0], &mut Metrics);
+    let control = center(&app, ElementId(0x220_0000_0000 + 3));
+    app.input(Input::PointerMove(control));
+    app.frame([1200.0, 800.0], &mut Metrics);
+    app.input(Input::PointerDown(control));
+    app.input(Input::PointerMove([control[0] - 40.0, control[1] + 40.0]));
+    assert!(app.active_drag().is_none());
+
+    let mut app = drag_app();
+    app.activate(strip_card(3));
+    assert!(app.pending);
+    let start = preview_window_point(&app);
+    app.input(Input::PointerDown(start));
+    app.input(Input::PointerMove([start[0] + 30.0, start[1]]));
+    assert!(app.active_drag().is_none());
+}

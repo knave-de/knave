@@ -122,3 +122,11 @@ rectangles in front-to-back order. Shell projects the rectangles using the
 pane's centered zoom and sends the selected action with the window ID. Villain
 checks workspace visibility before applying the command. Actions keep Overview
 open and use the existing bounded desktop action worker.
+
+Dragging a window from the main preview to another workspace thumbnail or
+side preview moves it and keeps Overview open on the source workspace. Shell
+tracks the window and highlights the destination during the gesture. Escape
+cancels the drag. Villain
+validates both workspace IDs and the visible window before using the same
+transient-family move as the keyboard shortcut. The private command ships
+with the coordinated Shell and Villain build and needs no configuration change.

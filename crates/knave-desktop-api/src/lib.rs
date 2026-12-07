@@ -174,6 +174,14 @@ pub enum DesktopCommand {
         window: WindowId,
         control: OverviewWindowAction,
     },
+    /// Move a window from the active Overview preview to another existing
+    /// workspace. Both workspaces are named so a stale drag cannot move the
+    /// window from, or to, a workspace other than the one the user saw.
+    MoveOverviewWindowToWorkspace {
+        window: WindowId,
+        source: WorkspaceId,
+        destination: WorkspaceId,
+    },
     MoveWindow {
         #[serde(default)]
         target: WindowTarget,
@@ -628,6 +636,11 @@ mod tests {
                 window: WindowId(4),
                 control: OverviewWindowAction::ToggleFloating,
             },
+            DesktopCommand::MoveOverviewWindowToWorkspace {
+                window: WindowId(4),
+                source: WorkspaceId(1),
+                destination: WorkspaceId(3),
+            },
         ] {
             let wire = serde_json::to_value(&command).unwrap();
             assert_eq!(
@@ -644,6 +657,19 @@ mod tests {
         assert!(
             serde_json::from_str::<DesktopCommand>(r#"{"action":"resize-window","edge":"bogus"}"#)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn overview_window_move_names_window_and_both_workspaces() {
+        assert_eq!(
+            serde_json::to_string(&DesktopCommand::MoveOverviewWindowToWorkspace {
+                window: WindowId(4),
+                source: WorkspaceId(1),
+                destination: WorkspaceId(3),
+            })
+            .unwrap(),
+            r#"{"action":"move-overview-window-to-workspace","window":4,"source":1,"destination":3}"#
         );
     }
 

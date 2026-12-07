@@ -188,3 +188,34 @@ button.overview-window-control:focus {
 button.overview-window-control:disabled {
     color: var(--text-secondary);
 }
+
+/* Dragging a preview window onto another workspace card. */
+.overview-drag-source {
+    background-color: transparent;
+    border: 2px solid var(--primary);
+    border-radius: 6px;
+}
+.overview-drag-ghost {
+    background-color: var(--surface-raised);
+    border: 2px solid var(--border-strong);
+    border-radius: 9px;
+    box-shadow: var(--shadow-floating);
+    opacity: 0.94;
+}
+.overview-drag-ghost-ready {
+    border-color: var(--primary);
+}
+.overview-drag-title {
+    color: var(--text);
+    font-weight: 600;
+}
+.overview-drag-hint {
+    color: var(--text-secondary);
+}
+.overview-drag-ghost-ready .overview-drag-hint {
+    color: var(--text-accent);
+}
+.overview-card-idle.overview-drop-target {
+    border: 2px solid var(--primary);
+    box-shadow: var(--shadow-overview);
+}
