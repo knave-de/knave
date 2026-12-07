@@ -34,10 +34,13 @@ routing. The Knave harness enables the mode before starting the workspace
 executable. Session starts the additional Shell roles only for explicit nested
 test sessions. Each role owns one Wayland/WGPU host and terminates with the
 session or on a supervised restart. The private desktop snapshot retains its
-keyboard-focus meaning for the active flag. Overview layout and panes use the
-chosen output's logical coordinates, with no IPC shape change. There
-is no package-version, configuration schema or user-data migration. Rollback is
-an ordinary harness start or a revert of this slice.
+keyboard-focus meaning for the active flag. Workspace summaries name the
+Wayland output displaying each visible workspace. Each bar matches that name
+to the output its layer surface entered. Overview layout and panes use the
+chosen output's logical coordinates. Deploy Villain and Shell together because
+they share the desktop snapshot shape. No configuration or user-data migration
+is required. Reverting the workspace highlight fix restores focus-based
+highlights.
 
 The existing event loop, scene cache bounds and Winit swapchain are reused.
 The second output adds bounded scene work per redraw and may use an additional

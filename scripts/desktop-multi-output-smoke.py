@@ -97,6 +97,9 @@ def main():
     def active(state):
         return [w['workspace'] for w in state['workspaces'] if w['active']]
 
+    def displayed(state):
+        return {w['output']: w['workspace'] for w in state['workspaces'] if w['output']}
+
     def focus_workspace(number, label):
         state = wait(lambda s: active(s) == [number], label)
         checks.append(label)
@@ -116,6 +119,12 @@ def main():
         x, y, w, h = REGION[output]
         return subprocess.check_output(['magick', str(path), '-crop', f'{w}x{h}+{x}+{y}', '+repage',
                                         '-depth', '8', 'rgb:-'], timeout=10)
+
+    def bar_workspace_fill(path, output, workspace):
+        # The first two buttons occupy x=46..67 and x=71..92. Sample away from the label.
+        x = REGION[output][0] + 50 + 25 * (workspace - 1)
+        return subprocess.check_output(['magick', str(path), '-format', f'%[pixel:p{{{x},11}}]',
+                                        'info:'], timeout=10)
 
     def dimmed(path, reference, output, fraction=0.15):
         # The overview backdrop darkens uncovered scene pixels; shell UI and previews cover the rest.
@@ -238,6 +247,15 @@ def main():
         baseline = screenshot('baseline')
         check(uniform(crop(baseline, 1), COLORS[1]) and uniform(crop(baseline, 2), COLORS[2]),
               'both outputs show their own workspace simultaneously')
+        highlight = bar_workspace_fill(baseline, 2, 2)
+
+        def independent_highlights(path):
+            return all(bar_workspace_fill(path, output, output) == highlight
+                       and bar_workspace_fill(path, output, 3 - output) != highlight
+                       for output in PROBE)
+
+        wait_pixels('right-focused-bar-highlights', independent_highlights,
+                    'bars highlight left workspace 1 and right workspace 2 while the right has focus')
         idle_start = resources()
         time.sleep(2)
         resources_before = resources()
@@ -288,6 +306,8 @@ def main():
                          and (s['overview_layout'] or {}).get('workspace') == workspace,
                          f'Overview opens for workspace {workspace}')
             layout = state['overview_layout']
+            check(displayed(state) == {'villain-output': 1, 'villain-output-2': 2},
+                  f'{label} Overview preserves both displayed workspace assignments: {displayed(state)}')
             check((layout['width'], layout['height']) == (width, height),
                   f'{label} Overview layout uses output-local {width}x{height}: {layout["width"]}x{layout["height"]}')
             expected = {w['id'] for w in state['windows'] if w['workspace'] == workspace and not w['minimized']}
@@ -342,6 +362,8 @@ def main():
         overview_on(1, 1280, 800, 'main-output')
         wait_pixels('overview-left', lambda p: dimmed(p, closed, 1) and region(p, 2) == region(closed, 2),
                     'reopened Overview dims only the main output; right output region unchanged')
+        wait_pixels('left-overview-bar-highlights', independent_highlights,
+                    'bars still highlight left workspace 1 and right workspace 2 with Overview open on the left')
         state = snapshot()
         check(sorted((w['workspace'], w['minimized']) for w in state['windows'] if w['workspace'] == 2) == [(2, False)],
               'right workspace 2 keeps only its Kitty window while main Overview is open')

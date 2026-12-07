@@ -781,6 +781,7 @@ fn run_internal(
         loop_handle: event_loop.handle(),
         registry_state: RegistryState::new(&globals),
         output_state,
+        surface_output: None,
         seat_state,
         active_seat: None,
         keyboard: None,
@@ -881,6 +882,8 @@ struct Runtime {
     loop_handle: smithay_client_toolkit::reexports::calloop::LoopHandle<'static, Self>,
     registry_state: RegistryState,
     output_state: OutputState,
+    /// Output the layer surface entered; the bar marks the workspace it displays.
+    surface_output: Option<wl_output::WlOutput>,
     seat_state: SeatState,
     active_seat: Option<wl_seat::WlSeat>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -1276,7 +1279,12 @@ impl Runtime {
         }
         if self.app.is_none() && self.scene_dirty {
             if self.role == ShellRole::Bar {
-                let mut bar = knave_shell_ui::status_bar::StatusBar::with_focused_icon(
+                let output_name = self
+                    .surface_output
+                    .as_ref()
+                    .and_then(|output| self.output_state.info(output))
+                    .and_then(|info| info.name);
+                let mut bar = knave_shell_ui::status_bar::StatusBar::with_current_workspace(
                     self.revision,
                     self.width as f32,
                     self.height as f32,
@@ -1285,6 +1293,7 @@ impl Runtime {
                     self.notification_snapshot.as_ref(),
                     &self.applets,
                     self.focused_app_icon.as_ref(),
+                    knave_shell_ui::status_bar::CurrentWorkspace::Output(output_name.as_deref()),
                 );
                 bar.set_user_policy(self.theme_policy, &self.user_theme_css)
                     .expect("bundled shell theme stylesheet is valid");
@@ -2015,19 +2024,32 @@ impl CompositorHandler for Runtime {
     fn surface_enter(
         &mut self,
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
-        _output: &wl_output::WlOutput,
+        qh: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        output: &wl_output::WlOutput,
     ) {
+        if self.role == ShellRole::Bar
+            && surface == self.layer.wl_surface()
+            && self.surface_output.as_ref() != Some(output)
+        {
+            self.surface_output = Some(output.clone());
+            self.scene_dirty = true;
+            self.request_draw(qh);
+        }
     }
 
     fn surface_leave(
         &mut self,
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
-        _output: &wl_output::WlOutput,
+        qh: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        output: &wl_output::WlOutput,
     ) {
+        if surface == self.layer.wl_surface() && self.surface_output.as_ref() == Some(output) {
+            self.surface_output = None;
+            self.scene_dirty = true;
+            self.request_draw(qh);
+        }
     }
 }
 
@@ -2038,26 +2060,37 @@ impl OutputHandler for Runtime {
 
     fn new_output(
         &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
     ) {
+        self.update_output(conn, qh, output);
     }
 
     fn update_output(
         &mut self,
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        qh: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
     ) {
+        // The bar resolves its output name on each rebuild.
+        if self.surface_output.as_ref() == Some(&output) {
+            self.scene_dirty = true;
+            self.request_draw(qh);
+        }
     }
 
     fn output_destroyed(
         &mut self,
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        qh: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
     ) {
+        if self.surface_output.as_ref() == Some(&output) {
+            self.surface_output = None;
+            self.scene_dirty = true;
+            self.request_draw(qh);
+        }
     }
 }
 

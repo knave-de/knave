@@ -32,7 +32,11 @@ pub struct WorkspaceId(pub u32);
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WorkspaceSummary {
     pub workspace: WorkspaceId,
+    /// Whether this is the keyboard-focused workspace; exactly one is active.
     pub active: bool,
+    /// Name of the `wl_output` currently displaying this workspace, or `None`
+    /// when hidden. With several outputs, several workspaces carry an output.
+    pub output: Option<String>,
     pub window_count: u32,
     pub visible_window_count: u32,
 }
