@@ -264,4 +264,4 @@ right output begin on workspaces 1 and 2 respectively. Click an output to focus
 it before switching workspaces, or press a workspace's number shortcut to focus
 its output if already visible. Relative workspace shortcuts skip the workspace
 visible on the other output. Press Super by itself to open Overview on the
-focused monitor.
+focused monitor. Each bar marks the workspace its own output displays.
