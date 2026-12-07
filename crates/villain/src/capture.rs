@@ -670,6 +670,14 @@ pub(crate) fn screenshot_frame(state: &mut Villain) -> Result<CapturedFrame, Str
         .next()
         .cloned()
         .ok_or_else(|| "no output is available".to_owned())?;
+    screenshot_output_frame(state, &output)
+}
+
+/// Capture one output's current scene without the cursor.
+pub(crate) fn screenshot_output_frame(
+    state: &mut Villain,
+    output: &Output,
+) -> Result<CapturedFrame, String> {
     let mode = output
         .current_mode()
         .ok_or_else(|| "output has no active mode".to_owned())?;
@@ -680,7 +688,7 @@ pub(crate) fn screenshot_frame(state: &mut Villain) -> Result<CapturedFrame, Str
     let scale = output.current_scale().fractional_scale();
     let pixels = render(
         state,
-        &output,
+        output,
         false,
         size,
         &CaptureSource::Output(output.clone()),

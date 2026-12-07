@@ -322,9 +322,11 @@ windows before dragging. No operation changes workspaces in this feature.
 ## Screenshots
 
 Screenshot bindings capture Villain's composed output directly. Region capture
-freezes the current frame before selection starts; drag with the left button and
-press `Escape` to cancel. The compositor retains focus and intercepts selection
-input, so the frozen image keeps tooltips and other layer surfaces visible.
+freezes the visible outputs before selection starts. Drag with the left button
+on one output or across several, and press `Escape` to cancel. Gaps between
+outputs are transparent in the PNG. The compositor retains focus and intercepts
+selection input, so the frozen images keep tooltips and other layer surfaces
+visible.
 
 | Shortcut | Action |
 | --- | --- |

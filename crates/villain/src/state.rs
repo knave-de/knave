@@ -358,6 +358,7 @@ impl Villain {
             }
             self.output_size = size;
             self.relayout_active_workspace();
+            crate::screenshot::cancel(self, true);
             self.overview_panes.clear();
             self.publish_output_scale(scale);
             self.request_repaint();
