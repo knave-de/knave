@@ -327,20 +327,23 @@ fn screenshot_elements(
         .into_iter()
         .map(OverviewRenderElement::Cursor)
         .collect();
+    let size = state
+        .screenshot
+        .frame_size()
+        .unwrap_or_else(|| Size::from((state.output_size.w, state.output_size.h)));
+    // The frozen frame holds output pixels; show all of them over the logical output.
     let image = MemoryRenderBufferRenderElement::from_buffer(
         renderer,
         (0.0, 0.0),
         background,
         None,
-        None,
+        Some(Rectangle::from_size(
+            (f64::from(size.w), f64::from(size.h)).into(),
+        )),
         Some(state.output_size),
         Kind::Unspecified,
     )
     .map_err(crate::appearance::render::EffectError::Renderer)?;
-    let size = state
-        .screenshot
-        .frame_size()
-        .unwrap_or_else(|| Size::from((state.output_size.w, state.output_size.h)));
     let overlay_ids = state
         .screenshot
         .overlay_ids()

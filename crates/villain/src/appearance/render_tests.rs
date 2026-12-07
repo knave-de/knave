@@ -318,23 +318,88 @@ fn overview_cover_fills_a_wide_card_instead_of_letterboxing() {
 }
 
 #[test]
-fn direct_window_crops_follow_fractional_output_scale() {
+fn window_crops_follow_fractional_output_scale() {
     let logical: Geometry = Rectangle::from_size((853, 480).into());
     for (output_scale, expected) in [(1.25, (1066, 600)), (1.5, (1280, 720))] {
-        let render_scale = scene_render_scale(output_scale, false);
-        assert_eq!(render_scale, output_scale);
         assert_eq!(
-            physical_window_crop(logical, render_scale),
+            physical_window_crop(logical, output_scale),
             Rectangle::from_size(expected.into()),
         );
     }
+}
 
-    // Window effects render to a logical-size texture, so their root crop stays
-    // in that texture's pixel coordinates and the final texture scales once.
-    assert_eq!(scene_render_scale(1.25, true), 1.0);
-    assert_eq!(scene_render_scale(1.5, true), 1.0);
-    assert_eq!(
-        physical_window_crop(logical, scene_render_scale(1.5, true)),
-        logical.to_physical_precise_round(1.0),
-    );
+#[test]
+#[ignore = "requires EGL_MESA_platform_surfaceless and a GLES renderer"]
+fn fractional_scale_effects_keep_physical_pixels() {
+    // Surfaceless EGL owns this display and context for the duration of the test.
+    let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay).unwrap() };
+    let context = EGLContext::new(&display).unwrap();
+    let mut renderer = unsafe { GlesRenderer::new(context).unwrap() };
+    let mut effects = EffectsRenderer::default();
+    effects.ensure_programs(&mut renderer).unwrap();
+    let texture_program = effects.programs.as_ref().unwrap().1.clone();
+    let output: Geometry = Rectangle::from_size((120, 80).into());
+    let window: Geometry = Rectangle::new((7, 13).into(), (61, 41).into());
+    for scale in [1.25, 1.5, 2.0] {
+        let target = physical_rect(window, scale);
+        // One-pixel stripes survive only if nothing between client pixels and
+        // the output target is resampled.
+        let stripes: Vec<_> = (0..target.size.w)
+            .step_by(2)
+            .map(|x| {
+                SolidColorRenderElement::new(
+                    Id::new(),
+                    Rectangle::new((x, 0).into(), (1, target.size.h).into()),
+                    CommitCounter::default(),
+                    [1.0; 4],
+                    Kind::Unspecified,
+                )
+            })
+            .collect();
+        let content = render_scaled_texture(
+            &mut renderer,
+            target.size,
+            scale,
+            &stripes,
+            [0.0, 0.0, 0.0, 1.0],
+        )
+        .unwrap();
+        let element = filtered_at_scale(
+            &renderer,
+            content,
+            &texture_program,
+            window,
+            Rectangle::from_size(target.size),
+            scale,
+            [0.0; 4],
+            1.0,
+            Rectangle::from_size(target.size),
+        );
+        assert_eq!(
+            element.geometry(Scale::from(scale)),
+            target,
+            "scale {scale}"
+        );
+        let output_target = physical_rect(output, scale);
+        let mut frame = render_scaled_texture(
+            &mut renderer,
+            output_target.size,
+            scale,
+            &[element],
+            [0.0; 4],
+        )
+        .unwrap();
+        let data = pixels(&mut renderer, &mut frame);
+        let width = output_target.size.w as usize;
+        let y = (target.loc.y + target.size.h / 2) as usize;
+        for x in 0..target.size.w {
+            let expected = if x % 2 == 0 { 255 } else { 0 };
+            let pixel = sample(&data, (target.loc.x + x) as usize, y, width);
+            assert_eq!(
+                pixel,
+                [expected, expected, expected, 255],
+                "x {x} at scale {scale}"
+            );
+        }
+    }
 }

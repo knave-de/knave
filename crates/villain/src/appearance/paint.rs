@@ -1,20 +1,42 @@
 //! GLES effect elements and bounded offscreen targets.
 use super::*;
-pub(super) fn source_key(element: &impl Element) -> SourceKey {
+pub(super) fn source_key(element: &impl Element, scale: f64) -> SourceKey {
     (
         element.id().clone(),
         element.current_commit(),
-        element.geometry(Scale::from(1.0)),
+        element.geometry(Scale::from(scale)),
         element.alpha().to_bits(),
         element.src(),
         element.transform(),
     )
 }
+/// Output pixels covered by logical `rect`, rounded exactly as Smithay places a
+/// `TextureRenderElement`, so a target of this size is sampled 1:1 on screen.
+pub(super) fn physical_rect(rect: Geometry, scale: f64) -> Rectangle<i32, Physical> {
+    let rect = rect.to_f64().to_physical(scale);
+    Rectangle::from_extremities(
+        rect.loc.to_i32_round(),
+        (rect.loc + rect.size.to_point()).to_i32_round(),
+    )
+}
+#[cfg(test)]
 pub(super) fn render_texture<
     E: smithay::backend::renderer::element::RenderElement<GlesRenderer>,
 >(
     renderer: &mut GlesRenderer,
     size: Size<i32, Logical>,
+    elements: &[E],
+    clear: [f32; 4],
+) -> Result<GlesTexture, EffectError> {
+    render_scaled_texture(renderer, (size.w, size.h).into(), 1.0, elements, clear)
+}
+/// Renders elements positioned for output `scale` into a `size`-pixel target.
+pub(super) fn render_scaled_texture<
+    E: smithay::backend::renderer::element::RenderElement<GlesRenderer>,
+>(
+    renderer: &mut GlesRenderer,
+    size: Size<i32, Physical>,
+    scale: f64,
     elements: &[E],
     clear: [f32; 4],
 ) -> Result<GlesTexture, EffectError> {
@@ -28,7 +50,7 @@ pub(super) fn render_texture<
     )
     .map_err(EffectError::Renderer)?;
     let mut framebuffer = renderer.bind(&mut texture).map_err(EffectError::Renderer)?;
-    let mut tracker = OutputDamageTracker::new((size.w, size.h), 1.0, Transform::Normal);
+    let mut tracker = OutputDamageTracker::new(size, scale, Transform::Normal);
     // No CPU wait: this runs on the compositor event thread every effect
     // frame. Smithay fences the texture write and makes later samplers on this
     // context wait GPU-side, so ordering holds without blocking input or IPC.
@@ -37,6 +59,27 @@ pub(super) fn render_texture<
         .map_err(EffectError::Damage)?;
     drop(framebuffer);
     Ok(texture)
+}
+/// Places texture pixels `source` over logical `destination` at output `scale`.
+pub(super) fn scaled_texture_element(
+    buffer: &TextureBuffer<GlesTexture>,
+    destination: Geometry,
+    source: Rectangle<i32, Physical>,
+    scale: f64,
+    opacity: f32,
+) -> TextureRenderElement<GlesTexture> {
+    TextureRenderElement::from_texture_buffer(
+        destination.loc.to_f64().to_physical(scale),
+        buffer,
+        Some(opacity),
+        // Buffer scale 1 with a normal transform: buffer-logical units are texture pixels.
+        Some(Rectangle::new(
+            (f64::from(source.loc.x), f64::from(source.loc.y)).into(),
+            (f64::from(source.size.w), f64::from(source.size.h)).into(),
+        )),
+        Some(destination.size),
+        Kind::Unspecified,
+    )
 }
 pub(super) fn texture_element(
     buffer: &TextureBuffer<GlesTexture>,
@@ -104,60 +147,41 @@ pub(super) fn filtered_with_mask(
         ],
     ))
 }
-pub(super) fn filtered_region(
-    renderer: &GlesRenderer,
-    texture: GlesTexture,
-    program: &GlesTexProgram,
-    destination: Geometry,
-    source: Geometry,
-    radii: [f32; 4],
-) -> EffectElement {
-    filtered_region_with_mask(
-        renderer,
-        texture,
-        program,
-        destination,
-        source,
-        radii,
-        [
-            source.loc.x as f32,
-            source.loc.y as f32,
-            source.size.w as f32,
-            source.size.h as f32,
-        ],
-    )
-}
+/// Draws a physical-resolution offscreen texture over logical `destination`.
+/// `radii` are logical; `source` and `mask` are in texture pixels.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn filtered_region_with_mask(
+pub(super) fn filtered_at_scale(
     renderer: &GlesRenderer,
     texture: GlesTexture,
     program: &GlesTexProgram,
     destination: Geometry,
-    source: Geometry,
+    source: Rectangle<i32, Physical>,
+    scale: f64,
     radii: [f32; 4],
-    mask_rect: [f32; 4],
+    opacity: f32,
+    mask: Rectangle<i32, Physical>,
 ) -> EffectElement {
     let size = texture.size();
     let flip = if texture.is_y_inverted() { 1.0 } else { 0.0 };
     let buffer = TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None);
-    let inner = TextureRenderElement::from_texture_buffer(
-        destination.loc.to_f64().to_physical(1.0),
-        &buffer,
-        Some(1.0),
-        Some(source.to_f64()),
-        Some(destination.size),
-        Kind::Unspecified,
-    );
     EffectElement::Filter(TextureShaderElement::new(
-        inner,
+        scaled_texture_element(&buffer, destination, source, scale, opacity),
         program.clone(),
         vec![
             Uniform::new("extent", (size.w as f32, size.h as f32)),
-            Uniform::new("radii", radii),
+            Uniform::new("radii", radii.map(|radius| radius * scale as f32)),
             Uniform::new("direction", (0.0_f32, 0.0_f32)),
             Uniform::new("blur_radius", 0.0_f32),
             Uniform::new("flip_y", flip),
-            Uniform::new("mask_rect", mask_rect),
+            Uniform::new(
+                "mask_rect",
+                [
+                    mask.loc.x as f32,
+                    mask.loc.y as f32,
+                    mask.size.w as f32,
+                    mask.size.h as f32,
+                ],
+            ),
         ],
     ))
 }
