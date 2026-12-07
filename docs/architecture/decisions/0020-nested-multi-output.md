@@ -18,14 +18,19 @@ visible on the other output. Each output has its own layout and layer bounds.
 The nested outputs share one host damage tracker, one frame callback clock and
 one cursor. Workspace scenes are clipped to their output bounds and composed
 onto the existing host framebuffer. Two-output switches are immediate. The
-session-owned bar, wallpaper, Overview and screenshot selection use the primary
-output. This mode uses the common compositor scale and a fixed 60 Hz mode.
+session supervises a bar and wallpaper for each test output, with the second
+pair targeting the already announced secondary output. Both wallpaper children
+apply the same session assignment and reload policy. Overview and screenshot
+selection use the primary output. This mode uses the common compositor scale and
+a fixed 60 Hz mode.
 
 ## Impact and verification
 
 Villain owns output geometry, workspace visibility, input, rendering and capture
 routing. The Knave harness enables the mode before starting the workspace
-executable. The private desktop snapshot retains its keyboard-focus meaning for
+executable. Session starts the additional Shell roles only for explicit nested
+test sessions. Each role owns one Wayland/WGPU host and terminates with the
+session or on a supervised restart. The private desktop snapshot retains its keyboard-focus meaning for
 the active flag, so the CLI, Shell and portal keep the existing contract. There
 is no package-version, configuration schema or user-data migration. Rollback is
 an ordinary harness start or a revert of this slice.
@@ -33,6 +38,7 @@ an ordinary harness start or a revert of this slice.
 The existing event loop, scene cache bounds and Winit swapchain are reused.
 The second output adds bounded scene work per redraw and may use an additional
 scene texture in the existing cache. The nested smoke test checks Wayland
-announcements, focus, live pixels on both sides, and resource counts. A separate
+announcements, focus, both bars and wallpapers, live pixels on both sides, and
+resource counts. A separate
 ordinary harness run covers the default one-output path. Direct DRM/KMS, hotplug,
-persistent monitor assignment and per-output Shell surfaces need separate work.
+persistent monitor assignment and per-output Overview need separate work.

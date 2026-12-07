@@ -173,10 +173,27 @@ def main():
                 'child_processes': len((compositor / 'task' / compositor.name / 'children').read_text().split()),
             }
 
+        ready = runtime / 'shell-ready'
+        shell_markers = ('bar', 'bar-secondary', 'wallpaper', 'wallpaper-secondary')
+        deadline = time.monotonic() + 15
+        while not all((ready / f'{role}.ready').is_file() for role in shell_markers):
+            if time.monotonic() > deadline:
+                raise AssertionError('both bars and wallpapers must acknowledge readiness')
+            time.sleep(0.1)
+        checks.append('both bars and wallpapers acknowledge readiness')
+
         state = snapshot()
         numbers = sorted(w['workspace'] for w in state['workspaces'])
         check({1, 2} <= set(numbers), f'initial workspaces include 1 and 2: {numbers}')
         focus_workspace(1, 'main output starts keyboard-focused on workspace 1')
+        def has_wallpaper(path, output):
+            pixels = crop(path, output)
+            return len({pixels[i:i+3] for i in range(0, len(pixels), 3 * 97)}) > 10
+
+        bare = wait_pixels('both-wallpapers', lambda p: all(has_wallpaper(p, i) for i in PROBE),
+                           'both empty outputs show the theme wallpaper')
+        call('record-start', 'multi-output-workspaces')
+        time.sleep(0.9)
         terminal(1, 1)
         click(2)
         focus_workspace(2, 'pointer click focuses second output workspace 2')
@@ -188,8 +205,6 @@ def main():
         time.sleep(2)
         resources_before = resources()
 
-        call('record-start', 'multi-output-workspaces')
-        time.sleep(0.8)
         key('Super_L+1')
         focus_workspace(1, 'Super+1 focuses the already visible main workspace')
         wait_pixels('focus-existing', lambda p: all(crop(p, i) == crop(baseline, i) for i in PROBE),
@@ -219,14 +234,14 @@ def main():
         mid = screenshot('second-switch-immediate')
         check(crop(mid, 1) == crop(baseline, 1), 'main output unchanged during output-2 switch')
         focus_workspace(4, 'Super+4 activates workspace 4 on output 2')
-        wait_pixels('second-shows-4', lambda p: not uniform(crop(p, 2), COLORS[2]) and crop(p, 1) == crop(baseline, 1),
-                    'output 2 leaves workspace 2; main output still shows workspace 1')
+        wait_pixels('second-shows-4', lambda p: crop(p, 2) == crop(bare, 2) and crop(p, 1) == crop(baseline, 1),
+                    'empty workspace 4 shows wallpaper; main output still shows workspace 1')
         terminal(4, 2)
         shot = screenshot('second-on-4')
         check(crop(shot, 1) == crop(baseline, 1), 'workspace 1 window remains visible on the main output')
         time.sleep(0.65)
-        key('Super_L+2')
-        focus_workspace(2, 'Super+2 returns output 2 to workspace 2')
+        call('click', str(1280 + 82), '18')
+        focus_workspace(2, 'clicking workspace 2 in the right-hand bar returns that output to workspace 2')
         wait_pixels('second-back-2', lambda p: crop(p, 1) == crop(baseline, 1) and crop(p, 2) == crop(baseline, 2),
                     'output 2 restores workspace 2 pixels; main output untouched')
         time.sleep(0.8)

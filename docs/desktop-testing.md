@@ -252,8 +252,9 @@ cargo build --workspace --locked
 python3 scripts/desktop-multi-output-smoke.py --run /tmp/knave-two-outputs-001
 ```
 
-The script verifies two Wayland outputs, opens distinct windows, and checks
-that switching either output preserves the other output's pixels. It records an
+The script verifies two Wayland outputs with a bar and wallpaper on each,
+opens distinct windows, and checks that switching either output preserves
+the other output's workspace pixels. It records an
 MP4 and saves screenshots, Wayland output information and JSON assertions.
 
 To interact with the same layout through VNC, use the ordinary harness workflow

@@ -259,6 +259,8 @@ class Harness:
         effective = tomllib.loads((self.directory / 'config.toml').read_text())
         shell_config = effective.get('shell', {})
         roles = {'bar'} if shell_config.get('start_bar', True) else set()
+        if self.args.two_outputs and 'bar' in roles:
+            roles.add('bar-secondary')
         if effective.get('notifications', {}).get('enabled', True):
             roles.add('notifications')
         if shell_config.get('start_overview_service', True):
@@ -266,6 +268,8 @@ class Harness:
 
         if shell_config.get('wallpaper', {}).get('image'):
             roles.add('wallpaper')
+            if self.args.two_outputs:
+                roles.add('wallpaper-secondary')
         self.wait_for(lambda: shell_services_ready(self.ready_directory, roles),
                       'configured shell services')
         if self.bundle_manifest:

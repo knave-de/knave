@@ -5,7 +5,7 @@ use std::{
 };
 
 use knave_shell_ui::UiScene;
-use knave_wayland::ShellRole;
+use knave_wayland::{OutputTarget, ShellRole};
 
 fn configured_settings() -> Result<knave_config::Config, String> {
     let config = knave_config::ConfigDocument::at_default_path()
@@ -75,7 +75,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if args.iter().map(String::as_str).eq(["notifications"]) {
         return crate::notifications::run_with_theme(configured_theme()?);
     }
-    if args.first().map(String::as_str) == Some("wallpaper") {
+    if args.iter().map(String::as_str).eq(["bar-secondary"]) {
+        return knave_wayland::run_on_output(
+            ShellRole::Bar,
+            configured_theme()?,
+            OutputTarget::NestedSecondary,
+        )
+        .map_err(|error| error.to_string());
+    }
+    if let Some(role @ ("wallpaper" | "wallpaper-secondary")) = args.first().map(String::as_str) {
         let args: Vec<_> = args.iter().skip(1).cloned().collect();
         if args.len() != 2 {
             return Err(
@@ -83,7 +91,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     .into(),
             );
         }
-        return crate::wallpaper::run(&args[0], &args[1]);
+        let output = if role == "wallpaper-secondary" {
+            OutputTarget::NestedSecondary
+        } else {
+            OutputTarget::Compositor
+        };
+        return crate::wallpaper::run(&args[0], &args[1], output);
     }
     if args.iter().map(String::as_str).eq(["portal-picker"]) {
         return crate::portal::run_with_theme(configured_theme()?);
