@@ -811,10 +811,8 @@ impl Villain {
     }
 
     pub(crate) fn overview_layout(&self) -> knave_desktop_api::OverviewLayout {
-        let index = self
-            .visible_workspaces()
-            .next()
-            .unwrap_or(self.active_workspace);
+        let index = self.overview_workspace();
+        let output = self.overview_geometry();
         let windows = self
             .workspace_layout(index)
             .into_iter()
@@ -830,8 +828,8 @@ impl Villain {
                     crate::appearance::frame_rect(rect, titlebar_rect(&window, rect, fullscreen));
                 Some(knave_desktop_api::OverviewWindow {
                     id,
-                    x: frame.loc.x,
-                    y: frame.loc.y,
+                    x: frame.loc.x - output.loc.x,
+                    y: frame.loc.y - output.loc.y,
                     width: frame.size.w,
                     height: frame.size.h,
                 })
@@ -839,8 +837,8 @@ impl Villain {
             .collect();
         knave_desktop_api::OverviewLayout {
             workspace: WorkspaceId((index + 1) as u32),
-            width: self.output_size.w,
-            height: self.output_size.h,
+            width: output.size.w,
+            height: output.size.h,
             windows,
         }
     }
@@ -1578,6 +1576,9 @@ impl Villain {
             && self
                 .visible_workspaces()
                 .any(|workspace| workspace == index);
+        if switching_output && source != index && self.overview_visible {
+            self.set_overview_visible(false);
+        }
         if let Some(outputs) = &mut self.nested_outputs {
             outputs.select(source, index);
             if source != index {

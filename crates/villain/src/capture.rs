@@ -572,6 +572,17 @@ fn render_with(
                 .into_iter()
                 .map(OverviewRenderElement::Cursor)
                 .collect();
+            if state.overview_output() == Some(output) {
+                let origin = state
+                    .space
+                    .output_geometry(output)
+                    .map(|geometry| geometry.loc)
+                    .unwrap_or_default();
+                elements.extend(
+                    crate::overview_render::overview_elements(state, renderer, origin)
+                        .map_err(|error| error.to_string())?,
+                );
+            }
             elements.extend(
                 crate::overview_render::output_scene(state, renderer, output)
                     .map_err(|error| error.to_string())?

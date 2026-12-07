@@ -254,12 +254,14 @@ python3 scripts/desktop-multi-output-smoke.py --run /tmp/knave-two-outputs-001
 
 The script verifies two Wayland outputs with a bar and wallpaper on each,
 opens distinct windows, and checks that switching either output preserves
-the other output's workspace pixels. It records an
-MP4 and saves screenshots, Wayland output information and JSON assertions.
+the other output's workspace pixels. It also opens Overview on both outputs
+and launches an application from Overview on the right. It records an MP4
+and saves screenshots, Wayland output information and JSON assertions.
 
 To interact with the same layout through VNC, use the ordinary harness workflow
 with `start --two-outputs --size 2240x800`. The 1280×800 left output and 960×600
 right output begin on workspaces 1 and 2 respectively. Click an output to focus
 it before switching workspaces, or press a workspace's number shortcut to focus
 its output if already visible. Relative workspace shortcuts skip the workspace
-visible on the other output. The test mode exercises nested workspace behavior.
+visible on the other output. Press Super by itself to open Overview on the
+focused monitor.

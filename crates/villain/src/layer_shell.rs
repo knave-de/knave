@@ -34,7 +34,13 @@ impl WlrLayerShellHandler for Villain {
         let output = output
             .and_then(|o| Output::from_resource(&o))
             .filter(|o| self.space.outputs().any(|candidate| candidate == o))
-            .or_else(|| self.space.outputs().next().cloned());
+            .or_else(|| {
+                if namespace == "knave-shell-overview" && self.overview_visible {
+                    self.output_for_workspace(self.active_workspace).cloned()
+                } else {
+                    self.space.outputs().next().cloned()
+                }
+            });
         let Some(output) = output else {
             surface.send_close();
             return;
@@ -58,6 +64,7 @@ impl WlrLayerShellHandler for Villain {
         if was_overview {
             self.overview_panes.clear();
             self.overview_visible = false;
+            self.overview_reopen_pending = false;
             self.desktop_state_dirty = true;
             self.request_repaint();
         }
@@ -88,6 +95,7 @@ impl Villain {
         let workspace = self.workspace_on_output(&self.shell_surfaces[index].output);
         let old_area = self.workspace_usable_area(workspace);
         let entry = &mut self.shell_surfaces[index];
+        let mut reopen_overview = false;
         let mapped =
             with_renderer_surface_state(surface, |s| s.buffer().is_some()).unwrap_or(false);
         let was_mapped = entry.mapped;
@@ -121,6 +129,7 @@ impl Villain {
             self.overview_panes.clear();
             // A late unmap can acknowledge an earlier hide after Super reopened it.
             let expected_hide = std::mem::take(&mut entry.hide_pending);
+            reopen_overview = was_mapped && expected_hide && self.overview_reopen_pending;
             if was_mapped && !expected_hide && self.overview_visible {
                 self.overview_visible = false;
                 self.desktop_state_dirty = true;
@@ -128,6 +137,9 @@ impl Villain {
         }
         if was_mapped && !mapped {
             self.dismiss_layer_popups(surface);
+        }
+        if reopen_overview {
+            self.set_overview_visible(true);
         }
         if mapped != was_mapped || self.workspace_usable_area(workspace) != old_area {
             self.relayout_active_workspace();
@@ -184,6 +196,64 @@ impl Villain {
         area.size.w = area.size.w.max(1);
         area.size.h = area.size.h.max(1);
         area
+    }
+
+    pub(crate) fn overview_output(&self) -> Option<&Output> {
+        self.shell_surfaces
+            .iter()
+            .find(|entry| entry.layer.namespace() == "knave-shell-overview")
+            .map(|entry| &entry.output)
+    }
+
+    pub(crate) fn overview_geometry(&self) -> Rectangle<i32, Logical> {
+        if self.nested_outputs.is_some()
+            && let Some(geometry) = self
+                .overview_output()
+                .and_then(|output| self.space.output_geometry(output))
+        {
+            return geometry;
+        }
+        self.workspace_output_geometry(self.active_workspace)
+    }
+
+    pub(crate) fn overview_workspace(&self) -> usize {
+        self.overview_output()
+            .map_or(self.active_workspace, |output| {
+                self.workspace_on_output(output)
+            })
+    }
+
+    pub(crate) fn place_overview_on_focused_output(&mut self) {
+        if self.nested_outputs.is_none() {
+            return;
+        }
+        let Some(output) = self.output_for_workspace(self.active_workspace).cloned() else {
+            return;
+        };
+        let Some(entry) = self
+            .shell_surfaces
+            .iter_mut()
+            .find(|entry| entry.layer.namespace() == "knave-shell-overview" && !entry.mapped)
+        else {
+            return;
+        };
+        if entry.output == output {
+            return;
+        }
+
+        layer_map_for_output(&entry.output).unmap_layer(&entry.layer);
+        // Arrange the hidden surface to send its new configure before it draws
+        // again. The first attached buffer maps it through layer_commit.
+        let mut target = layer_map_for_output(&output);
+        if let Err(error) = target.map_layer(&entry.layer) {
+            tracing::warn!(%error, output = output.name(), "could not place Overview");
+            return;
+        }
+        target.unmap_layer(&entry.layer);
+        drop(target);
+        entry.output = output;
+        self.overview_panes.clear();
+        self.desktop_state_dirty = true;
     }
 
     pub(crate) fn overview_mapped(&self) -> bool {

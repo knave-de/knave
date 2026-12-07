@@ -341,7 +341,13 @@ impl EffectsRenderer {
         let output = state.workspace_output_geometry(workspace);
         let size = output.size;
         let focused = state.keyboard.current_focus();
-        let overview = layers == SceneLayers::All && output.loc.x == 0 && state.overview_mapped();
+        // Only the overview's target output hides its windows and bar beneath
+        // the overview; other outputs keep compositing normally.
+        let overview = layers == SceneLayers::All
+            && state.overview_mapped()
+            && state
+                .overview_output()
+                .is_some_and(|target| state.output_for_workspace(workspace) == Some(target));
         let mut windows: Vec<_> = state
             .workspace_layout(workspace)
             .into_iter()
@@ -983,11 +989,14 @@ impl EffectsRenderer {
         {
             self.panes.pop_front();
         }
+        let source = state.workspace_output_geometry(workspace).size;
         let elements: Vec<_> = constrain_render_elements(
             scene,
             (0, 0),
             Rectangle::from_size((geometry.size.w, geometry.size.h).into()),
-            Rectangle::from_size((state.output_size.w, state.output_size.h).into()),
+            // Preview scenes take their workspace's output size, which differs
+            // between nested outputs.
+            Rectangle::from_size((source.w, source.h).into()),
             ConstrainScaleBehavior::Zoom,
             ConstrainAlign::CENTER,
             Scale::from(1.0),

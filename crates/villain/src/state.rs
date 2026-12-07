@@ -94,6 +94,7 @@ pub struct Villain {
     pub overview_backdrop_id: smithay::backend::renderer::element::Id,
     pub overview_panes: Vec<knave_desktop_api::OverviewPane>,
     pub overview_visible: bool,
+    pub(crate) overview_reopen_pending: bool,
     pub popups: smithay::desktop::PopupManager,
     pub xwayland_shell_state: XWaylandShellState,
     pub xwm: Option<X11Wm>,
@@ -256,6 +257,7 @@ impl Villain {
             overview_backdrop_id: smithay::backend::renderer::element::Id::new(),
             overview_panes: Vec::new(),
             overview_visible: false,
+            overview_reopen_pending: false,
             popups: Default::default(),
             // Advertise only policy that Villain currently implements. Close
             // is a compositor-to-client event, not a WM capability.

@@ -1217,6 +1217,19 @@ impl Runtime {
             self.notify_harness_ready();
             return;
         }
+        // Output configure and desktop snapshots arrive on separate transports.
+        // Wait for both before painting Overview or publishing pane coordinates.
+        if self.pane_worker.is_some()
+            && self
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.overview_layout.as_ref())
+                .is_some_and(|layout| {
+                    layout.width != self.width as i32 || layout.height != self.height as i32
+                })
+        {
+            return;
+        }
         let mut desired = self
             .app
             .as_ref()
