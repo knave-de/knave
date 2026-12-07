@@ -294,10 +294,14 @@ pub fn elements(
     }
     let mut effects = std::mem::take(&mut state.appearance_renderer);
     let stage_started = profile.then(Instant::now);
+    let workspace = state
+        .visible_workspaces()
+        .next()
+        .unwrap_or(state.active_workspace);
     let scene = effects.scene(
         state,
         renderer,
-        state.active_workspace,
+        workspace,
         crate::appearance::render::SceneLayers::All,
         state.config.output_scale,
     );
@@ -311,9 +315,40 @@ pub fn elements(
     };
     let scene_len = scene.len();
     log_slow_stage("active_workspace_scene", stage_started, scene_len);
-    result.extend(scene.into_iter().map(OverviewRenderElement::Scene));
+    if state.nested_outputs.is_some() {
+        let scale = state.config.output_scale;
+        let clip = state
+            .workspace_output_geometry(workspace)
+            .to_physical_precise_round(scale);
+        result.extend(scene.into_iter().filter_map(|element| {
+            let positioned =
+                RelocateRenderElement::from_element(element, clip.loc, Relocate::Relative);
+            CropRenderElement::from_element(positioned, scale, clip)
+                .map(OverviewRenderElement::Swipe)
+        }));
+    } else {
+        result.extend(scene.into_iter().map(OverviewRenderElement::Scene));
+    }
     log_slow_total("normal", total_started, result.len());
     Ok(result)
+}
+
+pub(crate) fn output_scene(
+    state: &mut Villain,
+    renderer: &mut GlesRenderer,
+    output: &smithay::output::Output,
+) -> Result<Vec<crate::appearance::render::EffectElement>, crate::appearance::render::EffectError> {
+    let workspace = state.workspace_on_output(output);
+    let mut effects = std::mem::take(&mut state.appearance_renderer);
+    let elements = effects.scene(
+        state,
+        renderer,
+        workspace,
+        crate::appearance::render::SceneLayers::All,
+        state.config.output_scale,
+    );
+    state.appearance_renderer = effects;
+    elements
 }
 
 fn screenshot_elements(

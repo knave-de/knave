@@ -1,0 +1,38 @@
+# Two outputs in the nested desktop
+
+## Context
+
+Villain used the Winit host window as a single Wayland output and could show one
+workspace at a time. An isolated, repeatable multi-output setup is needed to
+verify workspace behavior before changing the direct DRM/KMS backend.
+
+## Decision
+
+The desktop harness opts into a private Winit layout with two distinct Wayland
+outputs in one host window. Villain retains one visible workspace per output and
+one keyboard-focused workspace for the seat. Clicking an output focuses it.
+Numbered shortcuts focus an already visible workspace on its output, or show a
+hidden workspace on the focused output. Relative navigation skips the workspace
+visible on the other output. Each output has its own layout and layer bounds.
+
+The nested outputs share one host damage tracker, one frame callback clock and
+one cursor. Workspace scenes are clipped to their output bounds and composed
+onto the existing host framebuffer. Two-output switches are immediate. The
+session-owned bar, wallpaper, Overview and screenshot selection use the primary
+output. This mode uses the common compositor scale and a fixed 60 Hz mode.
+
+## Impact and verification
+
+Villain owns output geometry, workspace visibility, input, rendering and capture
+routing. The Knave harness enables the mode before starting the workspace
+executable. The private desktop snapshot retains its keyboard-focus meaning for
+the active flag, so the CLI, Shell and portal keep the existing contract. There
+is no package-version, configuration schema or user-data migration. Rollback is
+an ordinary harness start or a revert of this slice.
+
+The existing event loop, scene cache bounds and Winit swapchain are reused.
+The second output adds bounded scene work per redraw and may use an additional
+scene texture in the existing cache. The nested smoke test checks Wayland
+announcements, focus, live pixels on both sides, and resource counts. A separate
+ordinary harness run covers the default one-output path. Direct DRM/KMS, hotplug,
+persistent monitor assignment and per-output Shell surfaces need separate work.

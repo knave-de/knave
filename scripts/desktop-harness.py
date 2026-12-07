@@ -144,7 +144,8 @@ class Harness:
         self.ready_directory.mkdir(mode=0o700)
         self.env = os.environ.copy()
         for key in ('WAYLAND_DISPLAY', 'KNAVE_SOCKET', 'KNAVE_SESSION',
-                    'KNAVE_OVERVIEW_SERVICE', 'DBUS_SESSION_BUS_ADDRESS', 'VILLAIN_GESTURE_TEST'):
+                    'KNAVE_OVERVIEW_SERVICE', 'DBUS_SESSION_BUS_ADDRESS', 'VILLAIN_GESTURE_TEST',
+                    'VILLAIN_TEST_TWO_OUTPUTS'):
             self.env.pop(key, None)
         self.env.update(DISPLAY=f':{args.display}', XDG_RUNTIME_DIR=str(self.runtime),
                         XAUTHORITY=str(self.directory / 'Xauthority'),
@@ -157,6 +158,9 @@ class Harness:
             self.env[key] = str(self.directory / directory)
         if args.gesture_test:
             self.env['VILLAIN_GESTURE_TEST'] = '1'
+        if args.two_outputs:
+            # Private nested-Winit layout: 1280x800 at (0,0) and 960x600 at (1280,0).
+            self.env['VILLAIN_TEST_TWO_OUTPUTS'] = '1'
         target = ROOT / 'target' / args.profile
         self.binaries = {
             'knave': target / 'knave',
@@ -296,6 +300,7 @@ class Harness:
             self.wait_for(vnc_ready, 'VNC listener')
         manifest = {'started_at': stamp(), 'display': self.env['DISPLAY'],
                     'size': self.args.size, 'profile': self.args.profile,
+                    'two_outputs': self.args.two_outputs,
                     'runtime': str(self.runtime), 'vnc_port': self.args.vnc_port,
                     'rendering': 'software; nested Winit; direct TTY untested',
                     'binaries': {}, 'repositories': {}}
@@ -540,6 +545,8 @@ def parser():
     for name in ('start', '_serve'):
         command = commands.add_parser(name)
         command.add_argument('--gesture-test', action='store_true', help='enable private synthetic swipe input (Winit only)')
+        command.add_argument('--two-outputs', action='store_true',
+                             help='split the nested Winit window into two private test outputs')
         command.add_argument('--profile', choices=('debug', 'release'), default='release')
         command.add_argument('--bundle', type=Path, help='verified immutable bundle instead of workspace artifacts')
         command.add_argument('--display', type=int, default=92)
@@ -588,6 +595,8 @@ def main():
                    '--size', args.size, '--vnc-port', str(args.vnc_port)]
         if args.gesture_test:
             command += ['--gesture-test']
+        if args.two_outputs:
+            command += ['--two-outputs']
         if args.config:
             command += ['--config', str(args.config)]
         if args.bundle:

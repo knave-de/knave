@@ -6,9 +6,14 @@ use smithay::{
             AbsolutePositionEvent, Axis, AxisSource, Event, InputEvent, KeyState, PointerAxisEvent,
             PointerButtonEvent,
         },
-        renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
+        renderer::{
+            damage::OutputDamageTracker,
+            element::utils::{CropRenderElement, Relocate, RelocateRenderElement},
+            gles::GlesRenderer,
+        },
         winit::{self, WinitEvent},
     },
+    desktop::{Space, Window},
     input::pointer::{AxisFrame, ButtonEvent},
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::calloop::EventLoop,
@@ -43,11 +48,73 @@ impl Winit {
     pub(crate) fn set_scale(
         &mut self,
         scale: f64,
-    ) -> smithay::utils::Size<i32, smithay::utils::Logical> {
-        self.output
-            .change_current_state(None, None, Some(Scale::Fractional(scale)), None);
-        output_logical_size(self.backend.window_size(), scale)
+        outputs: Option<&crate::nested_outputs::NestedOutputs>,
+        space: &mut Space<Window>,
+    ) -> Size<i32, Logical> {
+        self.resize(self.backend.window_size(), scale, outputs, space)
     }
+
+    fn resize(
+        &mut self,
+        size: Size<i32, Physical>,
+        scale: f64,
+        outputs: Option<&crate::nested_outputs::NestedOutputs>,
+        space: &mut Space<Window>,
+    ) -> Size<i32, Logical> {
+        let transform = if outputs.is_some() {
+            Transform::Normal
+        } else {
+            Transform::Flipped180
+        };
+        let mut primary = size;
+        if let Some(outputs) = outputs {
+            primary.w = ((i64::from(size.w) * 4 / 7) as i32).max(1);
+            let secondary = ((size.w - primary.w).max(1), (size.h * 3 / 4).max(1)).into();
+            let location = (output_logical_size(primary, scale).w, 0);
+            update_nested_output(&outputs.secondary, secondary, scale, transform, location);
+            space.map_output(&outputs.secondary, location);
+            self.damage = OutputDamageTracker::new(size, scale, Transform::Flipped180);
+        }
+        update_nested_output(&self.output, primary, scale, transform, (0, 0));
+        output_logical_size(primary, scale)
+    }
+}
+
+fn update_nested_output(
+    output: &Output,
+    size: Size<i32, Physical>,
+    scale: f64,
+    transform: Transform,
+    location: (i32, i32),
+) {
+    let mode = Mode {
+        size,
+        refresh: 60_000,
+    };
+    output.change_current_state(
+        Some(mode),
+        Some(transform),
+        Some(Scale::Fractional(scale)),
+        Some(location.into()),
+    );
+    if output.preferred_mode().is_none() {
+        output.set_preferred(mode);
+    }
+}
+
+fn nested_output(state: &Villain, name: &str) -> Output {
+    let output = Output::new(
+        name.into(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Villain".into(),
+            model: "Nested Winit output".into(),
+            serial_number: String::new(),
+        },
+    );
+    output.create_global::<Villain>(&state.display_handle);
+    output
 }
 
 /// Convert a physical output extent to the compositor's integer logical grid.
@@ -75,55 +142,40 @@ pub fn init_winit(
     // Villain renders the cursor into its nested output. Winit only supplies
     // host pointer events and hides the host cursor while it is over this window.
     backend.window().set_cursor_visible(false);
-    state.output_size = output_logical_size(backend.window_size(), output_scale);
-    let mode = Mode {
-        size: backend.window_size(),
-        refresh: 60_000,
-    };
-
-    let output = Output::new(
-        "villain-output".into(),
-        PhysicalProperties {
-            size: (0, 0).into(),
-            subpixel: Subpixel::Unknown,
-            make: "Villain".into(),
-            model: "Nested Winit output".into(),
-            serial_number: String::new(),
-        },
-    );
-    let _global = output.create_global::<Villain>(&state.display_handle);
-    output.change_current_state(
-        Some(mode),
-        Some(Transform::Flipped180),
-        Some(Scale::Fractional(output_scale)),
-        Some((0, 0).into()),
-    );
-    output.set_preferred(mode);
+    let output = nested_output(state, "villain-output");
     state.space.map_output(&output, (0, 0));
-
+    if std::env::var_os("VILLAIN_TEST_TWO_OUTPUTS").is_some_and(|flag| flag == "1") {
+        let second = nested_output(state, "villain-output-2");
+        state.nested_outputs = Some(crate::nested_outputs::NestedOutputs::new(
+            output.clone(),
+            second,
+        ));
+    }
     let damage = OutputDamageTracker::from_output(&output);
-    state.winit = Some(Winit {
+    let mut winit = Winit {
         backend,
         output,
         damage,
         redraw_requested: false,
-    });
+    };
+    state.output_size = winit.set_scale(
+        output_scale,
+        state.nested_outputs.as_ref(),
+        &mut state.space,
+    );
+    state.winit = Some(winit);
     event_loop
         .handle()
         .insert_source(winit_source, move |event, _, state| match event {
             WinitEvent::Resized { size, .. } => {
                 state.cancel_swipe(0);
                 state.cancel_workspace_motion();
-                state.output_size = output_logical_size(size, state.config.output_scale);
                 state.overview_panes.clear();
-                state.winit.as_ref().unwrap().output.change_current_state(
-                    Some(Mode {
-                        size,
-                        refresh: 60_000,
-                    }),
-                    None,
-                    None,
-                    None,
+                state.output_size = state.winit.as_mut().unwrap().resize(
+                    size,
+                    state.config.output_scale,
+                    state.nested_outputs.as_ref(),
+                    &mut state.space,
                 );
                 state.relayout_active_workspace();
                 state.request_repaint();
@@ -149,6 +201,9 @@ pub fn init_winit(
                     event.time().millis(),
                 ) {
                     return;
+                }
+                if event.state() == smithay::backend::input::ButtonState::Pressed {
+                    state.focus_output_at_pointer();
                 }
                 if state.handle_compositor_button(
                     event.button_code(),
@@ -259,6 +314,7 @@ fn render_frame(state: &mut Villain) {
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let stage_started = profile.then(Instant::now);
         let age = winit.backend.buffer_age().unwrap_or(0);
+        let host_size = output_logical_size(winit.backend.window_size(), state.config.output_scale);
         let (renderer, mut framebuffer) = winit.backend.bind()?;
         if let Some(started) = stage_started {
             bind_us = started.elapsed().as_micros();
@@ -275,18 +331,36 @@ fn render_frame(state: &mut Villain) {
             cursor_us = started.elapsed().as_micros();
         }
         let stage_started = profile.then(Instant::now);
-        let elements = crate::overview_render::elements(state, renderer, cursor_elements)?;
+        let mut elements = crate::overview_render::elements(state, renderer, cursor_elements)?;
+        if let Some(outputs) = &state.nested_outputs {
+            let secondary = outputs.secondary.clone();
+            let scale = state.config.output_scale;
+            if let Some(geometry) = state.space.output_geometry(&secondary) {
+                let clip = geometry.to_physical_precise_round(scale);
+                elements.extend(
+                    crate::overview_render::output_scene(state, renderer, &secondary)?
+                        .into_iter()
+                        .filter_map(|element| {
+                            let shifted = RelocateRenderElement::from_element(
+                                element,
+                                clip.loc,
+                                Relocate::Relative,
+                            );
+                            CropRenderElement::from_element(shifted, scale, clip)
+                                .map(crate::overview_render::OverviewRenderElement::Swipe)
+                        }),
+                );
+            }
+        }
         if let Some(started) = stage_started {
             overview_us = started.elapsed().as_micros();
         }
         elements_us = cursor_us + overview_us;
         let stage_started = profile.then(Instant::now);
-        let elements = state.night_light.apply(
-            renderer,
-            state.output_size,
-            state.config.output_scale,
-            elements,
-        )?;
+        let elements =
+            state
+                .night_light
+                .apply(renderer, host_size, state.config.output_scale, elements)?;
         if let Some(started) = stage_started {
             night_light_us = started.elapsed().as_micros();
         }

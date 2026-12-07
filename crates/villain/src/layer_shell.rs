@@ -85,7 +85,8 @@ impl Villain {
         else {
             return false;
         };
-        let old_area = self.usable_area();
+        let workspace = self.workspace_on_output(&self.shell_surfaces[index].output);
+        let old_area = self.workspace_usable_area(workspace);
         let entry = &mut self.shell_surfaces[index];
         let mapped =
             with_renderer_surface_state(surface, |s| s.buffer().is_some()).unwrap_or(false);
@@ -128,7 +129,7 @@ impl Villain {
         if was_mapped && !mapped {
             self.dismiss_layer_popups(surface);
         }
-        if mapped != was_mapped || self.usable_area() != old_area {
+        if mapped != was_mapped || self.workspace_usable_area(workspace) != old_area {
             self.relayout_active_workspace();
         } else {
             self.refresh_pointer(0);
@@ -170,11 +171,15 @@ impl Villain {
     }
 
     pub fn usable_area(&self) -> Rectangle<i32, Logical> {
+        let mut area = self.workspace_usable_area(self.active_workspace);
+        area.loc += self.workspace_output_geometry(self.active_workspace).loc;
+        area
+    }
+
+    pub(crate) fn workspace_usable_area(&self, workspace: usize) -> Rectangle<i32, Logical> {
         let mut area = self
-            .space
-            .outputs()
-            .next()
-            .map(|o| layer_map_for_output(o).non_exclusive_zone())
+            .output_for_workspace(workspace)
+            .map(|output| layer_map_for_output(output).non_exclusive_zone())
             .unwrap_or_else(|| Rectangle::from_size(self.output_size));
         area.size.w = area.size.w.max(1);
         area.size.h = area.size.h.max(1);
@@ -188,9 +193,8 @@ impl Villain {
     }
 
     pub fn layer_surface_visible(&self, surface: &WlSurface) -> bool {
-        let fullscreen_hides_bar = self.workspace_has_fullscreen(self.active_workspace);
         let hidden = |entry: &ShellSurface| {
-            fullscreen_hides_bar
+            self.workspace_has_fullscreen(self.workspace_on_output(&entry.output))
                 && (entry.layer.layer() == Layer::Top
                     || entry.layer.namespace() == "knave-shell-bar")
         };
@@ -251,16 +255,19 @@ impl Villain {
             [Layer::Bottom, Layer::Background]
         };
         for kind in kinds {
-            if kind == Layer::Top && self.workspace_has_fullscreen(self.active_workspace) {
-                continue;
-            }
             for output in self.space.outputs() {
+                let Some(output_geometry) = self.space.output_geometry(output) else {
+                    continue;
+                };
+                if self.nested_outputs.is_some() && !output_geometry.to_f64().contains(location) {
+                    continue;
+                }
                 let map = layer_map_for_output(output);
                 for layer in map.layers_on(kind).rev() {
                     if !self.layer_surface_visible(layer.wl_surface()) {
                         continue;
                     }
-                    let origin = map.layer_geometry(layer)?.loc.to_f64();
+                    let origin = (output_geometry.loc + map.layer_geometry(layer)?.loc).to_f64();
                     if let Some((surface, offset)) =
                         layer.surface_under(location - origin, WindowSurfaceType::ALL)
                     {
