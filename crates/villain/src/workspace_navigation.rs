@@ -22,6 +22,7 @@ fn target(
     source: usize,
     direction: Direction,
     skip_empty: bool,
+    excluded: Option<usize>,
 ) -> Option<usize> {
     let count = occupied.len();
     if source >= count {
@@ -29,22 +30,18 @@ fn target(
     }
     match direction {
         Direction::Next => {
-            for (index, is_occupied) in occupied.iter().enumerate().skip(source + 1) {
-                if !skip_empty || *is_occupied {
-                    return Some(index);
-                }
-            }
-            // If nothing is occupied ahead, expose the next blank slot before
-            // growing beyond the current tail.
-            Some(if source + 1 < count {
-                source + 1
-            } else {
-                count
-            })
+            let candidates = (source + 1..count).filter(|index| Some(*index) != excluded);
+            candidates
+                .clone()
+                .find(|index| !skip_empty || occupied[*index])
+                // With no occupied workspace ahead, visit the next eligible
+                // blank slot before growing the tail.
+                .or_else(|| candidates.into_iter().next())
+                .or(Some(count))
         }
         Direction::Previous => (0..source)
             .rev()
-            .find(|index| !skip_empty || occupied[*index]),
+            .find(|index| Some(*index) != excluded && (!skip_empty || occupied[*index])),
     }
 }
 
@@ -60,6 +57,12 @@ impl Villain {
             source,
             direction,
             self.config.workspace.skip_empty,
+            self.nested_outputs.as_ref().and_then(|outputs| {
+                outputs
+                    .workspaces()
+                    .into_iter()
+                    .find(|index| *index != source)
+            }),
         )
     }
     pub(crate) fn workspace_occupied(&self, index: usize) -> bool {
@@ -105,6 +108,7 @@ impl Villain {
                     .map(|window| window.workspace),
             )
             .chain(self.children.iter().map(|(index, _)| *index))
+            .chain(self.visible_workspaces())
             .chain(self.workspace_motion.highest_workspace())
             .chain(
                 self.gestures
@@ -141,27 +145,42 @@ mod tests {
             true, false, false, true, false, false, true, false, false, false,
         ];
         for (source, next, previous) in [(0, 3, None), (3, 6, Some(0)), (6, 7, Some(3))] {
-            assert_eq!(target(&occupied, source, Direction::Next, true), Some(next));
             assert_eq!(
-                target(&occupied, source, Direction::Previous, true),
+                target(&occupied, source, Direction::Next, true, None),
+                Some(next)
+            );
+            assert_eq!(
+                target(&occupied, source, Direction::Previous, true, None),
                 previous
             );
         }
-        assert_eq!(target(&occupied, 1, Direction::Next, true), Some(3));
-        assert_eq!(target(&occupied, 1, Direction::Previous, true), Some(0));
-        assert_eq!(target(&occupied, 9, Direction::Next, true), Some(10));
+        assert_eq!(target(&occupied, 1, Direction::Next, true, None), Some(3));
+        assert_eq!(
+            target(&occupied, 1, Direction::Previous, true, None),
+            Some(0)
+        );
+        assert_eq!(target(&occupied, 9, Direction::Next, true, None), Some(10));
     }
     #[test]
     fn disabled_policy_visits_empty_slots_and_grows_at_the_end() {
-        assert_eq!(target(&[false; 10], 0, Direction::Next, false), Some(1));
-        assert_eq!(target(&[false; 10], 0, Direction::Previous, false), None);
-        assert_eq!(target(&[true; 10], 9, Direction::Next, true), Some(10));
+        assert_eq!(
+            target(&[false; 10], 0, Direction::Next, false, None),
+            Some(1)
+        );
+        assert_eq!(
+            target(&[false; 10], 0, Direction::Previous, false, None),
+            None
+        );
+        assert_eq!(
+            target(&[true; 10], 9, Direction::Next, true, None),
+            Some(10)
+        );
     }
     #[test]
     fn nowhere_else_to_go_is_a_no_op() {
         for direction in [Direction::Next, Direction::Previous] {
             assert_eq!(
-                target(&[false; 10], 0, direction, true),
+                target(&[false; 10], 0, direction, true, None),
                 if direction == Direction::Next {
                     Some(1)
                 } else {
@@ -169,7 +188,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                target(&[true, false, false], 0, direction, true),
+                target(&[true, false, false], 0, direction, true, None),
                 if direction == Direction::Next {
                     Some(1)
                 } else {
@@ -177,7 +196,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                target(&[true, false, false], 2, direction, true),
+                target(&[true, false, false], 2, direction, true, None),
                 if direction == Direction::Next {
                     Some(3)
                 } else {
@@ -185,15 +204,15 @@ mod tests {
                 }
             );
             assert_eq!(
-                target(&[true], 0, direction, false),
+                target(&[true], 0, direction, false, None),
                 if direction == Direction::Next {
                     Some(1)
                 } else {
                     None
                 }
             );
-            assert_eq!(target(&[], 0, direction, true), None);
-            assert_eq!(target(&[true], 9, direction, true), None);
+            assert_eq!(target(&[], 0, direction, true, None), None);
+            assert_eq!(target(&[true], 9, direction, true, None), None);
         }
     }
     #[test]

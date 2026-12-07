@@ -460,7 +460,7 @@ impl Villain {
             button,
             workspace: self.active_workspace,
             area: self.usable_area(),
-            output: self.output_size,
+            output: self.workspace_output_geometry(self.active_workspace).size,
             delta: (0, 0).into(),
             moved: false,
         });
@@ -576,7 +576,7 @@ impl Villain {
         };
         if drag.workspace != self.active_workspace
             || drag.area != self.usable_area()
-            || drag.output != self.output_size
+            || drag.output != self.workspace_output_geometry(self.active_workspace).size
         {
             self.interaction = Some(drag);
             self.cancel_window_interaction();
@@ -599,8 +599,9 @@ impl Villain {
                     let rect = if let Some(edges) = edges {
                         let (min, max) = Self::window_constraints(window);
                         {
-                            let bounds =
-                                self.floating_placement(Geometry::from_size(self.output_size));
+                            let bounds = self.floating_placement(
+                                self.workspace_output_geometry(self.active_workspace),
+                            );
                             let local = Geometry::new(geometry.loc - bounds.loc, geometry.size);
                             let mut resized =
                                 resize_geometry(local, drag.delta, *edges, bounds.size, min, max);

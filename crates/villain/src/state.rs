@@ -94,6 +94,7 @@ pub struct Villain {
     pub overview_backdrop_id: smithay::backend::renderer::element::Id,
     pub overview_panes: Vec<knave_desktop_api::OverviewPane>,
     pub overview_visible: bool,
+    pub(crate) overview_reopen_pending: bool,
     pub popups: smithay::desktop::PopupManager,
     pub xwayland_shell_state: XWaylandShellState,
     pub xwm: Option<X11Wm>,
@@ -138,6 +139,7 @@ pub struct Villain {
     pub workspaces: Vec<Workspace>,
     pub unmanaged_x11_windows: Vec<crate::xwayland::UnmanagedWindow>,
     pub active_workspace: usize,
+    pub(crate) nested_outputs: Option<crate::nested_outputs::NestedOutputs>,
     pub(crate) last_workspace: Option<usize>,
     pub next_window_id: u64,
     pub output_size: smithay::utils::Size<i32, smithay::utils::Logical>,
@@ -255,6 +257,7 @@ impl Villain {
             overview_backdrop_id: smithay::backend::renderer::element::Id::new(),
             overview_panes: Vec::new(),
             overview_visible: false,
+            overview_reopen_pending: false,
             popups: Default::default(),
             // Advertise only policy that Villain currently implements. Close
             // is a compositor-to-client event, not a WM capability.
@@ -310,6 +313,7 @@ impl Villain {
                 .collect(),
             unmanaged_x11_windows: Vec::new(),
             active_workspace: 0,
+            nested_outputs: None,
             last_workspace: None,
             next_window_id: 1,
             output_size: (800, 600).into(),
@@ -337,7 +341,7 @@ impl Villain {
 
     pub fn apply_output_scale(&mut self, scale: f64) {
         let logical_size = if let Some(winit) = self.winit.as_mut() {
-            Some(winit.set_scale(scale))
+            Some(winit.set_scale(scale, self.nested_outputs.as_ref(), &mut self.space))
         } else if let Some(tty) = self.tty.as_mut() {
             tty.set_scale(scale)
         } else {

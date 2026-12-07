@@ -14,7 +14,7 @@ pub mod tray;
 pub mod tray_menu;
 pub use application::{
     Application, HostRequest, KeyboardMode, SurfaceLayer, SurfaceOptions, SurfacePosition, Waker,
-    run_application, run_application_with_theme,
+    run_application, run_application_on_output, run_application_with_theme,
 };
 use knave_ui::toolkit::{Input, KeyModifiers};
 use snapshot::SnapshotWorker;
@@ -553,6 +553,13 @@ fn dispatch_action(command: DesktopCommand) -> Result<(), String> {
     }
 }
 
+/// Output selection for session-managed surfaces in the fixed nested layout.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputTarget {
+    Compositor,
+    NestedSecondary,
+}
+
 pub fn run(role: ShellRole) -> Result<(), WaylandError> {
     run_with_theme(role, knave_ui::toolkit::Theme::Dark)
 }
@@ -562,13 +569,22 @@ pub fn run_with_theme(
     role: ShellRole,
     theme: knave_ui::toolkit::Theme,
 ) -> Result<(), WaylandError> {
-    run_internal(role, None, theme)
+    run_on_output(role, theme, OutputTarget::Compositor)
+}
+
+pub fn run_on_output(
+    role: ShellRole,
+    theme: knave_ui::toolkit::Theme,
+    output: OutputTarget,
+) -> Result<(), WaylandError> {
+    run_internal(role, None, theme, output)
 }
 
 fn run_internal(
     role: ShellRole,
     application: Option<(SurfaceOptions, Box<dyn Application>)>,
     theme: knave_ui::toolkit::Theme,
+    output_target: OutputTarget,
 ) -> Result<(), WaylandError> {
     let (options, mut app) = match application {
         Some((options, app)) => (Some(options), Some(app)),
@@ -605,6 +621,16 @@ fn run_internal(
     // Bind seats before configuring the layer: capabilities must be dispatched
     // before configure can map the first buffer under an already-present pointer.
     let seat_state = SeatState::new(&globals, &queue_handle);
+    let output_state = OutputState::new(&globals, &queue_handle);
+    let output = match output_target {
+        OutputTarget::Compositor => None,
+        OutputTarget::NestedSecondary => Some(
+            // Villain creates the two fixed nested globals in layout order.
+            output_state.outputs().nth(1).ok_or_else(|| {
+                WaylandError::Globals("the second nested output is unavailable".into())
+            })?,
+        ),
+    };
 
     let surface = compositor.create_surface(&queue_handle);
     let (fractional_scale, viewport) = match (
@@ -628,7 +654,7 @@ fn run_internal(
                 .as_ref()
                 .map_or(role.namespace(), |o| o.namespace.as_str()),
         ),
-        None,
+        output.as_ref(),
     );
     apply_layer_settings(&layer, role, options.as_ref());
     if fractional_scale.is_some() && viewport.is_some() {
@@ -738,6 +764,7 @@ fn run_internal(
             options
                 .as_ref()
                 .map_or(role.namespace(), |options| options.namespace.as_str()),
+            output_target,
         ),
         harness_error: None,
         wake_sender: wake_sender.clone(),
@@ -753,7 +780,8 @@ fn run_internal(
         ime: ime::Ime::new(ime_manager),
         loop_handle: event_loop.handle(),
         registry_state: RegistryState::new(&globals),
-        output_state: OutputState::new(&globals, &queue_handle),
+        output_state,
+        surface_output: None,
         seat_state,
         active_seat: None,
         keyboard: None,
@@ -854,6 +882,8 @@ struct Runtime {
     loop_handle: smithay_client_toolkit::reexports::calloop::LoopHandle<'static, Self>,
     registry_state: RegistryState,
     output_state: OutputState,
+    /// Output the layer surface entered; the bar marks the workspace it displays.
+    surface_output: Option<wl_output::WlOutput>,
     seat_state: SeatState,
     active_seat: Option<wl_seat::WlSeat>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -1190,6 +1220,19 @@ impl Runtime {
             self.notify_harness_ready();
             return;
         }
+        // Output configure and desktop snapshots arrive on separate transports.
+        // Wait for both before painting Overview or publishing pane coordinates.
+        if self.pane_worker.is_some()
+            && self
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.overview_layout.as_ref())
+                .is_some_and(|layout| {
+                    layout.width != self.width as i32 || layout.height != self.height as i32
+                })
+        {
+            return;
+        }
         let mut desired = self
             .app
             .as_ref()
@@ -1236,7 +1279,12 @@ impl Runtime {
         }
         if self.app.is_none() && self.scene_dirty {
             if self.role == ShellRole::Bar {
-                let mut bar = knave_shell_ui::status_bar::StatusBar::with_focused_icon(
+                let output_name = self
+                    .surface_output
+                    .as_ref()
+                    .and_then(|output| self.output_state.info(output))
+                    .and_then(|info| info.name);
+                let mut bar = knave_shell_ui::status_bar::StatusBar::with_current_workspace(
                     self.revision,
                     self.width as f32,
                     self.height as f32,
@@ -1245,6 +1293,7 @@ impl Runtime {
                     self.notification_snapshot.as_ref(),
                     &self.applets,
                     self.focused_app_icon.as_ref(),
+                    knave_shell_ui::status_bar::CurrentWorkspace::Output(output_name.as_deref()),
                 );
                 bar.set_user_policy(self.theme_policy, &self.user_theme_css)
                     .expect("bundled shell theme stylesheet is valid");
@@ -1975,19 +2024,32 @@ impl CompositorHandler for Runtime {
     fn surface_enter(
         &mut self,
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
-        _output: &wl_output::WlOutput,
+        qh: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        output: &wl_output::WlOutput,
     ) {
+        if self.role == ShellRole::Bar
+            && surface == self.layer.wl_surface()
+            && self.surface_output.as_ref() != Some(output)
+        {
+            self.surface_output = Some(output.clone());
+            self.scene_dirty = true;
+            self.request_draw(qh);
+        }
     }
 
     fn surface_leave(
         &mut self,
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
-        _output: &wl_output::WlOutput,
+        qh: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        output: &wl_output::WlOutput,
     ) {
+        if surface == self.layer.wl_surface() && self.surface_output.as_ref() == Some(output) {
+            self.surface_output = None;
+            self.scene_dirty = true;
+            self.request_draw(qh);
+        }
     }
 }
 
@@ -1998,26 +2060,37 @@ impl OutputHandler for Runtime {
 
     fn new_output(
         &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
     ) {
+        self.update_output(conn, qh, output);
     }
 
     fn update_output(
         &mut self,
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        qh: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
     ) {
+        // The bar resolves its output name on each rebuild.
+        if self.surface_output.as_ref() == Some(&output) {
+            self.scene_dirty = true;
+            self.request_draw(qh);
+        }
     }
 
     fn output_destroyed(
         &mut self,
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        qh: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
     ) {
+        if self.surface_output.as_ref() == Some(&output) {
+            self.surface_output = None;
+            self.scene_dirty = true;
+            self.request_draw(qh);
+        }
     }
 }
 

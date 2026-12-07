@@ -249,6 +249,7 @@ mod tests {
             workspaces: vec![WorkspaceSummary {
                 workspace: WorkspaceId(1),
                 active: true,
+                output: None,
                 window_count: 1,
                 visible_window_count: 1,
             }],

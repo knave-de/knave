@@ -52,8 +52,10 @@ impl Villain {
     pub fn refresh_unmanaged_x11_windows(&mut self) {
         for entry in &self.unmanaged_x11_windows {
             self.space.unmap_elem(&entry.window);
-            if entry.workspace == self.active_workspace
-                && (!self.workspace_has_fullscreen(self.active_workspace) || entry.parent.is_some())
+            if self
+                .visible_workspaces()
+                .any(|index| index == entry.workspace)
+                && (!self.workspace_has_fullscreen(entry.workspace) || entry.parent.is_some())
                 && entry
                     .parent
                     .as_ref()

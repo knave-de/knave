@@ -4,6 +4,7 @@ import argparse
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 import sys
 import tempfile
@@ -105,6 +106,20 @@ class HarnessTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'startup timed out'):
             harness.start_daemon(self.fake_daemon({}, delay=5), self.directory, timeout=0.4)
         self.assert_daemon_reaped()
+
+    def harness_environment(self, two_outputs):
+        run = self.directory / f'run-{two_outputs}'
+        run.mkdir()
+        args = argparse.Namespace(run=run, display=150, gesture_test=False, two_outputs=two_outputs,
+                                  profile='debug', bundle=None)
+        with patch.dict(os.environ, {'VILLAIN_TEST_TWO_OUTPUTS': '1'}):
+            instance = harness.Harness(args)
+        self.addCleanup(shutil.rmtree, instance.runtime, True)
+        return instance.env
+
+    def test_two_output_layout_is_opt_in_and_never_inherited(self):
+        self.assertNotIn('VILLAIN_TEST_TWO_OUTPUTS', self.harness_environment(False))
+        self.assertEqual(self.harness_environment(True)['VILLAIN_TEST_TWO_OUTPUTS'], '1')
 
     def test_password_uses_stdin_not_process_arguments(self):
         password = 'abcd1234'

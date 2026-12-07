@@ -416,7 +416,7 @@ fn finish_pending(state: &mut Villain) {
         };
         let pixels = match &data.session.target {
             CaptureSource::Workspaces { allowed, .. }
-                if !workspace_allowed(*allowed, state.active_workspace) =>
+                if !workspace_allowed(*allowed, state.workspace_on_output(output)) =>
             {
                 // Never invoke the renderer while on an excluded workspace.
                 Ok(data
@@ -448,7 +448,7 @@ fn finish_pending(state: &mut Villain) {
             frame.failed(frame::FailureReason::Unknown);
             continue;
         };
-        if matches!(data.session.target, CaptureSource::Workspaces { allowed, .. } if workspace_allowed(allowed, state.active_workspace))
+        if matches!(data.session.target, CaptureSource::Workspaces { allowed, .. } if workspace_allowed(allowed, state.workspace_on_output(output)))
         {
             *data.session.last_allowed.lock().unwrap() = Some(pixels.clone());
         }
@@ -548,7 +548,12 @@ fn render_with(
     let cursors = if cursor {
         state.cursor.render_elements(
             renderer,
-            state.pointer_location,
+            state.pointer_location
+                - state
+                    .space
+                    .output_geometry(output)
+                    .map(|geometry| geometry.loc.to_f64())
+                    .unwrap_or_default(),
             state.start_time.elapsed(),
             state.config.output_scale,
         )
@@ -556,6 +561,36 @@ fn render_with(
         Vec::new()
     };
     let elements = match source {
+        CaptureSource::Output(_)
+            if state
+                .nested_outputs
+                .as_ref()
+                .is_some_and(|outputs| outputs.secondary == *output) =>
+        {
+            use crate::overview_render::OverviewRenderElement;
+            let mut elements: Vec<_> = cursors
+                .into_iter()
+                .map(OverviewRenderElement::Cursor)
+                .collect();
+            if state.overview_output() == Some(output) {
+                let origin = state
+                    .space
+                    .output_geometry(output)
+                    .map(|geometry| geometry.loc)
+                    .unwrap_or_default();
+                elements.extend(
+                    crate::overview_render::overview_elements(state, renderer, origin)
+                        .map_err(|error| error.to_string())?,
+                );
+            }
+            elements.extend(
+                crate::overview_render::output_scene(state, renderer, output)
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .map(OverviewRenderElement::Scene),
+            );
+            elements
+        }
         CaptureSource::Output(_) => {
             crate::overview_render::elements(state, renderer, cursors).map_err(|e| e.to_string())?
         }
@@ -564,7 +599,7 @@ fn render_with(
             let scene = effects.scene(
                 state,
                 renderer,
-                state.active_workspace,
+                state.workspace_on_output(output),
                 crate::appearance::render::SceneLayers::None,
                 state.config.output_scale,
             );

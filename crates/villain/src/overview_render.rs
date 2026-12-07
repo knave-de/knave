@@ -11,7 +11,7 @@ use smithay::{
         gles::GlesRenderer,
         utils::CommitCounter,
     },
-    utils::{Physical, Rectangle, Scale, Size},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Size},
 };
 
 use crate::{cursor::CursorRenderElement, state::Villain};
@@ -59,6 +59,7 @@ smithay::backend::renderer::element::render_elements! {
     Night=smithay::backend::renderer::gles::element::TextureShaderElement,
     Cursor=CursorRenderElement,
     Overlay=smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<GlesRenderer>,
+    ClippedOverlay=CropRenderElement<smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<GlesRenderer>>,
     Window=crate::capture_window::WindowElement,
     Scene=crate::appearance::render::EffectElement,
     Swipe=CropRenderElement<RelocateRenderElement<crate::appearance::render::EffectElement>>,
@@ -204,45 +205,117 @@ pub fn elements(
         );
         return scenes;
     }
-    let output = state.output_size;
-    let overview_mapped = state.overview_mapped();
-    if overview_mapped {
-        use smithay::{
-            backend::renderer::element::AsRenderElements, desktop::layer_map_for_output,
-        };
-        let stage_started = profile.then(Instant::now);
-        for output in state.space.outputs() {
-            let map = layer_map_for_output(output);
-            for layer in map
-                .layers()
-                .filter(|layer| layer.namespace() == "knave-shell-overview")
-            {
-                if !state.layer_surface_visible(layer.wl_surface()) {
-                    continue;
-                }
-                if let Some(geometry) = map.layer_geometry(layer) {
-                    let elements: Vec<
-                        smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<
-                            GlesRenderer,
-                        >,
-                    > = layer.render_elements(
-                        renderer,
-                        geometry
-                            .loc
-                            .to_physical_precise_round(state.config.output_scale),
-                        Scale::from(state.config.output_scale),
-                        1.0,
-                    );
-                    result.extend(elements.into_iter().map(OverviewRenderElement::Overlay));
-                }
+    let stage_started = profile.then(Instant::now);
+    let overview = overview_elements(state, renderer, Point::from((0, 0)));
+    let overview = match overview {
+        Ok(overview) => overview,
+        Err(error) => {
+            log_slow_stage("overview", stage_started, result.len());
+            return Err(error);
+        }
+    };
+    result.extend(overview);
+    log_slow_stage("overview", stage_started, result.len());
+    let mut effects = std::mem::take(&mut state.appearance_renderer);
+    let stage_started = profile.then(Instant::now);
+    let workspace = state
+        .visible_workspaces()
+        .next()
+        .unwrap_or(state.active_workspace);
+    let scene = effects.scene(
+        state,
+        renderer,
+        workspace,
+        crate::appearance::render::SceneLayers::All,
+        state.config.output_scale,
+    );
+    state.appearance_renderer = effects;
+    let scene = match scene {
+        Ok(scene) => scene,
+        Err(error) => {
+            log_slow_stage("active_workspace_scene", stage_started, result.len());
+            return Err(error);
+        }
+    };
+    let scene_len = scene.len();
+    log_slow_stage("active_workspace_scene", stage_started, scene_len);
+    if state.nested_outputs.is_some() {
+        let scale = state.config.output_scale;
+        let clip = state
+            .workspace_output_geometry(workspace)
+            .to_physical_precise_round(scale);
+        result.extend(scene.into_iter().filter_map(|element| {
+            let positioned =
+                RelocateRenderElement::from_element(element, clip.loc, Relocate::Relative);
+            CropRenderElement::from_element(positioned, scale, clip)
+                .map(OverviewRenderElement::Swipe)
+        }));
+    } else {
+        result.extend(scene.into_iter().map(OverviewRenderElement::Scene));
+    }
+    log_slow_total("normal", total_started, result.len());
+    Ok(result)
+}
+
+/// Overview shell surface, workspace previews, and dimmer for the overview
+/// target output. `origin` is the global logical location of the
+/// framebuffer's top-left corner, so the combined nested framebuffer passes
+/// the global origin and a single-output capture passes that output's origin.
+/// Returns nothing when the overview is unmapped.
+pub(crate) fn overview_elements(
+    state: &mut Villain,
+    renderer: &mut GlesRenderer,
+    origin: Point<i32, Logical>,
+) -> Result<Vec<OverviewRenderElement>, crate::appearance::render::EffectError> {
+    use smithay::{backend::renderer::element::AsRenderElements, desktop::layer_map_for_output};
+    let mut result = Vec::new();
+    if !state.overview_mapped() {
+        return Ok(result);
+    }
+    let Some(output) = state.overview_output().cloned() else {
+        return Ok(result);
+    };
+    let profile = tracing::enabled!(target: "villain::perf", tracing::Level::DEBUG);
+    let scale = state.config.output_scale;
+    let target = state.overview_geometry();
+    // Layer and pane coordinates are output-relative; translate them into the
+    // framebuffer and clip previews so they cannot bleed onto another output.
+    let offset = target.loc - origin;
+    let physical_offset = offset.to_physical_precise_round(scale);
+    let physical_clip = Rectangle::new(offset, target.size).to_physical_precise_round(scale);
+    let stage_started = profile.then(Instant::now);
+    {
+        let map = layer_map_for_output(&output);
+        for layer in map
+            .layers()
+            .filter(|layer| layer.namespace() == "knave-shell-overview")
+        {
+            if !state.layer_surface_visible(layer.wl_surface()) {
+                continue;
+            }
+            if let Some(geometry) = map.layer_geometry(layer) {
+                let elements: Vec<
+                    smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<
+                        GlesRenderer,
+                    >,
+                > = layer.render_elements(
+                    renderer,
+                    (geometry.loc + offset).to_physical_precise_round(scale),
+                    Scale::from(scale),
+                    1.0,
+                );
+                result.extend(elements.into_iter().filter_map(|element| {
+                    CropRenderElement::from_element(element, scale, physical_clip)
+                        .map(OverviewRenderElement::ClippedOverlay)
+                }));
             }
         }
-        log_slow_stage("overview_shell_layers", stage_started, result.len());
     }
+    log_slow_stage("overview_shell_layers", stage_started, result.len());
     let mut overview_panes = state.overview_panes.clone();
     overview_panes
         .sort_by_key(|pane| std::cmp::Reverse(u64::from(pane.width) * u64::from(pane.height)));
-    for pane in overview_panes.iter().filter(|_| overview_mapped) {
+    for pane in &overview_panes {
         if state
             .workspace_preview_scene(pane.workspace.0 as usize - 1)
             .is_none()
@@ -273,47 +346,41 @@ pub fn elements(
             }
         };
         log_slow_stage("overview_pane", stage_started, result.len() + 1);
-        result.push(OverviewRenderElement::Scene(element));
+        let positioned =
+            RelocateRenderElement::from_element(element, physical_offset, Relocate::Relative);
+        result.extend(
+            CropRenderElement::from_element(positioned, scale, physical_clip)
+                .map(OverviewRenderElement::Swipe),
+        );
     }
-    if overview_mapped {
-        result.push(OverviewRenderElement::ScreenshotOverlay(
-            SolidColorRenderElement::new(
-                state.overview_backdrop_id.clone(),
-                Rectangle::from_size(
-                    (
-                        (f64::from(output.w) * state.config.output_scale).round() as i32,
-                        (f64::from(output.h) * state.config.output_scale).round() as i32,
-                    )
-                        .into(),
-                ),
-                CommitCounter::default(),
-                [0.0, 0.0, 0.0, 0.5],
-                Kind::Unspecified,
-            ),
-        ));
-    }
+    result.push(OverviewRenderElement::ScreenshotOverlay(
+        SolidColorRenderElement::new(
+            state.overview_backdrop_id.clone(),
+            physical_clip,
+            CommitCounter::default(),
+            [0.0, 0.0, 0.0, 0.5],
+            Kind::Unspecified,
+        ),
+    ));
+    Ok(result)
+}
+
+pub(crate) fn output_scene(
+    state: &mut Villain,
+    renderer: &mut GlesRenderer,
+    output: &smithay::output::Output,
+) -> Result<Vec<crate::appearance::render::EffectElement>, crate::appearance::render::EffectError> {
+    let workspace = state.workspace_on_output(output);
     let mut effects = std::mem::take(&mut state.appearance_renderer);
-    let stage_started = profile.then(Instant::now);
-    let scene = effects.scene(
+    let elements = effects.scene(
         state,
         renderer,
-        state.active_workspace,
+        workspace,
         crate::appearance::render::SceneLayers::All,
         state.config.output_scale,
     );
     state.appearance_renderer = effects;
-    let scene = match scene {
-        Ok(scene) => scene,
-        Err(error) => {
-            log_slow_stage("active_workspace_scene", stage_started, result.len());
-            return Err(error);
-        }
-    };
-    let scene_len = scene.len();
-    log_slow_stage("active_workspace_scene", stage_started, scene_len);
-    result.extend(scene.into_iter().map(OverviewRenderElement::Scene));
-    log_slow_total("normal", total_started, result.len());
-    Ok(result)
+    elements
 }
 
 fn screenshot_elements(

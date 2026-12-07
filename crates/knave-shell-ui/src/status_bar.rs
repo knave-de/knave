@@ -77,6 +77,25 @@ pub fn applet_targets_with_notifications(
         })
 }
 
+/// Which workspace a status bar marks as current.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CurrentWorkspace<'a> {
+    /// The keyboard-focused workspace, for bars shown on the focused output.
+    Focused,
+    /// The workspace displayed on the bar's own output. An unknown output
+    /// marks no workspace rather than guessing from keyboard focus.
+    Output(Option<&'a str>),
+}
+
+impl CurrentWorkspace<'_> {
+    fn matches(self, workspace: &knave_desktop_api::WorkspaceSummary) -> bool {
+        match self {
+            Self::Focused => workspace.active,
+            Self::Output(output) => output.is_some() && workspace.output.as_deref() == output,
+        }
+    }
+}
+
 pub struct StatusBar {
     pub scene: UiScene,
     pub display: DisplayList,
@@ -243,6 +262,31 @@ impl StatusBar {
         applets: &[Applet],
         focused_icon: Option<&knave_ui::UiImage>,
     ) -> Self {
+        Self::with_current_workspace(
+            revision,
+            width,
+            height,
+            desktop,
+            notifications_enabled,
+            notifications,
+            applets,
+            focused_icon,
+            CurrentWorkspace::Focused,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_current_workspace(
+        revision: u64,
+        width: f32,
+        height: f32,
+        desktop: Option<&DesktopSnapshot>,
+        notifications_enabled: bool,
+        notifications: Option<&NotificationSnapshot>,
+        applets: &[Applet],
+        focused_icon: Option<&knave_ui::UiImage>,
+        current: CurrentWorkspace<'_>,
+    ) -> Self {
         let mut scene = UiScene::bar(revision, width, height);
         scene.targets.clear();
         scene.push(crate::UiNode::Panel {
@@ -271,7 +315,7 @@ impl StatusBar {
             .map_or(controls_left, |(rect, _)| rect.x - 4.0 - GROUP_GAP)
             .min(controls_left);
 
-        let workspaces = visible_workspaces(desktop, workspace_start, workspace_limit);
+        let workspaces = visible_workspaces(desktop, current, workspace_start, workspace_limit);
         if !workspaces.is_empty() {
             let group_x = workspace_start;
             for (index, workspace) in workspaces.iter().enumerate() {
@@ -467,7 +511,7 @@ impl StatusBar {
             }
         }
         let theme = knave_ui::toolkit::Theme::Dark;
-        let toolkit_root = build_toolkit_root(&scene, desktop);
+        let toolkit_root = build_toolkit_root(&scene, desktop, current);
         let toolkit_scene = build_toolkit_scene(toolkit_root.clone(), theme);
         let mut result = Self {
             scene,
@@ -482,11 +526,12 @@ impl StatusBar {
     }
 }
 
-fn visible_workspaces(
-    desktop: Option<&DesktopSnapshot>,
+fn visible_workspaces<'a>(
+    desktop: Option<&'a DesktopSnapshot>,
+    current: CurrentWorkspace<'_>,
     start: f32,
     limit: f32,
-) -> Vec<&knave_desktop_api::WorkspaceSummary> {
+) -> Vec<&'a knave_desktop_api::WorkspaceSummary> {
     let Some(snapshot) = desktop else {
         return Vec::new();
     };
@@ -499,11 +544,11 @@ fn visible_workspaces(
     let mut workspaces: Vec<_> = snapshot.workspaces.iter().collect();
     workspaces.sort_by_key(|workspace| workspace.workspace.0);
     let mut visible: Vec<_> = workspaces.into_iter().take(capacity).collect();
-    if !visible.iter().any(|workspace| workspace.active)
+    if !visible.iter().any(|workspace| current.matches(workspace))
         && let Some(active) = snapshot
             .workspaces
             .iter()
-            .find(|workspace| workspace.active)
+            .find(|workspace| current.matches(workspace))
     {
         if visible.is_empty() {
             visible.push(active);
@@ -606,7 +651,11 @@ fn is_island_node(node: &crate::UiNode) -> bool {
     )
 }
 
-fn build_toolkit_root(scene: &UiScene, desktop: Option<&DesktopSnapshot>) -> Element {
+fn build_toolkit_root(
+    scene: &UiScene,
+    desktop: Option<&DesktopSnapshot>,
+    current: CurrentWorkspace<'_>,
+) -> Element {
     let action_elements = scene.targets.iter().enumerate().map(|(index, target)| {
         let element_id = 50_000 + index as u64;
         let class = action_class(target.action);
@@ -618,7 +667,7 @@ fn build_toolkit_root(scene: &UiScene, desktop: Option<&DesktopSnapshot>) -> Ele
                     .iter()
                     .find(|workspace| workspace.workspace == workspace_id)
             });
-            let variant = if workspace.is_some_and(|workspace| workspace.active) {
+            let variant = if workspace.is_some_and(|workspace| current.matches(workspace)) {
                 ButtonVariant::Primary
             } else if workspace.is_some_and(|workspace| workspace.window_count > 0) {
                 ButtonVariant::Secondary
@@ -669,7 +718,7 @@ fn build_toolkit_root(scene: &UiScene, desktop: Option<&DesktopSnapshot>) -> Ele
                         .find(|workspace| workspace.workspace.0 == (id.0 - 10) as u32)
                 })
             {
-                if workspace.active {
+                if current.matches(workspace) {
                     element = element.class("statusbar__workspace-label--active");
                 }
                 if workspace.window_count > 0 {
@@ -806,18 +855,21 @@ mod tests {
                 WorkspaceSummary {
                     workspace: WorkspaceId(0),
                     active: false,
+                    output: None,
                     window_count: 0,
                     visible_window_count: 0,
                 },
                 WorkspaceSummary {
                     workspace: WorkspaceId(1),
                     active: true,
+                    output: None,
                     window_count: 2,
                     visible_window_count: 1,
                 },
                 WorkspaceSummary {
                     workspace: WorkspaceId(2),
                     active: false,
+                    output: None,
                     window_count: 1,
                     visible_window_count: 1,
                 },
@@ -994,6 +1046,50 @@ mod tests {
             Color::rgba(0x11, 0x13, 0x17, 255),
             "the active workspace number should use dark on-accent text"
         );
+    }
+
+    #[test]
+    fn output_bar_marks_the_workspace_its_output_displays() {
+        let mut snapshot = desktop();
+        snapshot.workspaces[1].output = Some("left".into());
+        snapshot.workspaces[2].output = Some("right".into());
+        let primary = |current| {
+            let bar = StatusBar::with_current_workspace(
+                1,
+                600.0,
+                36.0,
+                Some(&snapshot),
+                true,
+                None,
+                &[],
+                None,
+                current,
+            );
+            let accent = Color::rgba(96, 203, 237, 255);
+            bar.scene
+                .targets
+                .iter()
+                .enumerate()
+                .filter_map(|(index, target)| {
+                    let UiAction::FocusWorkspace(workspace) = target.action else {
+                        return None;
+                    };
+                    let fill = bar
+                        .toolkit_scene
+                        .computed_style(ElementId(50_000 + index as u64))?
+                        .style
+                        .background
+                        .and_then(|paint| paint.fill);
+                    (fill == Some(accent)).then_some(workspace.0)
+                })
+                .collect::<Vec<_>>()
+        };
+        // Workspace 1 holds keyboard focus on the left output throughout.
+        assert_eq!(primary(CurrentWorkspace::Focused), vec![1]);
+        assert_eq!(primary(CurrentWorkspace::Output(Some("left"))), vec![1]);
+        assert_eq!(primary(CurrentWorkspace::Output(Some("right"))), vec![2]);
+        assert!(primary(CurrentWorkspace::Output(None)).is_empty());
+        assert!(primary(CurrentWorkspace::Output(Some("gone"))).is_empty());
     }
 
     #[test]

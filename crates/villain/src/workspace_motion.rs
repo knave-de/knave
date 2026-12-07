@@ -97,7 +97,8 @@ impl Villain {
         self.gestures.visible(workspace) || self.workspace_motion.visible(workspace)
     }
     pub(crate) fn workspace_motion_blocked(&self) -> bool {
-        self.screenshot.intercepting_pointer()
+        self.nested_outputs.is_some()
+            || self.screenshot.intercepting_pointer()
             || self.pointer.is_grabbed()
             || self.overview_visible
             || self.overview_mapped()

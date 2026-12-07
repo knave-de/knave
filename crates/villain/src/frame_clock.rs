@@ -58,7 +58,15 @@ impl Villain {
                     // Resolve visibility when the timer fires: a workspace may have
                     // changed since the render that scheduled this callback.
                     for window in state.space.elements() {
-                        Villain::send_window_frame(window, &output, now);
+                        let target = if state.nested_outputs.is_some() {
+                            state
+                                .workspace_for_window(window)
+                                .and_then(|workspace| state.output_for_workspace(workspace))
+                                .unwrap_or(&output)
+                        } else {
+                            &output
+                        };
+                        Villain::send_window_frame(window, target, now);
                     }
                     for index in 0..state.workspaces.len() {
                         if !state.workspace_scene_visible(index)
@@ -69,7 +77,7 @@ impl Villain {
                         {
                             continue;
                         }
-                        if index != state.active_workspace
+                        if !state.visible_workspaces().any(|visible| visible == index)
                             && let Some(scene) = state.workspace_preview_scene(index)
                         {
                             for (window, _) in scene.windows {
@@ -78,10 +86,10 @@ impl Villain {
                         }
                     }
                     for entry in &state.shell_surfaces {
-                        if entry.mapped && entry.output == output {
-                            entry
-                                .layer
-                                .send_frame(&output, now, None, |_, _| Some(output.clone()));
+                        if entry.mapped {
+                            entry.layer.send_frame(&entry.output, now, None, |_, _| {
+                                Some(entry.output.clone())
+                            });
                         }
                     }
                     state.cursor.send_frame(&output, now);

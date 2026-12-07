@@ -626,9 +626,10 @@ impl Villain {
                         let map = layer_map_for_output(&entry.output);
                         let geometry = map.layer_geometry(&entry.layer)?;
                         let bbox = entry.layer.bbox();
+                        let origin = self.space.output_geometry(&entry.output)?.loc;
                         Some((
-                            i64::from(geometry.loc.x) - i64::from(bbox.loc.x),
-                            i64::from(geometry.loc.y) - i64::from(bbox.loc.y),
+                            i64::from(origin.x) + i64::from(geometry.loc.x) - i64::from(bbox.loc.x),
+                            i64::from(origin.y) + i64::from(geometry.loc.y) - i64::from(bbox.loc.y),
                         ))
                     })
             });
