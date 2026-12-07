@@ -308,7 +308,11 @@ impl EffectsRenderer {
                         0,
                         EffectElement::Solid(SolidColorRenderElement::new(
                             state.drag_marker_ids[index].clone(),
-                            rect.to_physical_precise_round(target_scale),
+                            Rectangle::new(
+                                rect.loc - state.workspace_output_geometry(workspace).loc,
+                                rect.size,
+                            )
+                            .to_physical_precise_round(target_scale),
                             CommitCounter::default(),
                             if index == 0 {
                                 [0.04, 0.07, 0.12, 0.18]
@@ -334,12 +338,24 @@ impl EffectsRenderer {
         let profile = tracing::enabled!(target: "villain::perf", tracing::Level::DEBUG);
         let total_started = profile.then(Instant::now);
         let stage_started = profile.then(Instant::now);
-        let size = state.output_size;
+        let output = state.workspace_output_geometry(workspace);
+        let size = output.size;
         let focused = state.keyboard.current_focus();
+        // Only the overview's target output hides its windows and bar beneath
+        // the overview; other outputs keep compositing normally.
+        let overview = layers == SceneLayers::All
+            && state.overview_mapped()
+            && state
+                .overview_output()
+                .is_some_and(|target| state.output_for_workspace(workspace) == Some(target));
         let mut windows: Vec<_> = state
             .workspace_layout(workspace)
             .into_iter()
-            .filter(|entry| entry.5 && !(layers == SceneLayers::All && state.overview_mapped()))
+            .filter(|entry| entry.5 && !overview)
+            .map(|mut entry| {
+                entry.1.loc -= output.loc;
+                entry
+            })
             .collect();
         let window_count = windows.len();
         if workspace == state.active_workspace
@@ -352,7 +368,7 @@ impl EffectsRenderer {
             && let Some(index) = windows.iter().position(|entry| entry.0 == *window)
         {
             let mut lifted = windows.remove(index);
-            lifted.1 = Rectangle::new(geometry.loc + drag.delta, geometry.size);
+            lifted.1 = Rectangle::new(geometry.loc + drag.delta - output.loc, geometry.size);
             windows.push(lifted);
         }
         let any_effect = windows
@@ -409,39 +425,36 @@ impl EffectsRenderer {
         let mut lower = Vec::<EffectElement>::new();
         let mut upper = Vec::<EffectElement>::new();
         let layers_started = profile.then(Instant::now);
-        {
-            for output in state.space.outputs() {
-                let map = layer_map_for_output(output);
-                for layer in map.layers() {
-                    if (state.overview_mapped()
-                        && layers == SceneLayers::All
-                        && matches!(
-                            layer.namespace(),
-                            "knave-shell-overview" | "knave-shell-bar"
-                        ))
-                        || !layers.includes(layer.layer(), layer.namespace())
-                        || !state.layer_surface_visible(layer.wl_surface())
-                    {
-                        continue;
-                    }
-                    let Some(geometry) = map.layer_geometry(layer) else {
-                        continue;
-                    };
-                    let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = layer
-                        .render_elements(
-                            renderer,
-                            geometry.loc.to_physical_precise_round(render_scale),
-                            Scale::from(render_scale),
-                            1.0,
-                        );
-                    let target = if matches!(layer.layer(), Layer::Top | Layer::Overlay) {
-                        &mut upper
-                    } else {
-                        &mut lower
-                    };
-                    key.sources.extend(elements.iter().map(source_key));
-                    target.splice(0..0, elements.into_iter().map(EffectElement::Surface));
+        if let Some(output) = state.output_for_workspace(workspace) {
+            let map = layer_map_for_output(output);
+            for layer in map.layers() {
+                if (overview
+                    && matches!(
+                        layer.namespace(),
+                        "knave-shell-overview" | "knave-shell-bar"
+                    ))
+                    || !layers.includes(layer.layer(), layer.namespace())
+                    || !state.layer_surface_visible(layer.wl_surface())
+                {
+                    continue;
                 }
+                let Some(geometry) = map.layer_geometry(layer) else {
+                    continue;
+                };
+                let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = layer
+                    .render_elements(
+                        renderer,
+                        geometry.loc.to_physical_precise_round(render_scale),
+                        Scale::from(render_scale),
+                        1.0,
+                    );
+                let target = if matches!(layer.layer(), Layer::Top | Layer::Overlay) {
+                    &mut upper
+                } else {
+                    &mut lower
+                };
+                key.sources.extend(elements.iter().map(source_key));
+                target.splice(0..0, elements.into_iter().map(EffectElement::Surface));
             }
         }
         log_slow_scene_stage("layer_elements", layers_started, window_count);
@@ -463,10 +476,12 @@ impl EffectsRenderer {
             let bar = if let (Some(bar_rect), Some(window_id)) = (titlebar, state.window_id(window))
             {
                 let hovered = if workspace == state.active_workspace
-                    && bar_rect.to_f64().contains(state.pointer_location)
+                    && bar_rect
+                        .to_f64()
+                        .contains(state.pointer_location - output.loc.to_f64())
                 {
-                    let distance =
-                        f64::from(bar_rect.loc.x + bar_rect.size.w) - state.pointer_location.x;
+                    let distance = f64::from(bar_rect.loc.x + bar_rect.size.w + output.loc.x)
+                        - state.pointer_location.x;
                     crate::appearance::TitlebarControl::from_right_distance(distance)
                         .map(|control| control.right_slot() as u8)
                 } else {
@@ -513,9 +528,12 @@ impl EffectsRenderer {
         log_slow_scene_stage("window_elements", windows_started, window_count);
         // Include override-redirect X11 surfaces without adding decorations.
         let mut unmanaged = Vec::new();
-        if layers == SceneLayers::All && !state.overview_mapped() {
+        if layers == SceneLayers::All && !overview {
             for window in state.space.elements() {
-                if windows.iter().any(|entry| entry.0 == *window) {
+                if (state.nested_outputs.is_some()
+                    && state.workspace_for_window(window) != Some(workspace))
+                    || windows.iter().any(|entry| entry.0 == *window)
+                {
                     continue;
                 }
                 let Some(loc) = state.space.element_location(window) else {
@@ -524,7 +542,8 @@ impl EffectsRenderer {
                 let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = window
                     .render_elements(
                         renderer,
-                        (loc - window.geometry().loc).to_physical_precise_round(render_scale),
+                        (loc - output.loc - window.geometry().loc)
+                            .to_physical_precise_round(render_scale),
                         Scale::from(render_scale),
                         1.0,
                     );
@@ -970,11 +989,14 @@ impl EffectsRenderer {
         {
             self.panes.pop_front();
         }
+        let source = state.workspace_output_geometry(workspace).size;
         let elements: Vec<_> = constrain_render_elements(
             scene,
             (0, 0),
             Rectangle::from_size((geometry.size.w, geometry.size.h).into()),
-            Rectangle::from_size((state.output_size.w, state.output_size.h).into()),
+            // Preview scenes take their workspace's output size, which differs
+            // between nested outputs.
+            Rectangle::from_size((source.w, source.h).into()),
             ConstrainScaleBehavior::Zoom,
             ConstrainAlign::CENTER,
             Scale::from(1.0),

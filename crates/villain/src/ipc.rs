@@ -417,7 +417,7 @@ impl Villain {
                 retryable: true,
             });
         }
-        let output = self.output_size;
+        let output = self.overview_geometry().size;
         if panes.iter().any(|pane| {
             let x = i64::from(pane.x);
             let y = i64::from(pane.y);

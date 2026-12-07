@@ -481,9 +481,16 @@ fn spawn_shells(
         }
     }
     if config.shell.start_bar {
-        match spawn_shell(config, "bar", display, executable, profile, gtk_config_dirs) {
-            Ok(shell) => shells.push(shell),
-            Err(error) => return Err(cleanup_shell_startup(shells, error)),
+        let roles: &[&str] = if uses_nested_secondary(config) {
+            &["bar", "bar-secondary"]
+        } else {
+            &["bar"]
+        };
+        for role in roles {
+            match spawn_shell(config, role, display, executable, profile, gtk_config_dirs) {
+                Ok(shell) => shells.push(shell),
+                Err(error) => return Err(cleanup_shell_startup(shells, error)),
+            }
         }
     }
     if config.shell.start_overview_service {
@@ -502,6 +509,11 @@ fn spawn_shells(
     // The wallpaper child lives in the assignment slot; the assignment
     // thread and reload events manage it after startup.
     Ok(shells)
+}
+
+fn uses_nested_secondary(config: &Config) -> bool {
+    config.session.backend == SessionBackend::Winit
+        && env::var_os("VILLAIN_TEST_TWO_OUTPUTS").as_deref() == Some(OsStr::new("1"))
 }
 
 // Nested desktops must not register an agent for their enclosing login session.
@@ -546,7 +558,7 @@ pub(crate) fn spawn_shell(
         )
         .env("XDG_CURRENT_DESKTOP", "Knave:Villain")
         .env("XDG_SESSION_DESKTOP", "knave");
-    if role == "wallpaper" {
+    if matches!(role, "wallpaper" | "wallpaper-secondary") {
         command
             .arg(
                 config

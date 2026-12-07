@@ -556,15 +556,19 @@ impl Villain {
             || window.x11_surface().is_some_and(|surface| {
                 surface.window_type() == Some(smithay::xwayland::xwm::WmWindowType::Dialog)
             });
+        let output = self.workspace_output_geometry(index);
         let parent_rect = parent_window
             .as_ref()
             .and_then(|parent| {
                 self.workspace_layout(index)
                     .into_iter()
                     .find(|(window, _, _, _, _, _)| window == parent)
-                    .map(|(_, rect, _, _, _, _)| rect)
+                    .map(|(_, mut rect, _, _, _, _)| {
+                        rect.loc -= output.loc;
+                        rect
+                    })
             })
-            .unwrap_or_else(|| Rectangle::from_size(self.output_size));
+            .unwrap_or_else(|| Rectangle::from_size(output.size));
         let entry = self.workspaces[index]
             .windows
             .iter_mut()
@@ -624,7 +628,7 @@ impl Villain {
                         .into()
                 };
                 let size =
-                    constrain_geometry(Rectangle::from_size(size), self.output_size, min, max).size;
+                    constrain_geometry(Rectangle::from_size(size), output.size, min, max).size;
                 let location = if entry.center_override == Some(false) {
                     parent_rect.loc
                 } else {
@@ -636,7 +640,7 @@ impl Villain {
                 };
                 Rectangle::new(location, size)
             });
-            Some(constrain_geometry(geometry, self.output_size, min, max))
+            Some(constrain_geometry(geometry, output.size, min, max))
         } else {
             None
         };
@@ -647,7 +651,10 @@ impl Villain {
         }
         if changed {
             self.desktop_state_dirty = true;
-            if index == self.active_workspace || moved_from == Some(self.active_workspace) {
+            if self
+                .visible_workspaces()
+                .any(|visible| index == visible || moved_from == Some(visible))
+            {
                 self.relayout_active_workspace();
             }
             if index != self.active_workspace {
@@ -685,7 +692,8 @@ impl Villain {
                 !entry.minimized && !workspace.hidden_by_parent(entry) && entry.floating.is_none()
             })
             .count();
-        let usable = self.usable_area();
+        let output = self.workspace_output_geometry(index);
+        let usable = self.workspace_usable_area(index);
         let area = if self.config.appearance.views.tiled.gaps {
             crate::appearance::inset(usable, self.config.appearance.gaps.outer)
         } else {
@@ -715,15 +723,15 @@ impl Villain {
             let is_maximized = workspace.maximized == Some(entry.id);
             let base = if let Some(rect) = entry.floating {
                 let (min, max) = Self::window_constraints(&entry.window);
-                constrain_geometry(rect, self.output_size, min, max)
+                constrain_geometry(rect, output.size, min, max)
             } else if !entry.minimized && !workspace.hidden_by_parent(entry) {
                 let (loc, size) = tiles.next().unwrap();
                 Rectangle::new(loc + area.loc, size)
             } else {
-                Rectangle::from_size(self.output_size)
+                Rectangle::from_size(output.size)
             };
             let rect = if is_fullscreen {
-                Rectangle::from_size(self.output_size)
+                Rectangle::from_size(output.size)
             } else if is_maximized {
                 let view = self.config.appearance.views.maximized;
                 let rect = if view.gaps {
@@ -740,12 +748,13 @@ impl Villain {
                 };
                 if entry.floating.is_some() {
                     // Floating rectangles are saved client geometry; effects never shrink them on every relayout.
-                    self.floating_placement(base)
+                    self.floating_placement_in(base, usable)
                 } else {
                     crate::appearance::client_rect(base, &self.config.appearance, view, true)
                 }
             };
             let mut rect = rect;
+            rect.loc += output.loc;
             if !is_fullscreen && has_compositor_titlebar(&entry.window) {
                 let height = TITLEBAR_HEIGHT.min(rect.size.h.saturating_sub(1).max(0));
                 rect.loc.y += height;
@@ -788,11 +797,13 @@ impl Villain {
     }
 
     pub(crate) fn workspace_preview_scene(&self, index: usize) -> Option<WorkspacePreviewScene> {
+        let origin = self.workspace_output_geometry(index).loc;
         (index < self.workspaces.len()).then(|| WorkspacePreviewScene {
             windows: self
                 .workspace_layout(index)
                 .into_iter()
-                .filter_map(|(window, geometry, _, _, _, visible)| {
+                .filter_map(|(window, mut geometry, _, _, _, visible)| {
+                    geometry.loc -= origin;
                     visible.then_some((window, geometry))
                 })
                 .collect(),
@@ -800,7 +811,8 @@ impl Villain {
     }
 
     pub(crate) fn overview_layout(&self) -> knave_desktop_api::OverviewLayout {
-        let index = self.active_workspace;
+        let index = self.overview_workspace();
+        let output = self.overview_geometry();
         let windows = self
             .workspace_layout(index)
             .into_iter()
@@ -816,8 +828,8 @@ impl Villain {
                     crate::appearance::frame_rect(rect, titlebar_rect(&window, rect, fullscreen));
                 Some(knave_desktop_api::OverviewWindow {
                     id,
-                    x: frame.loc.x,
-                    y: frame.loc.y,
+                    x: frame.loc.x - output.loc.x,
+                    y: frame.loc.y - output.loc.y,
                     width: frame.size.w,
                     height: frame.size.h,
                 })
@@ -825,8 +837,8 @@ impl Villain {
             .collect();
         knave_desktop_api::OverviewLayout {
             workspace: WorkspaceId((index + 1) as u32),
-            width: self.output_size.w,
-            height: self.output_size.h,
+            width: output.size.w,
+            height: output.size.h,
             windows,
         }
     }
@@ -852,7 +864,7 @@ impl Villain {
         };
         self.desktop_state_dirty = true;
         Self::configure_window(window, rect.loc, rect.size, fullscreen, maximized, tiled);
-        if index == self.active_workspace {
+        if self.visible_workspaces().any(|visible| visible == index) {
             if visible {
                 self.space.map_element(window.clone(), rect.loc, false);
             }
@@ -888,7 +900,7 @@ impl Villain {
             fullscreen,
             "window fullscreen state changed"
         );
-        if index == self.active_workspace {
+        if self.visible_workspaces().any(|visible| visible == index) {
             self.release_pointer_buttons();
         }
         if fullscreen {
@@ -896,7 +908,7 @@ impl Villain {
         } else if self.workspaces[index].fullscreen == Some(id) {
             self.workspaces[index].fullscreen = None;
         }
-        if index == self.active_workspace {
+        if self.visible_workspaces().any(|visible| visible == index) {
             self.release_pointer_buttons();
             self.relayout_active_workspace();
         } else {
@@ -956,7 +968,7 @@ impl Villain {
             }
             return;
         }
-        if index == self.active_workspace {
+        if self.visible_workspaces().any(|visible| visible == index) {
             self.release_pointer_buttons();
         }
         if maximized {
@@ -964,7 +976,7 @@ impl Villain {
         } else {
             self.workspaces[index].maximized = None;
         }
-        if index == self.active_workspace {
+        if self.visible_workspaces().any(|visible| visible == index) {
             self.release_pointer_buttons();
             self.relayout_active_workspace();
         } else {
@@ -982,7 +994,16 @@ impl Villain {
         true
     }
 
-    pub(crate) fn floating_placement(&self, rect: Geometry) -> Geometry {
+    pub(crate) fn floating_placement(&self, mut rect: Geometry) -> Geometry {
+        let output = self.workspace_output_geometry(self.active_workspace);
+        rect.loc -= output.loc;
+        let mut rect =
+            self.floating_placement_in(rect, self.workspace_usable_area(self.active_workspace));
+        rect.loc += output.loc;
+        rect
+    }
+
+    fn floating_placement_in(&self, rect: Geometry, usable: Geometry) -> Geometry {
         let appearance = &self.config.appearance;
         let view = appearance.views.floating;
         if (!view.gaps || appearance.gaps.outer == Default::default())
@@ -990,7 +1011,6 @@ impl Villain {
         {
             return rect;
         }
-        let usable = self.usable_area();
         let bounds = if view.gaps {
             crate::appearance::inset(usable, appearance.gaps.outer)
         } else {
@@ -1000,7 +1020,8 @@ impl Villain {
     }
 
     pub(crate) fn floating_geometry(&self, window: &Window) -> Option<Geometry> {
-        let workspace = &self.workspaces[self.workspace_for_window(window)?];
+        let index = self.workspace_for_window(window)?;
+        let workspace = &self.workspaces[index];
         workspace
             .windows
             .iter()
@@ -1011,7 +1032,11 @@ impl Villain {
                     && workspace.maximized != Some(entry.id)
             })
             .and_then(|entry| entry.floating)
-            .map(|rect| self.floating_placement(rect))
+            .map(|rect| {
+                let mut rect = self.floating_placement_in(rect, self.workspace_usable_area(index));
+                rect.loc += self.workspace_output_geometry(index).loc;
+                rect
+            })
     }
 
     /// Configure/map a floating window without re-entering pointer dispatch.
@@ -1020,15 +1045,20 @@ impl Villain {
             return;
         }
         let (min, max) = Self::window_constraints(window);
-        let geometry = constrain_geometry(geometry, self.output_size, min, max);
         let index = self.workspace_for_window(window).unwrap();
+        let output = self.workspace_output_geometry(index);
+        let mut geometry = geometry;
+        geometry.loc -= output.loc;
+        let geometry = constrain_geometry(geometry, output.size, min, max);
         let entry = self.workspaces[index]
             .windows
             .iter_mut()
             .find(|entry| entry.window == *window)
             .unwrap();
         entry.floating = Some(geometry);
-        let mut client_geometry = self.floating_placement(geometry);
+        let mut client_geometry =
+            self.floating_placement_in(geometry, self.workspace_usable_area(index));
+        client_geometry.loc += output.loc;
         if has_compositor_titlebar(window) {
             let height = TITLEBAR_HEIGHT.min(client_geometry.size.h.saturating_sub(1).max(0));
             client_geometry.loc.y += height;
@@ -1221,7 +1251,7 @@ impl Villain {
         tracing::info!(window = id.0, workspace = index + 1, "window opened");
         let index = self.workspace_for_window(&window).unwrap_or(index);
         self.remember_focused_window(&window);
-        if index == self.active_workspace {
+        if self.visible_workspaces().any(|visible| visible == index) {
             self.relayout_active_workspace();
             if window.toplevel().is_some() {
                 self.focus_managed_window(&window);
@@ -1332,7 +1362,10 @@ impl Villain {
             }
             self.trim_dynamic_workspaces();
             self.configure_workspace(target);
-            if index == self.active_workspace || target == self.active_workspace {
+            if self
+                .visible_workspaces()
+                .any(|visible| index == visible || target == visible)
+            {
                 self.relayout_active_workspace();
             }
             tracing::info!(
@@ -1557,20 +1590,40 @@ impl Villain {
         {
             self.release_pointer_buttons();
         }
-        let old: Vec<_> = self
-            .workspaces
-            .iter()
-            .flat_map(|workspace| workspace.windows.iter().map(|entry| entry.window.clone()))
-            .collect();
-        for window in old {
-            self.space.unmap_elem(&window);
-            Self::set_activated(&window, false);
-        }
         let source = self.active_workspace;
-        if index != source {
+        let switching_output = self.nested_outputs.is_some()
+            && self
+                .visible_workspaces()
+                .any(|workspace| workspace == index);
+        if switching_output && source != index && self.overview_visible {
+            self.set_overview_visible(false);
+        }
+        if let Some(outputs) = &mut self.nested_outputs {
+            outputs.select(source, index);
+            if source != index {
+                for entry in &self.workspaces[source].windows {
+                    Self::set_activated(&entry.window, false);
+                }
+            }
+        } else {
+            let old: Vec<_> = self
+                .workspaces
+                .iter()
+                .flat_map(|workspace| workspace.windows.iter().map(|entry| entry.window.clone()))
+                .collect();
+            for window in old {
+                self.space.unmap_elem(&window);
+                Self::set_activated(&window, false);
+            }
+        }
+        if index != source && !switching_output {
             self.last_workspace = Some(source);
         }
         self.active_workspace = index;
+        debug_assert!(
+            self.visible_workspaces()
+                .any(|workspace| workspace == index)
+        );
         // Start the transition before relayout so pointer focus is selected
         // once with the destination workspace's input policy.
         if source != index
@@ -1619,30 +1672,42 @@ impl Villain {
     pub(crate) fn map_active_workspace(&mut self) {
         self.normalize_stack_weights();
         self.arrange_layers();
-        let old: Vec<_> = self
-            .workspaces
-            .iter()
-            .flat_map(|workspace| workspace.windows.iter().map(|entry| entry.window.clone()))
-            .collect();
-        for window in old {
-            self.space.unmap_elem(&window);
+        if self.nested_outputs.is_none() {
+            for entry in self
+                .workspaces
+                .iter()
+                .flat_map(|workspace| &workspace.windows)
+            {
+                self.space.unmap_elem(&entry.window);
+            }
+        } else {
+            for (index, workspace) in self.workspaces.iter().enumerate() {
+                if !self.visible_workspaces().any(|visible| visible == index) {
+                    for entry in &workspace.windows {
+                        self.space.unmap_elem(&entry.window);
+                    }
+                }
+            }
         }
 
-        for (window, geometry, fullscreen, maximized, tiled, visible) in
-            self.workspace_layout(self.active_workspace)
-        {
-            Self::configure_window(
-                &window,
-                geometry.loc,
-                geometry.size,
-                fullscreen,
-                maximized,
-                tiled,
-            );
-            if visible {
-                self.space.map_element(window, geometry.loc, false);
-            } else {
-                Self::set_activated(&window, false);
+        for index in self.visible_workspaces() {
+            for (window, geometry, fullscreen, maximized, tiled, visible) in
+                self.workspace_layout(index)
+            {
+                Self::configure_window(
+                    &window,
+                    geometry.loc,
+                    geometry.size,
+                    fullscreen,
+                    maximized,
+                    tiled,
+                );
+                if visible {
+                    self.space.map_element(window, geometry.loc, false);
+                } else {
+                    self.space.unmap_elem(&window);
+                    Self::set_activated(&window, false);
+                }
             }
         }
         self.refresh_unmanaged_x11_windows();
@@ -1699,7 +1764,8 @@ impl Villain {
                         .minimized_history
                         .retain(|candidate| candidate != &window);
                     workspace.minimized_history.push(window);
-                    changed_active_workspace = index == self.active_workspace;
+                    changed_active_workspace =
+                        self.visible_workspaces().any(|visible| visible == index);
                     break;
                 }
                 if changed_active_workspace {
@@ -1921,18 +1987,20 @@ impl Villain {
                 FocusDirection::Down => (0, 32),
             };
             let (min, max) = Self::window_constraints(&current);
+            let output = self.workspace_output_geometry(index);
             let mut outer = *rect;
             if let Some(bar) = titlebar_rect(&current, *rect, false) {
                 outer.loc = bar.loc;
                 outer.size.h = outer.size.h.saturating_add(bar.size.h);
             }
+            outer.loc -= output.loc;
             if let Some(entry) = self.workspaces[index]
                 .windows
                 .iter_mut()
                 .find(|entry| entry.window == current)
                 && let Some(mut saved) = entry.floating
             {
-                saved = move_floating_geometry(saved, outer, self.output_size, min, max, (dx, dy));
+                saved = move_floating_geometry(saved, outer, output.size, min, max, (dx, dy));
                 entry.floating = Some(saved);
                 self.desktop_state_dirty = true;
                 self.relayout_active_workspace();
@@ -1982,7 +2050,10 @@ impl Villain {
                 workspace
                     .minimized_history
                     .retain(|candidate| candidate != &window);
-                if workspace_index == self.active_workspace {
+                if self
+                    .visible_workspaces()
+                    .any(|visible| visible == workspace_index)
+                {
                     self.relayout_active_workspace();
                 }
             }
@@ -2442,11 +2513,20 @@ impl Villain {
         }
         // Match rendered bounds while a client retains an old or oversized buffer.
         let pointer_location = location;
-        let layout = self.workspace_layout(self.active_workspace);
+        let workspace = if self.nested_outputs.is_some() {
+            self.workspace_at(pointer_location)?
+        } else {
+            self.active_workspace
+        };
+        let layout = self.workspace_layout(workspace);
         for window in self.space.elements().rev() {
             // Let XWayland process pointer enter during the slide, before
             // giving the fullscreen client X11 keyboard focus on completion.
             if animating && (window.x11_surface().is_none() || self.window_id(window) != fullscreen)
+            {
+                continue;
+            }
+            if self.nested_outputs.is_some() && self.workspace_for_window(window) != Some(workspace)
             {
                 continue;
             }
@@ -2480,8 +2560,17 @@ impl Villain {
         if self.timed_workspace_motion() {
             return None;
         }
-        let layout = self.workspace_layout(self.active_workspace);
+        let workspace = if self.nested_outputs.is_some() {
+            self.workspace_at(self.pointer_location)?
+        } else {
+            self.active_workspace
+        };
+        let layout = self.workspace_layout(workspace);
         for window in self.space.elements().rev() {
+            if self.nested_outputs.is_some() && self.workspace_for_window(window) != Some(workspace)
+            {
+                continue;
+            }
             let location = self.space.element_location(window)?;
             let rect = layout
                 .iter()
@@ -2521,6 +2610,7 @@ impl Villain {
     }
 
     pub fn focus_window_at_pointer(&mut self) {
+        self.focus_output_at_pointer();
         if self.focus_layer_at_pointer() {
             return;
         }

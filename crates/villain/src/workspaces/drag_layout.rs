@@ -59,7 +59,8 @@ impl Villain {
             ));
         }
         self.release_pointer_buttons();
-        let area = self.usable_area();
+        let area = self.workspace_usable_area(self.active_workspace);
+        let output = self.workspace_output_geometry(self.active_workspace);
         let (min, max) = Self::window_constraints(window);
         let entry = self.workspaces[self.active_workspace]
             .windows
@@ -77,7 +78,7 @@ impl Villain {
             );
             entry.floating = Some(constrain_geometry(
                 entry.saved_floating.unwrap_or(default),
-                self.output_size,
+                output.size,
                 min,
                 max,
             ));

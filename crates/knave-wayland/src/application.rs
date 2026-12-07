@@ -220,11 +220,22 @@ pub fn run_application_with_theme(
     app: impl Application + 'static,
     theme: knave_ui::toolkit::Theme,
 ) -> Result<(), super::WaylandError> {
+    run_application_on_output(options, app, theme, super::OutputTarget::Compositor)
+}
+
+/// Hosts a general application on the selected nested output.
+pub fn run_application_on_output(
+    options: SurfaceOptions,
+    app: impl Application + 'static,
+    theme: knave_ui::toolkit::Theme,
+    output: super::OutputTarget,
+) -> Result<(), super::WaylandError> {
     validate_options(&options)?;
     super::run_internal(
         super::ShellRole::Overview,
         Some((options, Box::new(app))),
         theme,
+        output,
     )
 }
 

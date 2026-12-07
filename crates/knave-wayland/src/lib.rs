@@ -14,7 +14,7 @@ pub mod tray;
 pub mod tray_menu;
 pub use application::{
     Application, HostRequest, KeyboardMode, SurfaceLayer, SurfaceOptions, SurfacePosition, Waker,
-    run_application, run_application_with_theme,
+    run_application, run_application_on_output, run_application_with_theme,
 };
 use knave_ui::toolkit::{Input, KeyModifiers};
 use snapshot::SnapshotWorker;
@@ -553,6 +553,13 @@ fn dispatch_action(command: DesktopCommand) -> Result<(), String> {
     }
 }
 
+/// Output selection for session-managed surfaces in the fixed nested layout.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputTarget {
+    Compositor,
+    NestedSecondary,
+}
+
 pub fn run(role: ShellRole) -> Result<(), WaylandError> {
     run_with_theme(role, knave_ui::toolkit::Theme::Dark)
 }
@@ -562,13 +569,22 @@ pub fn run_with_theme(
     role: ShellRole,
     theme: knave_ui::toolkit::Theme,
 ) -> Result<(), WaylandError> {
-    run_internal(role, None, theme)
+    run_on_output(role, theme, OutputTarget::Compositor)
+}
+
+pub fn run_on_output(
+    role: ShellRole,
+    theme: knave_ui::toolkit::Theme,
+    output: OutputTarget,
+) -> Result<(), WaylandError> {
+    run_internal(role, None, theme, output)
 }
 
 fn run_internal(
     role: ShellRole,
     application: Option<(SurfaceOptions, Box<dyn Application>)>,
     theme: knave_ui::toolkit::Theme,
+    output_target: OutputTarget,
 ) -> Result<(), WaylandError> {
     let (options, mut app) = match application {
         Some((options, app)) => (Some(options), Some(app)),
@@ -605,6 +621,16 @@ fn run_internal(
     // Bind seats before configuring the layer: capabilities must be dispatched
     // before configure can map the first buffer under an already-present pointer.
     let seat_state = SeatState::new(&globals, &queue_handle);
+    let output_state = OutputState::new(&globals, &queue_handle);
+    let output = match output_target {
+        OutputTarget::Compositor => None,
+        OutputTarget::NestedSecondary => Some(
+            // Villain creates the two fixed nested globals in layout order.
+            output_state.outputs().nth(1).ok_or_else(|| {
+                WaylandError::Globals("the second nested output is unavailable".into())
+            })?,
+        ),
+    };
 
     let surface = compositor.create_surface(&queue_handle);
     let (fractional_scale, viewport) = match (
@@ -628,7 +654,7 @@ fn run_internal(
                 .as_ref()
                 .map_or(role.namespace(), |o| o.namespace.as_str()),
         ),
-        None,
+        output.as_ref(),
     );
     apply_layer_settings(&layer, role, options.as_ref());
     if fractional_scale.is_some() && viewport.is_some() {
@@ -738,6 +764,7 @@ fn run_internal(
             options
                 .as_ref()
                 .map_or(role.namespace(), |options| options.namespace.as_str()),
+            output_target,
         ),
         harness_error: None,
         wake_sender: wake_sender.clone(),
@@ -753,7 +780,7 @@ fn run_internal(
         ime: ime::Ime::new(ime_manager),
         loop_handle: event_loop.handle(),
         registry_state: RegistryState::new(&globals),
-        output_state: OutputState::new(&globals, &queue_handle),
+        output_state,
         seat_state,
         active_seat: None,
         keyboard: None,
@@ -1188,6 +1215,19 @@ impl Runtime {
             }
             self.scene_dirty = false;
             self.notify_harness_ready();
+            return;
+        }
+        // Output configure and desktop snapshots arrive on separate transports.
+        // Wait for both before painting Overview or publishing pane coordinates.
+        if self.pane_worker.is_some()
+            && self
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.overview_layout.as_ref())
+                .is_some_and(|layout| {
+                    layout.width != self.width as i32 || layout.height != self.height as i32
+                })
+        {
             return;
         }
         let mut desired = self

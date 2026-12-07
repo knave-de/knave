@@ -381,7 +381,7 @@ impl Villain {
                 Ok(())
             }
             Dispatch::ToggleOverview => {
-                self.set_overview_visible(!self.overview_visible);
+                self.set_overview_visible(!(self.overview_visible || self.overview_reopen_pending));
                 Ok(())
             }
             Dispatch::SetOverviewVisible(visible) => {
@@ -422,12 +422,26 @@ impl Villain {
         }
     }
 
-    fn set_overview_visible(&mut self, visible: bool) {
+    pub(crate) fn set_overview_visible(&mut self, visible: bool) {
+        self.overview_reopen_pending = false;
+        if visible
+            && !self.overview_visible
+            && self.nested_outputs.is_some()
+            && self.overview_mapped()
+            && self.overview_output() != self.output_for_workspace(self.active_workspace)
+        {
+            // Wait for the old layer to unmap before configuring the new size.
+            // Publishing a reopen early can let Shell coalesce away the hide.
+            self.overview_reopen_pending = true;
+            return;
+        }
         if self.overview_visible != visible {
             self.cancel_swipe(0);
             self.cancel_workspace_motion();
             self.release_pointer_buttons();
-            if !visible {
+            if visible {
+                self.place_overview_on_focused_output();
+            } else {
                 for entry in &mut self.shell_surfaces {
                     if entry.mapped && entry.layer.namespace() == "knave-shell-overview" {
                         entry.hide_pending = true;

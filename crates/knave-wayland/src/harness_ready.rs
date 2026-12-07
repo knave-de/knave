@@ -11,19 +11,24 @@ use std::{
 pub(crate) struct ReadySignal(Option<PathBuf>);
 
 impl ReadySignal {
-    pub(crate) fn from_env(namespace: &str) -> Self {
+    pub(crate) fn from_env(namespace: &str, output: super::OutputTarget) -> Self {
         Self::new(
             std::env::var_os("KNAVE_HARNESS_READY_DIR").map(PathBuf::from),
             namespace,
+            output,
         )
     }
 
-    fn new(directory: Option<PathBuf>, namespace: &str) -> Self {
-        let role = match namespace {
-            "knave-shell-bar" => "bar",
-            "knave-shell-wallpaper" => "wallpaper",
-            "knave-shell-overview" => "overview",
-            "knave-shell-notifications" => "notifications",
+    fn new(directory: Option<PathBuf>, namespace: &str, output: super::OutputTarget) -> Self {
+        let role = match (namespace, output) {
+            ("knave-shell-bar", super::OutputTarget::NestedSecondary) => "bar-secondary",
+            ("knave-shell-wallpaper", super::OutputTarget::NestedSecondary) => {
+                "wallpaper-secondary"
+            }
+            ("knave-shell-bar", super::OutputTarget::Compositor) => "bar",
+            ("knave-shell-wallpaper", super::OutputTarget::Compositor) => "wallpaper",
+            ("knave-shell-overview", super::OutputTarget::Compositor) => "overview",
+            ("knave-shell-notifications", super::OutputTarget::Compositor) => "notifications",
             _ => return Self::default(),
         };
         Self(directory.map(|path| path.join(format!("{role}.ready"))))
@@ -57,20 +62,25 @@ fn write_marker(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::OutputTarget::Compositor;
 
     #[test]
     fn disabled_and_unrelated_surfaces_do_not_signal() {
-        let mut disabled = ReadySignal::new(None, "knave-shell-bar");
+        let mut disabled = ReadySignal::new(None, "knave-shell-bar", Compositor);
         disabled.notify().unwrap();
-        let unrelated = ReadySignal::new(Some(PathBuf::from("/unused")), "knave-shell-portal");
+        let unrelated = ReadySignal::new(
+            Some(PathBuf::from("/unused")),
+            "knave-shell-portal",
+            Compositor,
+        );
         assert!(unrelated.0.is_none());
     }
 
     #[test]
     fn roles_use_distinct_marker_paths() {
         let directory = Some(PathBuf::from("/private-run"));
-        let bar = ReadySignal::new(directory.clone(), "knave-shell-bar");
-        let overview = ReadySignal::new(directory, "knave-shell-overview");
+        let bar = ReadySignal::new(directory.clone(), "knave-shell-bar", Compositor);
+        let overview = ReadySignal::new(directory, "knave-shell-overview", Compositor);
         assert_eq!(bar.0, Some(PathBuf::from("/private-run/bar.ready")));
         assert_eq!(
             overview.0,
@@ -83,7 +93,7 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("knave-ready-test-{}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();
-        let mut signal = ReadySignal::new(Some(directory.clone()), "knave-shell-bar");
+        let mut signal = ReadySignal::new(Some(directory.clone()), "knave-shell-bar", Compositor);
         signal.notify().unwrap();
         let path = directory.join("bar.ready");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "ready\n");

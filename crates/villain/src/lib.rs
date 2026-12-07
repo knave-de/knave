@@ -21,6 +21,7 @@ mod ipc;
 mod keybinds;
 mod layer_shell;
 mod motion;
+mod nested_outputs;
 mod night_light;
 mod overview_render;
 mod pointer_capture;

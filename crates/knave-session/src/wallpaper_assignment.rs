@@ -1,5 +1,5 @@
-//! Reload-driven wallpaper assignment. The session keeps at most one
-//! wallpaper child and reconciles it with the effective wallpaper (the
+//! Reload-driven wallpaper assignment. The session keeps one wallpaper
+//! child per configured output and reconciles them with the effective wallpaper (the
 //! configured image or the active theme's default) after each successful
 //! desktop reload: a new assignment spawns the process, a
 //! cleared one stops it, and image or fit changes on a running process
@@ -9,9 +9,9 @@ use std::{
     env,
     ffi::OsStr,
     path::{Path, PathBuf},
-    process::{Child, ExitStatus},
+    process::ExitStatus,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -24,7 +24,7 @@ use knave_desktop_api::{
     socket_path_for_display,
 };
 
-use crate::SessionError;
+use crate::{ManagedChild, SessionError};
 
 const INITIAL_BACKOFF: Duration = Duration::from_millis(250);
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
@@ -36,14 +36,14 @@ pub(super) struct Assignment {
     fit: WallpaperFit,
 }
 
-/// The session-owned wallpaper child. Spawning and stopping serialize
+/// The session-owned wallpaper children. Spawning and stopping serialize
 /// through the slot so the supervisor loop, the assignment thread, and
 /// shutdown always agree on the live process.
 pub(super) struct AssignmentSlot {
     executable: PathBuf,
     settings_profile: Option<PathBuf>,
     gtk_config_dirs: Option<std::ffi::OsString>,
-    child: Mutex<Option<Child>>,
+    children: Mutex<Vec<ManagedChild>>,
     cancel: Mutex<Option<SubscriptionCancel>>,
     stopped: AtomicBool,
     display: Mutex<String>,
@@ -59,7 +59,7 @@ impl AssignmentSlot {
             executable,
             settings_profile,
             gtk_config_dirs,
-            child: Mutex::new(None),
+            children: Mutex::new(Vec::new()),
             cancel: Mutex::new(None),
             stopped: AtomicBool::new(false),
             display: Mutex::new(String::new()),
@@ -84,21 +84,14 @@ impl AssignmentSlot {
         if self.stopped.load(Ordering::SeqCst) {
             return Ok(());
         }
-        self.stop_child();
-        if let Some(effective) = config.effective_wallpaper(&DataDirectories::from_environment()) {
-            let mut spawn_config = config.clone();
-            spawn_config.shell.wallpaper.image = Some(effective.image);
-            let child = crate::spawn_shell(
-                &spawn_config,
-                "wallpaper",
-                display,
-                &self.executable,
-                self.settings_profile.as_deref(),
-                self.gtk_config_dirs.as_deref(),
-            )?;
-            *self.child.lock().unwrap() = Some(child.child);
-        }
-        Ok(())
+        self.stop_children();
+        let desired = config
+            .effective_wallpaper(&DataDirectories::from_environment())
+            .map(|effective| Assignment {
+                image: effective.image,
+                fit: config.shell.wallpaper.fit,
+            });
+        self.apply(config, display, desired.as_ref())
     }
 
     /// Applies a reconciliation result: spawn on a new assignment, stop on
@@ -110,54 +103,59 @@ impl AssignmentSlot {
         display: &str,
         desired: Option<&Assignment>,
     ) -> Result<(), SessionError> {
-        let mut assigned = self.lock_child();
+        let mut assigned = self.children.lock().unwrap();
         if self.stopped.load(Ordering::SeqCst) {
             return Ok(());
         }
-        match desired {
-            // Image and fit changes on a running process are the shell's
-            // own reload handling; the process identity stays.
-            Some(_) if assigned.is_some() => Ok(()),
-            Some(request) => {
-                // The fresh assignment carries the current image and fit as
-                // arguments; the shell binary stays the startup choice.
-                let mut spawn_config = config.clone();
-                spawn_config.shell.wallpaper.image = Some(request.image.clone());
-                spawn_config.shell.wallpaper.fit = request.fit;
-                *assigned = Some(
-                    crate::spawn_shell(
-                        &spawn_config,
-                        "wallpaper",
-                        display,
-                        &self.executable,
-                        self.settings_profile.as_deref(),
-                        self.gtk_config_dirs.as_deref(),
-                    )?
-                    .child,
-                );
-                Ok(())
-            }
-            None if assigned.is_none() => Ok(()),
-            None => {
-                let taken = assigned.take();
-                drop(assigned);
-                if let Some(mut child) = taken {
-                    crate::terminate_child(&mut child);
+        let Some(request) = desired else {
+            let mut children = std::mem::take(&mut *assigned);
+            drop(assigned);
+            crate::terminate_children(&mut children);
+            return Ok(());
+        };
+        // Live children apply image and fit changes using their reload subscriptions.
+        if !assigned.is_empty() {
+            return Ok(());
+        }
+
+        let mut spawn_config = config.clone();
+        spawn_config.shell.wallpaper.image = Some(request.image.clone());
+        spawn_config.shell.wallpaper.fit = request.fit;
+        let roles: &[&str] = if crate::uses_nested_secondary(config) {
+            &["wallpaper", "wallpaper-secondary"]
+        } else {
+            &["wallpaper"]
+        };
+        for role in roles {
+            match crate::spawn_shell(
+                &spawn_config,
+                role,
+                display,
+                &self.executable,
+                self.settings_profile.as_deref(),
+                self.gtk_config_dirs.as_deref(),
+            ) {
+                Ok(child) => assigned.push(child),
+                Err(error) => {
+                    crate::terminate_children(&mut assigned);
+                    return Err(error);
                 }
-                Ok(())
             }
         }
+        Ok(())
     }
 
-    /// Reaps the wallpaper child once it exits, for the supervisor loop.
+    /// Reports the first child exit to the supervisor, which reaps all roles
+    /// before restarting the assignment.
     pub(super) fn exited(&self) -> Result<Option<ExitStatus>, SessionError> {
-        let mut assigned = self.lock_child();
-        match assigned.as_mut() {
-            Some(child) => child
-                .try_wait()
-                .map_err(|error| SessionError::Process(format!("wallpaper wait failed: {error}"))),
-            None => Ok(None),
+        for managed in self.children.lock().unwrap().iter_mut() {
+            if let Some(status) = managed.child.try_wait().map_err(|error| {
+                SessionError::Process(format!("{} wait failed: {error}", managed.role))
+            })? {
+                return Ok(Some(status));
+            }
         }
+        Ok(None)
     }
 
     /// Blocks further reconciliation, disconnects the subscription, and
@@ -168,35 +166,32 @@ impl AssignmentSlot {
         if let Some(cancel) = self.cancel.lock().unwrap().take() {
             let _ = cancel.cancel();
         }
-        self.stop_child();
+        self.stop_children();
     }
 
     /// Stops the child if it is still live; an already exited child was
     /// reaped by the exit check itself. Unlike shutdown, reconciliation
     /// stays enabled, so a restarted compositor can be re-attached to.
     pub(super) fn disown(&self) {
-        self.stop_child();
+        self.stop_children();
     }
 
-    /// Stops the child if it is still live; an already exited child was
-    /// reaped by the exit check itself.
-    fn stop_child(&self) {
-        let Some(mut taken) = self.child.lock().unwrap().take() else {
-            return;
-        };
-        match taken.try_wait() {
-            Ok(Some(_)) => {}
-            Ok(None) | Err(_) => crate::terminate_child(&mut taken),
+    fn stop_children(&self) {
+        let mut children = std::mem::take(&mut *self.children.lock().unwrap());
+        for managed in &mut children {
+            if !matches!(managed.child.try_wait(), Ok(Some(_))) {
+                crate::terminate_child(&mut managed.child);
+            }
         }
-    }
-
-    fn lock_child(&self) -> MutexGuard<'_, Option<Child>> {
-        self.child.lock().unwrap()
     }
 
     #[cfg(test)]
     fn pid(&self) -> Option<u32> {
-        self.child.lock().unwrap().as_ref().map(Child::id)
+        self.children
+            .lock()
+            .unwrap()
+            .first()
+            .map(|managed| managed.child.id())
     }
 }
 

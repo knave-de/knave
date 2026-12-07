@@ -3,10 +3,10 @@
 use crate::wallpaper_reload::{AppliedWallpaper, ReloadUpdate, ReloadWorker};
 use knave_ui::toolkit::{Input, TextMeasurer};
 use knave_ui::{Color, DisplayList, DisplayListBuilder, ImageFit, ImageStyle, Rect, UiImage};
-use knave_wayland::{Application, KeyboardMode, SurfaceLayer, SurfaceOptions, Waker};
+use knave_wayland::{Application, KeyboardMode, OutputTarget, SurfaceLayer, SurfaceOptions, Waker};
 use std::{fs::File, io::Cursor, io::Read as _, path::Path};
 
-pub fn run(path: &str, fit: &str) -> Result<(), String> {
+pub fn run(path: &str, fit: &str, output: OutputTarget) -> Result<(), String> {
     let fit = image_fit(fit)?;
     let image = match load(Path::new(path)) {
         Ok(image) => Some(image),
@@ -15,7 +15,7 @@ pub fn run(path: &str, fit: &str) -> Result<(), String> {
             None
         }
     };
-    knave_wayland::run_application(
+    knave_wayland::run_application_on_output(
         SurfaceOptions {
             keyboard: KeyboardMode::None,
             layer: SurfaceLayer::Background,
@@ -29,6 +29,8 @@ pub fn run(path: &str, fit: &str) -> Result<(), String> {
             list: DisplayList::new(0, Color::rgba(0, 0, 0, 255)),
             worker: None,
         },
+        knave_ui::toolkit::Theme::Dark,
+        output,
     )
     .map_err(|e| e.to_string())
 }
