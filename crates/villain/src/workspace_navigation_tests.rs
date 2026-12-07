@@ -369,3 +369,122 @@ fn move_workspace_keyboard_preserves_family_and_focus() {
     }
     thread.join().unwrap();
 }
+
+#[test]
+#[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
+fn overview_drop_moves_exact_window_family_and_rejects_stale_requests() {
+    use knave_desktop_api::WorkspaceId;
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut state = Villain::new(
+        &mut event_loop,
+        Display::new().unwrap(),
+        crate::config::RuntimeConfig::load().unwrap(),
+    );
+    let (server, client) = UnixStream::pair().unwrap();
+    state
+        .display_handle
+        .insert_client(server, Arc::new(crate::state::ClientState::default()))
+        .unwrap();
+    let (sender, requests) = mpsc::channel::<Inspect>();
+    let thread = std::thread::spawn(move || {
+        let conn = Connection::from_socket(client).unwrap();
+        let (globals, mut queue) = registry_queue_init::<Client>(&conn).unwrap();
+        let qh = queue.handle();
+        let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 1..=4, ()).unwrap();
+        let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
+        let mut client = Client::default();
+        let mut windows: Vec<(
+            wl_surface::WlSurface,
+            xdg_surface::XdgSurface,
+            xdg_toplevel::XdgToplevel,
+        )> = Vec::new();
+        for (index, app) in ["remaining", "parent", "dialog", "hidden"]
+            .into_iter()
+            .enumerate()
+        {
+            let surface = compositor.create_surface(&qh, ());
+            let xdg = wm.get_xdg_surface(&surface, &qh, ());
+            let top = xdg.get_toplevel(&qh, index);
+            top.set_app_id(app.into());
+            if index == 2 {
+                top.set_parent(Some(&windows[1].2));
+            }
+            surface.commit();
+            queue.roundtrip(&mut client).unwrap();
+            queue.roundtrip(&mut client).unwrap();
+            windows.push((surface, xdg, top));
+        }
+        inspect(&sender, |state| {
+            let parent = find(state, "parent").id;
+            let dialog = find(state, "dialog").id;
+            let hidden = find(state, "hidden").id;
+            let remaining = find(state, "remaining").id;
+            assert!(state.focus_window(hidden).unwrap());
+            state.minimize_focused_window();
+            assert!(state.focus_window(remaining).unwrap());
+            let drop = |window, source, destination| Action::MoveOverviewWindowToWorkspace {
+                window,
+                source: WorkspaceId(source),
+                destination: WorkspaceId(destination),
+            };
+            assert!(
+                state.dispatch(drop(dialog, 1, 2)).is_err(),
+                "overview closed"
+            );
+            state.overview_visible = true;
+            let history = state.last_workspace;
+            let count = state.workspaces.len() as u32;
+            for (window, source, destination) in [
+                (dialog, 2, 3),         // stale source workspace
+                (dialog, 1, 0),         // invalid destination
+                (dialog, 1, count + 1), // destination does not exist
+                (dialog, 1, 1),         // already there
+                (hidden, 1, 2),         // not drawn in the preview
+                (knave_desktop_api::WindowId(u64::MAX), 1, 2),
+            ] {
+                assert!(state.dispatch(drop(window, source, destination)).is_err());
+            }
+            assert_eq!(state.workspaces.len() as u32, count);
+            assert_eq!(find(state, "dialog").workspace.0, 1);
+            state.dispatch(drop(dialog, 1, 2)).unwrap();
+            assert!(state.overview_visible, "dropping keeps Overview open");
+            assert_eq!(state.active_workspace, 0);
+            assert_eq!(state.last_workspace, history);
+            for app in ["parent", "dialog"] {
+                assert_eq!(find(state, app).workspace.0, 2);
+                assert!(!mapped(state, app));
+            }
+            for app in ["remaining", "hidden"] {
+                assert_eq!(find(state, app).workspace.0, 1);
+            }
+            assert!(find(state, "remaining").focused);
+            assert!(
+                state.workspaces[0]
+                    .focus_history
+                    .iter()
+                    .all(|id| *id != parent && *id != dialog)
+            );
+            let layout = state.overview_layout();
+            assert!(
+                layout
+                    .windows
+                    .iter()
+                    .all(|w| w.id != parent && w.id != dialog)
+            );
+        });
+    });
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !thread.is_finished() {
+        assert!(Instant::now() < deadline, "overview drop test timed out");
+        event_loop
+            .dispatch(Duration::from_millis(2), &mut state)
+            .unwrap();
+        while let Ok(inspect) = requests.try_recv() {
+            inspect(&mut state);
+        }
+        state.maintain_swipe();
+        state.space.refresh();
+        state.display_handle.flush_clients().unwrap();
+    }
+    thread.join().unwrap();
+}
