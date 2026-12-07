@@ -80,6 +80,7 @@ struct SceneKey {
     workspace: usize,
     layers: SceneLayers,
     size: Size<i32, Logical>,
+    scale: u64,
     appearance: WindowAppearance,
     theme_focused_shadows: Vec<knave_config::appearance::Shadow>,
     theme_focused_outline: Option<knave_config::appearance::EdgeColors>,
@@ -88,6 +89,7 @@ struct SceneKey {
 }
 struct CachedScene {
     key: SceneKey,
+    pixels: i64,
     texture: TextureBuffer<GlesTexture>,
 }
 #[derive(Default)]
@@ -116,6 +118,7 @@ impl SceneLayers {
 struct CachedPane {
     workspace: usize,
     geometry: Geometry,
+    target: Size<i32, Physical>,
     corner_radius: u16,
     sources: Vec<SourceKey>,
     texture: TextureBuffer<GlesTexture>,
@@ -156,10 +159,6 @@ fn log_slow_scene_total(path: &'static str, started: Option<Instant>, windows: u
             "base scene generation exceeded timing threshold"
         );
     }
-}
-
-fn scene_render_scale(target_scale: f64, has_effects: bool) -> f64 {
-    if has_effects { 1.0 } else { target_scale }
 }
 
 fn focus_outline(
@@ -408,14 +407,14 @@ impl EffectsRenderer {
                         && KeyboardFocus::for_window(window) == focused)
             });
         log_slow_scene_stage("workspace_layout", stage_started, window_count);
-        // Effects are composed into a logical-size offscreen target. The fast
-        // path returns elements directly to its caller, so use that caller's
-        // target scale for both surface placement and clipping.
-        let render_scale = scene_render_scale(target_scale, any_effect);
+        // Both paths place sources at the caller's scale. Effects compose into
+        // output-resolution targets so the finished scene is never resampled.
+        let render_scale = target_scale;
         let mut key = SceneKey {
             workspace,
             layers,
             size,
+            scale: target_scale.to_bits(),
             appearance: state.config.appearance.clone(),
             theme_focused_shadows: state.config.theme_focused_shadows.clone(),
             theme_focused_outline: state.config.theme_focused_outline.clone(),
@@ -453,7 +452,11 @@ impl EffectsRenderer {
                 } else {
                     &mut lower
                 };
-                key.sources.extend(elements.iter().map(source_key));
+                key.sources.extend(
+                    elements
+                        .iter()
+                        .map(|element| source_key(element, render_scale)),
+                );
                 target.splice(0..0, elements.into_iter().map(EffectElement::Surface));
             }
         }
@@ -472,7 +475,11 @@ impl EffectsRenderer {
                 *tiled || *fullscreen || *maximized,
                 render_scale,
             );
-            key.sources.extend(elements.iter().map(source_key));
+            key.sources.extend(
+                elements
+                    .iter()
+                    .map(|element| source_key(element, render_scale)),
+            );
             let bar = if let (Some(bar_rect), Some(window_id)) = (titlebar, state.window_id(window))
             {
                 let hovered = if workspace == state.active_workspace
@@ -487,13 +494,14 @@ impl EffectsRenderer {
                 } else {
                     None
                 };
-                if let Some(buffer) = self
+                if let Some((buffer, buffer_size)) = self
                     .titlebars
                     .get_or_insert_with(titlebar::Titlebars::default)
                     .buffer(
                         window_id,
                         window,
-                        bar_rect.size.w,
+                        physical_rect(bar_rect, render_scale).size,
+                        render_scale,
                         titlebar::TitlebarState {
                             focused: is_focused,
                             palette: state.config.decoration_palette,
@@ -502,6 +510,9 @@ impl EffectsRenderer {
                         },
                     )
                 {
+                    // The buffer is rasterized at physical size: sample all of it
+                    // into the logical bar so it lands 1:1 on physical_rect(bar).
+                    // Smithay defaults src to the logical size, so pass it explicitly.
                     let element = MemoryRenderBufferRenderElement::from_buffer(
                         renderer,
                         (
@@ -510,12 +521,14 @@ impl EffectsRenderer {
                         ),
                         buffer,
                         None,
-                        None,
-                        None,
+                        Some(Rectangle::from_size(
+                            (f64::from(buffer_size.w), f64::from(buffer_size.h)).into(),
+                        )),
+                        Some(bar_rect.size),
                         Kind::Unspecified,
                     )
                     .map_err(EffectError::Renderer)?;
-                    key.sources.push(source_key(&element));
+                    key.sources.push(source_key(&element, render_scale));
                     Some(EffectElement::Memory(element))
                 } else {
                     None
@@ -547,7 +560,11 @@ impl EffectsRenderer {
                         Scale::from(render_scale),
                         1.0,
                     );
-                key.sources.extend(elements.iter().map(source_key));
+                key.sources.extend(
+                    elements
+                        .iter()
+                        .map(|element| source_key(element, render_scale)),
+                );
                 unmanaged.splice(0..0, elements.into_iter().map(EffectElement::Surface));
             }
         }
@@ -565,12 +582,17 @@ impl EffectsRenderer {
             log_slow_scene_total("direct", total_started, window_count);
             return Ok(upper);
         }
-        if size.w <= 0 || size.h <= 0 || i64::from(size.w) * i64::from(size.h) > MAX_PIXELS {
+        let scene_rect = Rectangle::from_size(size);
+        let target = physical_rect(scene_rect, render_scale).size;
+        let target_pixels = i64::from(target.w) * i64::from(target.h);
+        if target.w <= 0 || target.h <= 0 || target_pixels > MAX_PIXELS {
             return Err(EffectError::TargetTooLarge);
         }
+        let full_target = Rectangle::from_size(target);
         if let Some(index) = self.scenes.iter().position(|entry| entry.key == key) {
             let entry = self.scenes.remove(index).expect("cache index exists");
-            let element = texture_element(&entry.texture, (0, 0), 1.0);
+            let element =
+                scaled_texture_element(&entry.texture, scene_rect, full_target, render_scale, 1.0);
             self.scenes.push_back(entry);
             return Ok(vec![EffectElement::Texture(element)]);
         }
@@ -634,15 +656,19 @@ impl EffectsRenderer {
             });
             // Flatten retained lower content before another effect window can exceed
             // the scene pixel budget. Transient targets remain bounded independently.
+            let pixels =
+                |rect: Rectangle<i32, Physical>| i64::from(rect.size.w) * i64::from(rect.size.h);
+            let content_target = physical_rect(rect, render_scale);
+            let frame_target = physical_rect(frame, render_scale);
             let titlebar_pixels = if mask_titlebar {
-                titlebar.map_or(0, |bar| i64::from(bar.size.w) * i64::from(bar.size.h))
+                titlebar.map_or(0, |bar| pixels(physical_rect(bar, render_scale)))
             } else {
                 0
             };
-            let window_pixels =
-                i64::from(rect.size.w) * i64::from(rect.size.h) * 2 + titlebar_pixels;
+            let window_pixels = pixels(content_target) * 2 + titlebar_pixels;
             if live_pixels + window_pixels > MAX_PIXELS && live_pixels > 0 {
-                let lower_texture = render_texture(renderer, size, &elements, background)?;
+                let lower_texture =
+                    render_scaled_texture(renderer, target, render_scale, &elements, background)?;
                 let lower_buffer = TextureBuffer::from_texture(
                     renderer,
                     lower_texture,
@@ -650,12 +676,14 @@ impl EffectsRenderer {
                     Transform::Normal,
                     None,
                 );
-                elements = vec![EffectElement::Texture(texture_element(
+                elements = vec![EffectElement::Texture(scaled_texture_element(
                     &lower_buffer,
-                    (0, 0),
+                    scene_rect,
+                    full_target,
+                    render_scale,
                     1.0,
                 ))];
-                live_pixels = i64::from(size.w) * i64::from(size.h);
+                live_pixels = target_pixels;
             }
             live_pixels += window_pixels;
             let mut window_elements = Vec::new();
@@ -666,46 +694,37 @@ impl EffectsRenderer {
                         render_elements_from_surface_tree(
                             renderer,
                             &root,
-                            smithay::utils::Point::<i32, Logical>::from((
-                                -window.geometry().loc.x,
-                                -window.geometry().loc.y,
-                            ))
-                            .to_physical_precise_round(1.0),
-                            Scale::from(1.0),
+                            // Same rounding as the direct path, relative to the target origin.
+                            (rect.loc - window.geometry().loc)
+                                .to_physical_precise_round(render_scale)
+                                - content_target.loc,
+                            Scale::from(render_scale),
                             1.0,
                             Kind::Unspecified,
                         );
-                    let content = render_texture(renderer, rect.size, &root_elements, [0.0; 4])?;
-                    let content = if mask_titlebar {
-                        let titlebar_height = titlebar.expect("masked titlebar exists").size.h;
-                        filtered_with_mask(
-                            renderer,
-                            content,
-                            texture_program,
-                            rect.loc,
-                            inset_radii,
-                            opacity,
-                            (0.0, 0.0),
-                            0.0,
-                            [
-                                0.0,
-                                -(titlebar_height as f32),
-                                frame.size.w as f32,
-                                frame.size.h as f32,
-                            ],
-                        )
+                    let content = render_scaled_texture(
+                        renderer,
+                        content_target.size,
+                        render_scale,
+                        &root_elements,
+                        [0.0; 4],
+                    )?;
+                    let mask = if mask_titlebar {
+                        Rectangle::new(frame_target.loc - content_target.loc, frame_target.size)
                     } else {
-                        filtered(
-                            renderer,
-                            content,
-                            texture_program,
-                            rect.loc,
-                            inset_radii,
-                            opacity,
-                            (0.0, 0.0),
-                            0.0,
-                        )
+                        Rectangle::from_size(content_target.size)
                     };
+                    let content = filtered_at_scale(
+                        renderer,
+                        content,
+                        texture_program,
+                        rect,
+                        Rectangle::from_size(content_target.size),
+                        render_scale,
+                        inset_radii,
+                        opacity,
+                        mask,
+                    );
                     window_elements.push(content);
                     for (popup, location) in PopupManager::popups_for_surface(&root) {
                         let location = rect.loc + location - popup.geometry().loc;
@@ -713,8 +732,8 @@ impl EffectsRenderer {
                             render_elements_from_surface_tree(
                                 renderer,
                                 popup.wl_surface(),
-                                location.to_physical_precise_round(1.0),
-                                Scale::from(1.0),
+                                location.to_physical_precise_round(render_scale),
+                                Scale::from(render_scale),
                                 opacity,
                                 Kind::Unspecified,
                             );
@@ -727,22 +746,29 @@ impl EffectsRenderer {
             }
             if let Some(bar) = bar {
                 let bar = if mask_titlebar && let Some(bar_rect) = titlebar {
+                    let bar_target = physical_rect(bar_rect, render_scale);
                     let relocated = RelocateRenderElement::from_element(
                         &bar,
-                        (-bar_rect.loc.x, -bar_rect.loc.y),
+                        (-bar_target.loc.x, -bar_target.loc.y),
                         Relocate::Relative,
                     );
-                    let texture = render_texture(renderer, bar_rect.size, &[relocated], [0.0; 4])?;
-                    filtered_with_mask(
+                    let texture = render_scaled_texture(
+                        renderer,
+                        bar_target.size,
+                        render_scale,
+                        &[relocated],
+                        [0.0; 4],
+                    )?;
+                    filtered_at_scale(
                         renderer,
                         texture,
                         texture_program,
-                        bar_rect.loc,
+                        bar_rect,
+                        Rectangle::from_size(bar_target.size),
+                        render_scale,
                         inset_radii,
                         1.0,
-                        (0.0, 0.0),
-                        0.0,
-                        [0.0, 0.0, frame.size.w as f32, frame.size.h as f32],
+                        Rectangle::new(frame_target.loc - bar_target.loc, frame_target.size),
                     )
                 } else {
                     bar
@@ -767,6 +793,7 @@ impl EffectsRenderer {
                 )
                 .intersection(Rectangle::from_size(size));
                 if let Some(capture) = capture {
+                    let capture = physical_rect(capture, render_scale);
                     let relocated: Vec<_> = elements
                         .iter()
                         .map(|element| {
@@ -777,8 +804,15 @@ impl EffectsRenderer {
                             )
                         })
                         .collect();
-                    let mut backdrop =
-                        render_texture(renderer, capture.size, &relocated, background)?;
+                    let mut backdrop = render_scaled_texture(
+                        renderer,
+                        capture.size,
+                        render_scale,
+                        &relocated,
+                        background,
+                    )?;
+                    // Blur passes run in backdrop pixels; the radius stays logical on screen.
+                    let radius = f32::from(style.blur.radius) * render_scale as f32;
                     for _ in 0..style.blur.passes {
                         for direction in [(1.0, 0.0), (0.0, 1.0)] {
                             let element = filtered(
@@ -789,40 +823,35 @@ impl EffectsRenderer {
                                 [0.0; 4],
                                 1.0,
                                 direction,
-                                f32::from(style.blur.radius),
+                                radius,
                             );
-                            backdrop =
-                                render_texture(renderer, capture.size, &[element], [0.0; 4])?;
+                            backdrop = render_scaled_texture(
+                                renderer,
+                                capture.size,
+                                1.0,
+                                &[element],
+                                [0.0; 4],
+                            )?;
                         }
                     }
-                    let source_rect = Rectangle::new(rect.loc - capture.loc, rect.size);
-                    let blurred = if mask_titlebar {
-                        let frame_origin = frame.loc - capture.loc;
-                        filtered_region_with_mask(
-                            renderer,
-                            backdrop,
-                            texture_program,
-                            rect,
-                            source_rect,
-                            inset_radii,
-                            [
-                                frame_origin.x as f32,
-                                frame_origin.y as f32,
-                                frame.size.w as f32,
-                                frame.size.h as f32,
-                            ],
-                        )
+                    let source =
+                        Rectangle::new(content_target.loc - capture.loc, content_target.size);
+                    let mask = if mask_titlebar {
+                        Rectangle::new(frame_target.loc - capture.loc, frame_target.size)
                     } else {
-                        filtered_region(
-                            renderer,
-                            backdrop,
-                            texture_program,
-                            rect,
-                            source_rect,
-                            inset_radii,
-                        )
+                        source
                     };
-                    window_elements.push(blurred);
+                    window_elements.push(filtered_at_scale(
+                        renderer,
+                        backdrop,
+                        texture_program,
+                        rect,
+                        source,
+                        render_scale,
+                        inset_radii,
+                        1.0,
+                        mask,
+                    ));
                 }
             }
             if view.shadows {
@@ -878,27 +907,29 @@ impl EffectsRenderer {
         }
         unmanaged.extend(elements);
         upper.extend(unmanaged);
-        let texture = render_texture(renderer, size, &upper, background)?;
+        let texture = render_scaled_texture(renderer, target, render_scale, &upper, background)?;
         let texture = TextureBuffer::from_texture(
             renderer,
             texture,
             1,
             Transform::Normal,
-            Some(vec![Rectangle::from_size((size.w, size.h).into())]),
+            Some(vec![Rectangle::from_size((target.w, target.h).into())]),
         );
-        let element = texture_element(&texture, (0, 0), 1.0);
+        let element = scaled_texture_element(&texture, scene_rect, full_target, render_scale, 1.0);
         // Replace stale scene for the same workspace; LRU eviction bounds resident pixels.
         self.scenes
             .retain(|entry| entry.key.workspace != workspace || entry.key.layers != layers);
-        let pixels =
-            |entry: &CachedScene| i64::from(entry.key.size.w) * i64::from(entry.key.size.h);
         while self.scenes.len() >= 10
-            || self.scenes.iter().map(pixels).sum::<i64>() + i64::from(size.w) * i64::from(size.h)
+            || self.scenes.iter().map(|entry| entry.pixels).sum::<i64>() + target_pixels
                 > MAX_PIXELS
         {
             self.scenes.pop_front();
         }
-        self.scenes.push_back(CachedScene { key, texture });
+        self.scenes.push_back(CachedScene {
+            key,
+            pixels: target_pixels,
+            texture,
+        });
         log_slow_scene_stage("effects_composition", effects_started, window_count);
         log_slow_scene_total("effects", total_started, window_count);
         Ok(vec![EffectElement::Texture(element)])
@@ -914,40 +945,37 @@ impl EffectsRenderer {
         use smithay::backend::renderer::element::utils::{
             ConstrainAlign, ConstrainScaleBehavior, constrain_render_elements,
         };
-        let scene = self.scene(state, renderer, workspace, SceneLayers::Preview, 1.0)?;
-        let sources: Vec<_> = scene.iter().map(source_key).collect();
-        if let Some(index) = self.panes.iter().position(|p| {
+        // Panes are drawn at output resolution like the desktop they preview.
+        let scale = state.config.output_scale;
+        let target = physical_rect(geometry, scale).size;
+        let full_target = Rectangle::from_size(target);
+        let scene = self.scene(state, renderer, workspace, SceneLayers::Preview, scale)?;
+        let sources: Vec<_> = scene
+            .iter()
+            .map(|element| source_key(element, scale))
+            .collect();
+        let same_pane = |p: &CachedPane| {
             p.workspace == workspace
                 && p.geometry.size == geometry.size
+                && p.target == target
                 && p.corner_radius == corner_radius
-                && p.sources == sources
-        }) {
-            let cached = self.panes.remove(index).expect("pane cache index");
-            let location = geometry
-                .loc
-                .to_physical_precise_round(state.config.output_scale);
-            let element = EffectElement::Texture(texture_element(
-                &cached.texture,
-                (location.x, location.y),
-                1.0,
-            ));
-            self.panes.push_back(cached);
-            return Ok(element);
-        }
-        if self.pane_refresh_budget == 0
-            && let Some(index) = self.panes.iter().position(|p| {
-                p.workspace == workspace
-                    && p.geometry.size == geometry.size
-                    && p.corner_radius == corner_radius
+        };
+        if let Some(index) = self
+            .panes
+            .iter()
+            .position(|p| same_pane(p) && p.sources == sources)
+            .or_else(|| {
+                (self.pane_refresh_budget == 0)
+                    .then(|| self.panes.iter().position(same_pane))
+                    .flatten()
             })
         {
             let cached = self.panes.remove(index).expect("pane cache index");
-            let location = geometry
-                .loc
-                .to_physical_precise_round(state.config.output_scale);
-            let element = EffectElement::Texture(texture_element(
+            let element = EffectElement::Texture(scaled_texture_element(
                 &cached.texture,
-                (location.x, location.y),
+                geometry,
+                full_target,
+                scale,
                 1.0,
             ));
             self.panes.push_back(cached);
@@ -969,20 +997,16 @@ impl EffectsRenderer {
             )));
         }
         self.pane_refresh_budget = self.pane_refresh_budget.saturating_sub(1);
-        let pixels = i64::from(geometry.size.w) * i64::from(geometry.size.h);
+        let pixels = i64::from(target.w) * i64::from(target.h);
         if pixels <= 0 || pixels > MAX_PIXELS {
             return Err(EffectError::TargetTooLarge);
         }
-        self.panes.retain(|p| {
-            p.workspace != workspace
-                || p.geometry.size != geometry.size
-                || p.corner_radius != corner_radius
-        });
+        self.panes.retain(|p| !same_pane(p));
         while self.panes.len() >= 128
             || self
                 .panes
                 .iter()
-                .map(|p| i64::from(p.geometry.size.w) * i64::from(p.geometry.size.h))
+                .map(|p| i64::from(p.target.w) * i64::from(p.target.h))
                 .sum::<i64>()
                 + pixels
                 > MAX_PIXELS
@@ -993,21 +1017,24 @@ impl EffectsRenderer {
         let elements: Vec<_> = constrain_render_elements(
             scene,
             (0, 0),
-            Rectangle::from_size((geometry.size.w, geometry.size.h).into()),
+            full_target,
             // Preview scenes take their workspace's output size, which differs
             // between nested outputs.
-            Rectangle::from_size((source.w, source.h).into()),
+            physical_rect(Rectangle::from_size(source), scale),
             ConstrainScaleBehavior::Zoom,
             ConstrainAlign::CENTER,
-            Scale::from(1.0),
+            Scale::from(scale),
         )
         .collect();
-        let texture = render_texture(renderer, geometry.size, &elements, [0.0, 0.0, 0.0, 1.0])?;
+        let texture =
+            render_scaled_texture(renderer, target, scale, &elements, [0.0, 0.0, 0.0, 1.0])?;
         self.ensure_programs(renderer)
             .map_err(EffectError::Renderer)?;
+        // Rounding runs in pane pixels, so the logical radius is scaled once here.
         let radius = f32::from(corner_radius)
             .min(geometry.size.w as f32 / 2.0)
-            .min(geometry.size.h as f32 / 2.0);
+            .min(geometry.size.h as f32 / 2.0)
+            * scale as f32;
         let element = filtered(
             renderer,
             texture,
@@ -1018,16 +1045,19 @@ impl EffectsRenderer {
             (0.0, 0.0),
             0.0,
         );
-        let texture = render_texture(renderer, geometry.size, &[element], [0.0; 4])?;
+        let texture = render_scaled_texture(renderer, target, 1.0, &[element], [0.0; 4])?;
         let texture = TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None);
-        let location = geometry
-            .loc
-            .to_physical_precise_round(state.config.output_scale);
-        let element =
-            EffectElement::Texture(texture_element(&texture, (location.x, location.y), 1.0));
+        let element = EffectElement::Texture(scaled_texture_element(
+            &texture,
+            geometry,
+            full_target,
+            scale,
+            1.0,
+        ));
         self.panes.push_back(CachedPane {
             workspace,
             geometry,
+            target,
             corner_radius,
             sources,
             texture,
@@ -1075,8 +1105,9 @@ pub(crate) fn render_night_texture<
     E: smithay::backend::renderer::element::RenderElement<GlesRenderer>,
 >(
     renderer: &mut GlesRenderer,
-    size: Size<i32, Logical>,
+    size: Size<i32, Physical>,
+    scale: f64,
     elements: &[E],
 ) -> Result<GlesTexture, EffectError> {
-    paint::render_texture(renderer, size, elements, [0.0, 0.0, 0.0, 1.0])
+    paint::render_scaled_texture(renderer, size, scale, elements, [0.0, 0.0, 0.0, 1.0])
 }

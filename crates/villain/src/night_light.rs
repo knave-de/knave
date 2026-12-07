@@ -11,7 +11,7 @@ use smithay::{
             element::TextureShaderElement,
         },
     },
-    utils::{Logical, Scale, Size, Transform},
+    utils::{Logical, Physical, Scale, Size, Transform},
 };
 
 type Key = (
@@ -67,13 +67,10 @@ impl NightLight {
             *old == keys && *t == temperature && *s == size && *scale == output_scale
         });
         if !hit {
-            let physical_size = Size::from((
-                (f64::from(size.w) * output_scale).round() as i32,
-                (f64::from(size.h) * output_scale).round() as i32,
-            ));
             let texture = crate::appearance::render::render_night_texture(
                 renderer,
-                physical_size,
+                size.to_physical_precise_round(output_scale),
+                output_scale,
                 &elements,
             )?;
             self.cache = Some((
@@ -95,11 +92,15 @@ impl NightLight {
             )
         }
         let buffer = &self.cache.as_ref().unwrap().4;
+        // The cached frame is output-resolution; sample all of it 1:1.
+        let pixels: Size<i32, Physical> = size.to_physical_precise_round(output_scale);
         let inner = TextureRenderElement::from_texture_buffer(
             (0.0, 0.0),
             buffer,
             Some(1.0),
-            None,
+            Some(smithay::utils::Rectangle::from_size(
+                (f64::from(pixels.w), f64::from(pixels.h)).into(),
+            )),
             Some(size),
             Kind::Unspecified,
         );
