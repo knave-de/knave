@@ -48,7 +48,7 @@ impl Winit {
     pub(crate) fn set_scale(
         &mut self,
         scale: f64,
-        outputs: Option<&crate::nested_outputs::NestedOutputs>,
+        outputs: Option<&crate::output_pair::OutputPair>,
         space: &mut Space<Window>,
     ) -> Size<i32, Logical> {
         self.resize(self.backend.window_size(), scale, outputs, space)
@@ -58,7 +58,7 @@ impl Winit {
         &mut self,
         size: Size<i32, Physical>,
         scale: f64,
-        outputs: Option<&crate::nested_outputs::NestedOutputs>,
+        outputs: Option<&crate::output_pair::OutputPair>,
         space: &mut Space<Window>,
     ) -> Size<i32, Logical> {
         let transform = if outputs.is_some() {
@@ -146,10 +146,7 @@ pub fn init_winit(
     state.space.map_output(&output, (0, 0));
     if std::env::var_os("VILLAIN_TEST_TWO_OUTPUTS").is_some_and(|flag| flag == "1") {
         let second = nested_output(state, "villain-output-2");
-        state.nested_outputs = Some(crate::nested_outputs::NestedOutputs::new(
-            output.clone(),
-            second,
-        ));
+        state.output_pair = Some(crate::output_pair::OutputPair::new(output.clone(), second));
     }
     let damage = OutputDamageTracker::from_output(&output);
     let mut winit = Winit {
@@ -158,11 +155,7 @@ pub fn init_winit(
         damage,
         redraw_requested: false,
     };
-    state.output_size = winit.set_scale(
-        output_scale,
-        state.nested_outputs.as_ref(),
-        &mut state.space,
-    );
+    state.output_size = winit.set_scale(output_scale, state.output_pair.as_ref(), &mut state.space);
     state.winit = Some(winit);
     event_loop
         .handle()
@@ -174,7 +167,7 @@ pub fn init_winit(
                 state.output_size = state.winit.as_mut().unwrap().resize(
                     size,
                     state.config.output_scale,
-                    state.nested_outputs.as_ref(),
+                    state.output_pair.as_ref(),
                     &mut state.space,
                 );
                 state.relayout_active_workspace();
@@ -334,7 +327,7 @@ fn render_frame(state: &mut Villain) {
         let stage_started = profile.then(Instant::now);
         let mut elements = crate::overview_render::elements(state, renderer, cursor_elements)?;
         // A region selection already draws every output's frozen frame.
-        if let Some(outputs) = &state.nested_outputs
+        if let Some(outputs) = &state.output_pair
             && !state.screenshot.selecting()
         {
             let secondary = outputs.secondary.clone();
@@ -364,7 +357,7 @@ fn render_frame(state: &mut Villain) {
         let elements =
             state
                 .night_light
-                .apply(renderer, host_size, state.config.output_scale, elements)?;
+                .apply(0, renderer, host_size, state.config.output_scale, elements)?;
         if let Some(started) = stage_started {
             night_light_us = started.elapsed().as_micros();
         }

@@ -49,5 +49,5 @@ scene texture in the existing cache. The nested smoke test checks Wayland
 announcements, focus, both bars and wallpapers, live pixels on both sides, and
 resource counts. The harness also opens Overview on each output and checks
 that launching from the right-hand search opens the app on that workspace.
-An ordinary harness run covers the default one-output path. Direct DRM/KMS,
-hotplug and persistent monitor assignment need separate work.
+An ordinary harness run covers the default one-output path. See
+[two direct DRM outputs](0021-direct-drm-two-outputs.md) for the TTY backend.

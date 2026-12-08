@@ -31,7 +31,8 @@ type NightCache = (
 pub struct NightLight {
     pub temperature: Option<u16>,
     program: Option<GlesTexProgram>,
-    cache: Option<NightCache>,
+    // One frame cache per simultaneously rendered output.
+    cache: [Option<NightCache>; 2],
 }
 impl NightLight {
     pub fn set(&mut self, temperature: Option<u16>) -> Result<(), &'static str> {
@@ -39,11 +40,13 @@ impl NightLight {
             return Err("Night Light temperature must be 2500–6500 K");
         }
         self.temperature = temperature;
-        self.cache = None;
+        self.cache = Default::default();
         Ok(())
     }
+    /// `slot` selects the output's frame cache; it must be below two.
     pub fn apply(
         &mut self,
+        slot: usize,
         renderer: &mut GlesRenderer,
         size: Size<i32, Logical>,
         output_scale: f64,
@@ -63,7 +66,8 @@ impl NightLight {
                 )
             })
             .collect();
-        let hit = self.cache.as_ref().is_some_and(|(old, t, s, scale, _)| {
+        let cache = &mut self.cache[slot];
+        let hit = cache.as_ref().is_some_and(|(old, t, s, scale, _)| {
             *old == keys && *t == temperature && *s == size && *scale == output_scale
         });
         if !hit {
@@ -73,7 +77,7 @@ impl NightLight {
                 output_scale,
                 &elements,
             )?;
-            self.cache = Some((
+            *cache = Some((
                 keys,
                 temperature,
                 size,
@@ -91,7 +95,7 @@ impl NightLight {
                     .map_err(EffectError::Renderer)?,
             )
         }
-        let buffer = &self.cache.as_ref().unwrap().4;
+        let buffer = &self.cache[slot].as_ref().unwrap().4;
         // The cached frame is output-resolution; sample all of it 1:1.
         let pixels: Size<i32, Physical> = size.to_physical_precise_round(output_scale);
         let inner = TextureRenderElement::from_texture_buffer(

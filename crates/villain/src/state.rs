@@ -139,7 +139,7 @@ pub struct Villain {
     pub workspaces: Vec<Workspace>,
     pub unmanaged_x11_windows: Vec<crate::xwayland::UnmanagedWindow>,
     pub active_workspace: usize,
-    pub(crate) nested_outputs: Option<crate::nested_outputs::NestedOutputs>,
+    pub(crate) output_pair: Option<crate::output_pair::OutputPair>,
     pub(crate) last_workspace: Option<usize>,
     pub next_window_id: u64,
     pub output_size: smithay::utils::Size<i32, smithay::utils::Logical>,
@@ -313,7 +313,7 @@ impl Villain {
                 .collect(),
             unmanaged_x11_windows: Vec::new(),
             active_workspace: 0,
-            nested_outputs: None,
+            output_pair: None,
             last_workspace: None,
             next_window_id: 1,
             output_size: (800, 600).into(),
@@ -341,9 +341,9 @@ impl Villain {
 
     pub fn apply_output_scale(&mut self, scale: f64) {
         let logical_size = if let Some(winit) = self.winit.as_mut() {
-            Some(winit.set_scale(scale, self.nested_outputs.as_ref(), &mut self.space))
+            Some(winit.set_scale(scale, self.output_pair.as_ref(), &mut self.space))
         } else if let Some(tty) = self.tty.as_mut() {
-            tty.set_scale(scale)
+            tty.set_scale(scale, &mut self.space)
         } else {
             None
         };
@@ -402,12 +402,15 @@ impl Villain {
 
     /// Called after each batch of input, Wayland, IPC, DRM, or timer events.
     pub fn render_if_needed(&mut self) {
+        // DRM outputs keep per-CRTC damage beyond the shared repaint flag.
+        if self.tty.is_some() {
+            crate::tty::render_if_needed(self);
+            return;
+        }
         if !self.repaint_needed {
             return;
         }
-        if self.tty.is_some() {
-            crate::tty::render_if_needed(self);
-        } else if let Some(winit) = self.winit.as_mut() {
+        if let Some(winit) = self.winit.as_mut() {
             winit.request_redraw();
         }
     }

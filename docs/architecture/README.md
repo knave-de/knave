@@ -34,3 +34,4 @@ commands belong to Knave's `knave` contract.
 - [ADR 0016: XWayland environment for startup commands](decisions/0016-startup-xwayland-environment.md)
 
 - [ADR 0017: single executable and private internal IPC](decisions/0017-single-executable.md)
+- [ADR 0021: two direct DRM outputs](decisions/0021-direct-drm-two-outputs.md)

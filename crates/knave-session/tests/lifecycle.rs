@@ -34,7 +34,7 @@ impl Drop for Session {
     }
 }
 
-fn exercise(status: &str, restart: bool, launches: usize, success: bool) {
+fn exercise(status: &str, restart: bool, launches: usize, success: bool, secondary: bool) {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let user_gtk = root.join("gtk-4.0");
@@ -85,6 +85,10 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool) {
             .env("XDG_CONFIG_DIRS", inherited_dirs)
             .env("KNAVE_LIFECYCLE_TEST_ROOT", root)
             .env("KNAVE_LIFECYCLE_TEST_EXIT", status)
+            .env(
+                "KNAVE_LIFECYCLE_TEST_OUTPUTS",
+                if secondary { "2" } else { "1" },
+            )
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("KNAVE_CONFIG")
             .env_remove("KNAVE_SOCKET")
@@ -93,6 +97,10 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool) {
     );
     wait_until(|| root.join("shells").exists());
     wait_until(|| root.join("polkit-agent-started").exists());
+    wait_until(|| root.join("bar-started").exists());
+    if secondary {
+        wait_until(|| root.join("bar-secondary-started").exists());
+    }
     fs::write(root.join("quit"), "").unwrap();
     assert_eq!(session.wait().success(), success);
     let policy = fs::read_to_string(root.join("settings-profile")).unwrap();
@@ -114,6 +122,7 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool) {
     );
     let compositors = fs::read_to_string(root.join("compositors")).unwrap();
     assert_eq!(compositors.lines().count(), launches);
+    assert_eq!(root.join("bar-secondary-started").exists(), secondary);
     for pid in fs::read_to_string(root.join("shells")).unwrap().lines() {
         assert!(
             !Path::new(&format!("/proc/{pid}")).exists(),
@@ -124,27 +133,32 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool) {
 
 #[test]
 fn clean_compositor_exit_ends_session_with_restarts_enabled() {
-    exercise("0", true, 1, true);
+    exercise("0", true, 1, true, false);
 }
 
 #[test]
 fn clean_compositor_exit_ends_session_with_restarts_disabled() {
-    exercise("0", false, 1, true);
+    exercise("0", false, 1, true, false);
 }
 
 #[test]
 fn compositor_failure_uses_bounded_restart_budget() {
-    exercise("1", true, 4, false);
+    exercise("1", true, 4, false, false);
 }
 
 #[test]
 fn compositor_failure_respects_disabled_restarts() {
-    exercise("1", false, 1, false);
+    exercise("1", false, 1, false, false);
 }
 
 #[test]
 fn compositor_signal_is_a_failure() {
-    exercise("signal", true, 4, false);
+    exercise("signal", true, 4, false, false);
+}
+
+#[test]
+fn two_displays_start_two_bars_and_reap_them_on_exit() {
+    exercise("0", true, 1, true, true);
 }
 
 #[test]
@@ -197,14 +211,22 @@ fn component() {
         .unwrap();
     }
     if let Some(display) = shell {
-        if env::var("KNAVE_LIFECYCLE_TEST_ROLE").as_deref() == Ok("polkit-agent") {
-            fs::write(root.join("polkit-agent-started"), pid.to_string()).unwrap();
+        let role = env::var("KNAVE_LIFECYCLE_TEST_ROLE").unwrap();
+        if matches!(role.as_str(), "polkit-agent" | "bar" | "bar-secondary") {
+            fs::write(root.join(format!("{role}-started")), pid.to_string()).unwrap();
         }
         fs::write(root.join(display).with_extension("ready"), "").unwrap();
         thread::sleep(Duration::from_secs(15));
     } else {
         let socket = root.join(format!("wayland-{pid}"));
+        let desktop_socket = knave_desktop_api::socket_path_for_display(
+            root.as_os_str(),
+            socket.file_name().unwrap(),
+        );
+        fs::create_dir_all(desktop_socket.parent().unwrap()).unwrap();
+        let desktop = UnixListener::bind(desktop_socket).unwrap();
         let _listener = UnixListener::bind(&socket).unwrap();
+        send_workspace_snapshot(&desktop);
         wait_until(|| root.join("quit").exists() && socket.with_extension("ready").exists());
         fs::remove_file(socket).unwrap();
         let status = env::var("KNAVE_LIFECYCLE_TEST_EXIT").unwrap();
@@ -215,6 +237,35 @@ fn component() {
         }
         std::process::exit(status.parse().unwrap());
     }
+}
+
+fn send_workspace_snapshot(listener: &UnixListener) {
+    use knave_desktop_api::{
+        DesktopQuery, DesktopRequest, DesktopResponse, WorkspaceId, WorkspaceSummary,
+    };
+    use std::io::{BufRead, BufReader, Write};
+    let (mut stream, _) = listener.accept().unwrap();
+    let mut request = String::new();
+    BufReader::new(&stream).read_line(&mut request).unwrap();
+    assert!(matches!(
+        serde_json::from_str(&request).unwrap(),
+        DesktopRequest::Query(DesktopQuery::Workspaces)
+    ));
+    let outputs: u32 = env::var("KNAVE_LIFECYCLE_TEST_OUTPUTS")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let workspaces = (1..=outputs)
+        .map(|number| WorkspaceSummary {
+            workspace: WorkspaceId(number),
+            active: number == 1,
+            output: Some(format!("output-{number}")),
+            window_count: 0,
+            visible_window_count: 0,
+        })
+        .collect();
+    serde_json::to_writer(&mut stream, &DesktopResponse::Workspaces(workspaces)).unwrap();
+    writeln!(stream).unwrap();
 }
 
 #[test]

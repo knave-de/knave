@@ -426,7 +426,7 @@ impl Villain {
         self.overview_reopen_pending = false;
         if visible
             && !self.overview_visible
-            && self.nested_outputs.is_some()
+            && self.output_pair.is_some()
             && self.overview_mapped()
             && self.overview_output() != self.output_for_workspace(self.active_workspace)
         {

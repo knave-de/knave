@@ -553,11 +553,11 @@ fn dispatch_action(command: DesktopCommand) -> Result<(), String> {
     }
 }
 
-/// Output selection for session-managed surfaces in the fixed nested layout.
+/// Output selection for session-managed surfaces.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OutputTarget {
     Compositor,
-    NestedSecondary,
+    Secondary,
 }
 
 pub fn run(role: ShellRole) -> Result<(), WaylandError> {
@@ -624,11 +624,12 @@ fn run_internal(
     let output_state = OutputState::new(&globals, &queue_handle);
     let output = match output_target {
         OutputTarget::Compositor => None,
-        OutputTarget::NestedSecondary => Some(
-            // Villain creates the two fixed nested globals in layout order.
-            output_state.outputs().nth(1).ok_or_else(|| {
-                WaylandError::Globals("the second nested output is unavailable".into())
-            })?,
+        OutputTarget::Secondary => Some(
+            // Villain creates its output globals in layout order.
+            output_state
+                .outputs()
+                .nth(1)
+                .ok_or_else(|| WaylandError::Globals("the second output is unavailable".into()))?,
         ),
     };
 

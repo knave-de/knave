@@ -1,5 +1,6 @@
 //! Direct Linux output: libseat owns access, GBM allocates buffers, DRM scans
-//! them out. One connected connector/CRTC is used for this learning backend.
+//! them out. Up to two connectors connected at startup each get a CRTC and are
+//! laid out left to right in connector order; hotplug is not handled yet.
 use crate::state::Villain;
 use smithay::{
     backend::{
@@ -22,7 +23,7 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
         calloop::EventLoop,
-        drm::control::{Device, ModeTypeFlags, connector},
+        drm::control::{Device, ModeTypeFlags, connector, crtc},
         input::Libinput,
         rustix::fs::OFlags,
     },
@@ -32,15 +33,35 @@ use std::{error::Error, path::PathBuf};
 
 type BufferedSurface = GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>;
 
-pub struct Tty {
-    // Display resources drop before the event loop's libseat notifier.
+/// Matches the routing model in `output_pair`.
+const MAX_OUTPUTS: usize = 2;
+
+/// One scanned-out connector. Each CRTC flips independently, so frame state
+/// is per output.
+struct DrmOutput {
     surface: BufferedSurface,
-    pub renderer: GlesRenderer,
-    drm: DrmDevice,
     output: Output,
     damage: OutputDamageTracker,
-    active: bool,
+    /// A queued flip has not completed yet.
     pending: bool,
+    /// Damage arrived while this output could not render.
+    dirty: bool,
+}
+
+impl DrmOutput {
+    fn reset(&mut self) {
+        self.pending = false;
+        self.surface.reset_buffers();
+    }
+}
+
+pub struct Tty {
+    // Display resources drop before the event loop's libseat notifier.
+    // Index 0 sits at the layout origin.
+    outputs: Vec<DrmOutput>,
+    pub renderer: GlesRenderer,
+    drm: DrmDevice,
+    active: bool,
     pub session: LibSeatSession,
     input_devices: Vec<smithay::reexports::input::Device>,
 }
@@ -54,15 +75,91 @@ impl Tty {
         }
     }
 
+    /// Rescale every output and re-place them side by side. Returns the
+    /// primary output's logical size.
     pub(crate) fn set_scale(
         &mut self,
         scale: f64,
+        space: &mut smithay::desktop::Space<smithay::desktop::Window>,
     ) -> Option<smithay::utils::Size<i32, smithay::utils::Logical>> {
-        let mode = self.output.current_mode()?;
-        self.output
-            .change_current_state(None, None, Some(Scale::Fractional(scale)), None);
-        Some(crate::render::output_logical_size(mode.size, scale))
+        let mut x = 0;
+        let mut primary = None;
+        for output in self.outputs.iter().map(|drm| &drm.output) {
+            let Some(mode) = output.current_mode() else {
+                continue;
+            };
+            let size = crate::render::output_logical_size(mode.size, scale);
+            output.change_current_state(
+                None,
+                None,
+                Some(Scale::Fractional(scale)),
+                Some((x, 0).into()),
+            );
+            space.map_output(output, (x, 0));
+            x += size.w;
+            primary.get_or_insert(size);
+        }
+        primary
     }
+}
+
+struct Selected {
+    surface: smithay::backend::drm::DrmSurface,
+    mode: smithay::reexports::drm::control::Mode,
+    connector: connector::Info,
+}
+
+/// Claim a distinct CRTC for each of the first connected connectors.
+fn select_outputs(drm: &mut DrmDevice) -> Result<Vec<Selected>, Box<dyn Error>> {
+    let resources = drm.resource_handles()?;
+    let mut selected: Vec<Selected> = Vec::new();
+    let mut claimed: Vec<crtc::Handle> = Vec::new();
+    'connectors: for handle in resources.connectors() {
+        if selected.len() == MAX_OUTPUTS {
+            break;
+        }
+        let info = drm.get_connector(*handle, true)?;
+        if info.state() != connector::State::Connected {
+            continue;
+        }
+        let Some(mode) = info
+            .modes()
+            .iter()
+            .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
+            .or_else(|| info.modes().first())
+            .copied()
+        else {
+            continue;
+        };
+        let encoders = info.encoders().to_vec();
+        for encoder in encoders {
+            let encoder = drm.get_encoder(encoder)?;
+            for crtc in resources.filter_crtcs(encoder.possible_crtcs()) {
+                if claimed.contains(&crtc) {
+                    continue;
+                }
+                match drm.create_surface(crtc, mode, &[*handle]) {
+                    Ok(surface) => {
+                        claimed.push(crtc);
+                        selected.push(Selected {
+                            surface,
+                            mode,
+                            connector: info,
+                        });
+                        continue 'connectors;
+                    }
+                    Err(error) => {
+                        tracing::debug!(?crtc, %error, "CRTC unusable for connector");
+                    }
+                }
+            }
+        }
+        tracing::warn!(
+            connector = ?info.interface(),
+            "connected display has no free usable CRTC; leaving it dark"
+        );
+    }
+    Ok(selected)
 }
 
 pub fn init(
@@ -89,40 +186,21 @@ pub fn init(
     let device_id = fd.dev_id()?;
     tracing::info!(gpu = %path.display(), "initializing DRM device and querying connectors");
     let (mut drm, drm_notifier) = DrmDevice::new(fd.clone(), false)?;
-    let resources = drm.resource_handles()?;
-    let mut selected = None;
-    'connectors: for handle in resources.connectors() {
-        let info = drm.get_connector(*handle, true)?;
-        if info.state() != connector::State::Connected {
-            continue;
-        }
-        let Some(mode) = info
-            .modes()
-            .iter()
-            .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
-            .or_else(|| info.modes().first())
-            .copied()
-        else {
-            continue;
-        };
-        for encoder in info.encoders() {
-            let encoder = drm.get_encoder(*encoder)?;
-            for crtc in resources.filter_crtcs(encoder.possible_crtcs()) {
-                if let Ok(surface) = drm.create_surface(crtc, mode, &[*handle]) {
-                    selected = Some((surface, mode, info));
-                    break 'connectors;
-                }
-            }
-        }
+    let selected = select_outputs(&mut drm)?;
+    if selected.is_empty() {
+        return Err(
+            "No connected display with a usable CRTC; connect a monitor before starting".into(),
+        );
     }
-    let (surface, mode, connector) = selected
-        .ok_or("No connected display with a usable CRTC; connect a monitor before starting")?;
-    tracing::info!(
-        gpu = %path.display(),
-        connector = ?connector.interface(),
-        mode = ?mode.size(),
-        "selected direct display mode"
-    );
+    for output in &selected {
+        tracing::info!(
+            gpu = %path.display(),
+            connector = ?output.connector.interface(),
+            crtc = ?output.surface.crtc(),
+            mode = ?output.mode.size(),
+            "selected direct display mode"
+        );
+    }
     tracing::info!(gpu = %path.display(), "initializing GBM device");
     let gbm = GbmDevice::new(fd)?;
     // EGL retains the cloned GBM native display. All rendering stays on the
@@ -145,53 +223,87 @@ pub fn init(
         .copied()
         .collect::<Vec<_>>();
     let allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
-    tracing::info!(gpu = %path.display(), "allocating direct display buffers");
-    let surface = GbmBufferedSurface::new(
-        surface,
-        allocator,
-        &[Fourcc::Argb8888, Fourcc::Abgr8888],
-        formats,
-    )?;
-    let size = (i32::from(mode.size().0), i32::from(mode.size().1));
     let output_scale = state.config.output_scale;
-    let output = Output::new(
-        format!("{:?}-{}", connector.interface(), connector.interface_id()),
-        PhysicalProperties {
-            size: (0, 0).into(),
-            subpixel: Subpixel::Unknown,
-            make: "Villain".into(),
-            model: "DRM/KMS".into(),
-            serial_number: String::new(),
-        },
-    );
-    output.create_global::<Villain>(&state.display_handle);
-    let wl_mode = Mode {
-        size: size.into(),
-        refresh: mode.vrefresh() as i32 * 1000,
-    };
-    output.change_current_state(
-        Some(wl_mode),
-        Some(Transform::Normal),
-        Some(Scale::Fractional(output_scale)),
-        Some((0, 0).into()),
-    );
-    output.set_preferred(wl_mode);
-    state.output_size = crate::render::output_logical_size(size.into(), output_scale);
+    let mut outputs = Vec::with_capacity(selected.len());
+    let mut x = 0;
+    for Selected {
+        surface,
+        mode,
+        connector,
+    } in selected
+    {
+        tracing::info!(gpu = %path.display(), crtc = ?surface.crtc(), "allocating direct display buffers");
+        let crtc = surface.crtc();
+        let surface = match GbmBufferedSurface::new(
+            surface,
+            allocator.clone(),
+            &[Fourcc::Argb8888, Fourcc::Abgr8888],
+            formats.iter().copied(),
+        ) {
+            Ok(surface) => surface,
+            Err(error) if !outputs.is_empty() => {
+                // An extra display must not prevent the first one from starting.
+                tracing::warn!(?crtc, %error, "could not allocate buffers; leaving display dark");
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let size = (i32::from(mode.size().0), i32::from(mode.size().1));
+        let output = Output::new(
+            format!("{:?}-{}", connector.interface(), connector.interface_id()),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Villain".into(),
+                model: "DRM/KMS".into(),
+                serial_number: String::new(),
+            },
+        );
+        output.create_global::<Villain>(&state.display_handle);
+        let wl_mode = Mode {
+            size: size.into(),
+            refresh: mode.vrefresh() as i32 * 1000,
+        };
+        output.change_current_state(
+            Some(wl_mode),
+            Some(Transform::Normal),
+            Some(Scale::Fractional(output_scale)),
+            Some((x, 0).into()),
+        );
+        output.set_preferred(wl_mode);
+        state.space.map_output(&output, (x, 0));
+        x += crate::render::output_logical_size(size.into(), output_scale).w;
+        let damage = OutputDamageTracker::from_output(&output);
+        outputs.push(DrmOutput {
+            surface,
+            output,
+            damage,
+            pending: false,
+            dirty: true,
+        });
+    }
+    let primary = &outputs[0].output;
+    let primary_mode = primary.current_mode().ok_or("primary output has no mode")?;
+    state.output_size = crate::render::output_logical_size(primary_mode.size, output_scale);
     state.pointer_location = (
         f64::from(state.output_size.w) / 2.0,
         f64::from(state.output_size.h) / 2.0,
     )
         .into();
-    state.space.map_output(&output, (0, 0));
-    let damage = OutputDamageTracker::from_output(&output);
+    if let [first, second] = outputs.as_slice() {
+        // Workspace 1 starts on the left output and workspace 2 on the right.
+        state.output_pair = Some(crate::output_pair::OutputPair::new(
+            first.output.clone(),
+            second.output.clone(),
+        ));
+    }
+    let size = primary_mode.size;
+    let output_count = outputs.len();
     state.tty = Some(Tty {
-        surface,
+        outputs,
         renderer,
         drm,
-        output,
-        damage,
         active: true,
-        pending: false,
         session: session.clone(),
         input_devices: Vec::new(),
     });
@@ -211,18 +323,28 @@ pub fn init(
         .insert_source(drm_notifier, |event, _, state| {
             if let Some(tty) = state.tty.as_mut() {
                 match event {
-                    DrmEvent::VBlank(_) => {
-                        if let Err(error) = tty.surface.frame_submitted() {
-                            tracing::error!(%error, "page flip completion failed");
+                    DrmEvent::VBlank(crtc) => {
+                        // A dirty output renders from the loop's post-dispatch hook.
+                        let Some(output) = tty
+                            .outputs
+                            .iter_mut()
+                            .find(|output| output.surface.crtc() == crtc)
+                        else {
+                            return;
+                        };
+                        if let Err(error) = output.surface.frame_submitted() {
+                            tracing::error!(?crtc, %error, "page flip completion failed");
                         }
-                        tty.pending = false;
+                        output.pending = false;
                     }
                     DrmEvent::Error(error) => {
                         // Revoking DRM master during a VT switch can invalidate
-                        // an outstanding page flip. This is recoverable.
+                        // an outstanding page flip. This is recoverable. The
+                        // error names no CRTC, so every output restarts.
                         tracing::warn!(%error, "DRM event failed; scheduling a fresh frame");
-                        tty.pending = false;
-                        tty.surface.reset_buffers();
+                        for output in &mut tty.outputs {
+                            output.reset();
+                        }
                         state.request_repaint();
                     }
                 }
@@ -254,15 +376,16 @@ pub fn init(
                 if let Some(tty) = state.tty.as_mut() {
                     tty.active = false;
                     tty.drm.pause();
-                    // A VT switch can prevent delivery of the last flip event.
-                    // Retire only a frame Villain actually submitted.
-                    if tty.pending
-                        && let Err(error) = tty.surface.frame_submitted()
-                    {
-                        tracing::debug!(%error, "could not retire paused DRM frame");
+                    for output in &mut tty.outputs {
+                        // A VT switch can prevent delivery of the last flip event.
+                        // Retire only a frame Villain actually submitted.
+                        if output.pending
+                            && let Err(error) = output.surface.frame_submitted()
+                        {
+                            tracing::debug!(%error, "could not retire paused DRM frame");
+                        }
+                        output.reset();
                     }
-                    tty.pending = false;
-                    tty.surface.reset_buffers();
                 }
                 tracing::info!("TTY session paused");
             }
@@ -280,10 +403,11 @@ pub fn init(
                     tracing::error!(%error, "DRM resume failed; waiting for another activation");
                     return;
                 }
-                tty.surface.reset_buffers();
-                tty.pending = false;
+                for output in &mut tty.outputs {
+                    output.reset();
+                    output.damage = OutputDamageTracker::from_output(&output.output);
+                }
                 tty.active = true;
-                tty.damage = OutputDamageTracker::from_output(&tty.output);
                 state.host_focused = true;
                 state.refresh_pointer_surface(0);
                 state.restore_active_workspace_focus();
@@ -292,7 +416,7 @@ pub fn init(
             }
         })?;
     tracing::info!("DRM, renderer, and input sources registered");
-    tracing::info!(gpu = %path.display(), ?size, "TTY backend ready; Ctrl+Alt+Backspace exits, Ctrl+Alt+F1–F12 switches VT");
+    tracing::info!(gpu = %path.display(), ?size, outputs = output_count, "TTY backend ready; Ctrl+Alt+Backspace exits, Ctrl+Alt+F1–F12 switches VT");
     Ok(())
 }
 
@@ -301,25 +425,38 @@ impl Tty {
         self.active
     }
 
-    fn render(&mut self, state: &mut Villain) -> Result<(), Box<dyn Error>> {
-        let (mut buffer, age) = self.surface.next_buffer()?;
+    /// Render output `index` into its next buffer and queue a flip if damaged.
+    fn render(&mut self, index: usize, state: &mut Villain) -> Result<(), Box<dyn Error>> {
+        let drm = &mut self.outputs[index];
+        let (mut buffer, age) = drm.surface.next_buffer()?;
         let mut framebuffer = self.renderer.bind(&mut buffer)?;
         let now = state.start_time.elapsed();
+        let scale = state.config.output_scale;
+        let paired = state.output_pair.is_some();
+        let (origin, size) = match state.space.output_geometry(&drm.output) {
+            Some(geometry) if paired => (geometry.loc.to_f64(), geometry.size),
+            _ => (Default::default(), state.output_size),
+        };
         let cursor_elements = state.cursor.render_elements(
             &mut self.renderer,
-            state.pointer_location,
+            state.pointer_location - origin,
             now,
-            state.config.output_scale,
+            scale,
         );
-        let elements =
-            crate::overview_render::elements(state, &mut self.renderer, cursor_elements)?;
-        let elements = state.night_light.apply(
-            &mut self.renderer,
-            state.output_size,
-            state.config.output_scale,
-            elements,
-        )?;
-        let result = self.damage.render_output(
+        let elements = if paired {
+            crate::overview_render::output_elements(
+                state,
+                &mut self.renderer,
+                &drm.output,
+                cursor_elements,
+            )?
+        } else {
+            crate::overview_render::elements(state, &mut self.renderer, cursor_elements)?
+        };
+        let elements = state
+            .night_light
+            .apply(index, &mut self.renderer, size, scale, elements)?;
+        let result = drm.damage.render_output(
             &mut self.renderer,
             &mut framebuffer,
             usize::from(age),
@@ -330,12 +467,10 @@ impl Tty {
         let damage = result.damage.cloned();
         drop(framebuffer);
         if let Some(damage) = damage {
-            self.surface.queue_buffer(Some(sync), Some(damage), ())?;
-            self.pending = true;
+            drm.surface.queue_buffer(Some(sync), Some(damage), ())?;
+            drm.pending = true;
         }
-        state.schedule_frame_callbacks(&self.output);
-        let delay = state.cursor.next_animation_delay(now);
-        state.schedule_cursor_frame(delay);
+        state.schedule_frame_callbacks(&drm.output);
         Ok(())
     }
 }
@@ -349,24 +484,45 @@ impl Villain {
     }
 }
 
+/// Render every output with damage whose CRTC has no flip in flight. Outputs
+/// still waiting for a flip keep their damage until their own vblank.
 pub fn render_if_needed(state: &mut Villain) {
     let Some(mut tty) = state.tty.take() else {
         return;
     };
-    if !tty.active || tty.pending {
+    if !tty.active {
         state.tty = Some(tty);
         return;
     }
-    state.repaint_needed = false;
-    if let Err(error) = tty.render(state) {
-        // The first frame after regaining DRM master can race the kernel
-        // handoff. Keep the damage pending for the next real event.
-        state.cancel_swipe(0);
-        state.cancel_workspace_motion();
-        tracing::warn!(%error, "DRM render failed; resetting buffers");
-        tty.pending = false;
-        tty.surface.reset_buffers();
-        state.repaint_needed = true;
+    if std::mem::take(&mut state.repaint_needed) {
+        for output in &mut tty.outputs {
+            output.dirty = true;
+        }
+    }
+    let mut rendered = false;
+    for index in 0..tty.outputs.len() {
+        let output = &mut tty.outputs[index];
+        if !output.dirty || output.pending {
+            continue;
+        }
+        output.dirty = false;
+        rendered = true;
+        if let Err(error) = tty.render(index, state) {
+            // The first frame after regaining DRM master can race the kernel
+            // handoff. Keep the damage pending for the next real event.
+            state.cancel_swipe(0);
+            state.cancel_workspace_motion();
+            let output = &mut tty.outputs[index];
+            tracing::warn!(crtc = ?output.surface.crtc(), %error, "DRM render failed; resetting buffers");
+            output.reset();
+            output.dirty = true;
+        }
+    }
+    if rendered {
+        let delay = state
+            .cursor
+            .next_animation_delay(state.start_time.elapsed());
+        state.schedule_cursor_frame(delay);
     }
     state.tty = Some(tty);
 }
@@ -401,14 +557,11 @@ fn process_input(event: InputEvent<LibinputInputBackend>, state: &mut Villain) {
             });
         }
         InputEvent::PointerMotionAbsolute { event } => {
-            state.handle_absolute_pointer_motion(
-                (
-                    event.x_transformed(state.output_size.w),
-                    event.y_transformed(state.output_size.h),
-                )
-                    .into(),
-                event.time(),
+            let layout = state.pointer_layout_size();
+            let location = state.clamp_to_outputs(
+                (event.x_transformed(layout.w), event.y_transformed(layout.h)).into(),
             );
+            state.handle_absolute_pointer_motion(location, event.time());
         }
         InputEvent::PointerButton { event } => {
             if crate::screenshot::pointer_button(
@@ -418,6 +571,9 @@ fn process_input(event: InputEvent<LibinputInputBackend>, state: &mut Villain) {
                 event.time().millis(),
             ) {
                 return;
+            }
+            if event.state() == ButtonState::Pressed {
+                state.focus_output_at_pointer();
             }
             if state.handle_compositor_button(
                 event.button_code(),

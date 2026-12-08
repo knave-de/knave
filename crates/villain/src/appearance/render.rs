@@ -543,7 +543,7 @@ impl EffectsRenderer {
         let mut unmanaged = Vec::new();
         if layers == SceneLayers::All && !overview {
             for window in state.space.elements() {
-                if (state.nested_outputs.is_some()
+                if (state.output_pair.is_some()
                     && state.workspace_for_window(window) != Some(workspace))
                     || windows.iter().any(|entry| entry.0 == *window)
                 {

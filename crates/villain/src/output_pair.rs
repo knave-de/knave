@@ -1,19 +1,20 @@
-//! Output and workspace routing for the private two-output Winit test mode.
+//! Output and workspace routing for two side-by-side outputs: the private
+//! two-output Winit test mode and the first two connected DRM connectors.
 
 use smithay::{
     output::Output,
-    utils::{Logical, Point, Rectangle},
+    utils::{Logical, Point, Rectangle, Size},
 };
 
 use crate::state::Villain;
 
-pub(crate) struct NestedOutputs {
+pub(crate) struct OutputPair {
     pub primary: Output,
     pub secondary: Output,
     workspaces: [usize; 2],
 }
 
-impl NestedOutputs {
+impl OutputPair {
     pub fn new(primary: Output, secondary: Output) -> Self {
         Self {
             primary,
@@ -47,7 +48,7 @@ impl NestedOutputs {
 
 impl Villain {
     pub(crate) fn visible_workspaces(&self) -> impl Iterator<Item = usize> + use<> {
-        let (first, second) = match &self.nested_outputs {
+        let (first, second) = match &self.output_pair {
             Some(outputs) => (outputs.workspaces[0], Some(outputs.workspaces[1])),
             None => (self.active_workspace, None),
         };
@@ -55,14 +56,14 @@ impl Villain {
     }
 
     pub(crate) fn workspace_on_output(&self, output: &Output) -> usize {
-        self.nested_outputs
+        self.output_pair
             .as_ref()
             .and_then(|outputs| outputs.workspace_for_output(output))
             .unwrap_or(self.active_workspace)
     }
 
     pub(crate) fn output_for_workspace(&self, workspace: usize) -> Option<&Output> {
-        if let Some(outputs) = &self.nested_outputs {
+        if let Some(outputs) = &self.output_pair {
             // Hidden workspaces use primary geometry for their previews.
             return Some(if workspace == outputs.workspaces[1] {
                 &outputs.secondary
@@ -74,7 +75,7 @@ impl Villain {
     }
 
     pub(crate) fn workspace_output_geometry(&self, workspace: usize) -> Rectangle<i32, Logical> {
-        if self.nested_outputs.is_some()
+        if self.output_pair.is_some()
             && let Some(geometry) = self
                 .output_for_workspace(workspace)
                 .and_then(|output| self.space.output_geometry(output))
@@ -85,7 +86,7 @@ impl Villain {
     }
 
     pub(crate) fn workspace_at(&self, location: Point<f64, Logical>) -> Option<usize> {
-        let outputs = self.nested_outputs.as_ref()?;
+        let outputs = self.output_pair.as_ref()?;
         [&outputs.primary, &outputs.secondary]
             .into_iter()
             .find(|output| {
@@ -96,8 +97,36 @@ impl Villain {
             .and_then(|output| outputs.workspace_for_output(output))
     }
 
+    /// Bounding box of the output layout, used to map absolute pointer devices.
+    pub(crate) fn pointer_layout_size(&self) -> Size<i32, Logical> {
+        let Some(outputs) = &self.output_pair else {
+            return self.output_size;
+        };
+        [&outputs.primary, &outputs.secondary]
+            .into_iter()
+            .filter_map(|output| self.space.output_geometry(output))
+            .reduce(|bounds, geometry| bounds.merge(geometry))
+            .map_or(self.output_size, |bounds| bounds.size)
+    }
+
+    /// Keep the pointer on an output; outputs of different heights leave
+    /// uncovered layout space that must not trap the cursor.
+    pub(crate) fn clamp_to_outputs(&self, location: Point<f64, Logical>) -> Point<f64, Logical> {
+        let single = Rectangle::from_size(self.output_size);
+        let clamped = match &self.output_pair {
+            Some(outputs) => clamp_to_nearest(
+                location,
+                [&outputs.primary, &outputs.secondary]
+                    .into_iter()
+                    .filter_map(|output| self.space.output_geometry(output)),
+            ),
+            None => None,
+        };
+        clamped.unwrap_or_else(|| clamp_into(location, single))
+    }
+
     pub(crate) fn focus_output_at_pointer(&mut self) {
-        if self.nested_outputs.is_none()
+        if self.output_pair.is_none()
             || !self.host_focused
             || self.pointer.is_grabbed()
             || self.keyboard.is_grabbed()
@@ -111,6 +140,35 @@ impl Villain {
             self.switch_workspace_immediate(workspace);
         }
     }
+}
+
+fn clamp_into(location: Point<f64, Logical>, area: Rectangle<i32, Logical>) -> Point<f64, Logical> {
+    let max = area.loc + area.size;
+    (
+        location.x.clamp(
+            f64::from(area.loc.x),
+            f64::from(max.x - 1).max(f64::from(area.loc.x)),
+        ),
+        location.y.clamp(
+            f64::from(area.loc.y),
+            f64::from(max.y - 1).max(f64::from(area.loc.y)),
+        ),
+    )
+        .into()
+}
+
+/// The closest point to `location` inside any non-empty area.
+fn clamp_to_nearest(
+    location: Point<f64, Logical>,
+    areas: impl Iterator<Item = Rectangle<i32, Logical>>,
+) -> Option<Point<f64, Logical>> {
+    let distance = |point: &Point<f64, Logical>| {
+        (point.x - location.x).powi(2) + (point.y - location.y).powi(2)
+    };
+    areas
+        .filter(|area| area.size.w > 0 && area.size.h > 0)
+        .map(|area| clamp_into(location, area))
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
 }
 
 #[cfg(test)]
@@ -143,6 +201,29 @@ mod tests {
     }
 
     #[test]
+    fn pointer_clamps_to_nearest_output() {
+        // A 1920x1080 left output beside a shorter 1280x720 right output.
+        let areas = || {
+            [
+                Rectangle::<i32, Logical>::new((0, 0).into(), (1920, 1080).into()),
+                Rectangle::new((1920, 0).into(), (1280, 720).into()),
+            ]
+            .into_iter()
+        };
+        let clamp = |x: f64, y: f64| {
+            let point = clamp_to_nearest((x, y).into(), areas()).unwrap();
+            (point.x, point.y)
+        };
+        assert_eq!(clamp(2500.0, 300.0), (2500.0, 300.0));
+        // Crossing right into the uncovered area under the shorter output.
+        assert_eq!(clamp(2000.0, 900.0), (1919.0, 900.0));
+        assert_eq!(clamp(2600.0, 1000.0), (2600.0, 719.0));
+        assert_eq!(clamp(-5.0, -5.0), (0.0, 0.0));
+        assert_eq!(clamp(4000.0, 100.0), (3199.0, 100.0));
+        assert!(clamp_to_nearest((0.0, 0.0).into(), std::iter::empty()).is_none());
+    }
+
+    #[test]
     #[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
     fn snapshot_names_the_output_displaying_each_workspace() {
         let mut event_loop = EventLoop::try_new().unwrap();
@@ -151,7 +232,7 @@ mod tests {
             Display::new().unwrap(),
             crate::config::RuntimeConfig::load().unwrap(),
         );
-        state.nested_outputs = Some(NestedOutputs::new(output("left"), output("right")));
+        state.output_pair = Some(OutputPair::new(output("left"), output("right")));
         let expected = |pairs: &[(u32, &str)]| -> Vec<(u32, String)> {
             pairs
                 .iter()

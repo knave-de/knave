@@ -21,10 +21,8 @@ impl ReadySignal {
 
     fn new(directory: Option<PathBuf>, namespace: &str, output: super::OutputTarget) -> Self {
         let role = match (namespace, output) {
-            ("knave-shell-bar", super::OutputTarget::NestedSecondary) => "bar-secondary",
-            ("knave-shell-wallpaper", super::OutputTarget::NestedSecondary) => {
-                "wallpaper-secondary"
-            }
+            ("knave-shell-bar", super::OutputTarget::Secondary) => "bar-secondary",
+            ("knave-shell-wallpaper", super::OutputTarget::Secondary) => "wallpaper-secondary",
             ("knave-shell-bar", super::OutputTarget::Compositor) => "bar",
             ("knave-shell-wallpaper", super::OutputTarget::Compositor) => "wallpaper",
             ("knave-shell-overview", super::OutputTarget::Compositor) => "overview",
