@@ -178,6 +178,7 @@ pub fn init_winit(
                     &mut state.space,
                 );
                 state.relayout_active_workspace();
+                crate::screenshot::cancel(state, true);
                 state.request_repaint();
             }
             WinitEvent::Input(InputEvent::Keyboard { event }) => {
@@ -332,7 +333,10 @@ fn render_frame(state: &mut Villain) {
         }
         let stage_started = profile.then(Instant::now);
         let mut elements = crate::overview_render::elements(state, renderer, cursor_elements)?;
-        if let Some(outputs) = &state.nested_outputs {
+        // A region selection already draws every output's frozen frame.
+        if let Some(outputs) = &state.nested_outputs
+            && !state.screenshot.selecting()
+        {
             let secondary = outputs.secondary.clone();
             let scale = state.config.output_scale;
             if let Some(geometry) = state.space.output_geometry(&secondary) {

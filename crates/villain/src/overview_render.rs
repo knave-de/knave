@@ -11,7 +11,7 @@ use smithay::{
         gles::GlesRenderer,
         utils::CommitCounter,
     },
-    utils::{Logical, Physical, Point, Rectangle, Scale, Size},
+    utils::{Logical, Physical, Point, Rectangle, Scale},
 };
 
 use crate::{cursor::CursorRenderElement, state::Villain};
@@ -75,9 +75,9 @@ pub fn elements(
     state.appearance_renderer.begin_overview_frame();
     let profile = tracing::enabled!(target: "villain::perf", tracing::Level::DEBUG);
     let total_started = profile.then(Instant::now);
-    if let Some(background) = state.screenshot.background() {
+    if state.screenshot.selecting() {
         let stage_started = profile.then(Instant::now);
-        let result = screenshot_elements(state, renderer, cursor, background);
+        let result = screenshot_elements(state, renderer, cursor);
         log_slow_stage(
             "screenshot",
             stage_started,
@@ -383,69 +383,57 @@ pub(crate) fn output_scene(
     elements
 }
 
+/// Draw every frozen output at its layout position. Coordinates are layout
+/// physical pixels, matching the Winit host window and the single DRM output.
 fn screenshot_elements(
     state: &Villain,
     renderer: &mut GlesRenderer,
     cursor: Vec<CursorRenderElement>,
-    background: &smithay::backend::renderer::element::memory::MemoryRenderBuffer,
 ) -> Result<Vec<OverviewRenderElement>, crate::appearance::render::EffectError> {
-    // Render elements are front-to-back; keep the frozen image behind the tint and cursor.
+    // Render elements are front-to-back; keep the frozen images behind the tint and cursor.
     let mut result: Vec<_> = cursor
         .into_iter()
         .map(OverviewRenderElement::Cursor)
         .collect();
-    let size = state
-        .screenshot
-        .frame_size()
-        .unwrap_or_else(|| Size::from((state.output_size.w, state.output_size.h)));
-    // The frozen frame holds output pixels; show all of them over the logical output.
-    let image = MemoryRenderBufferRenderElement::from_buffer(
-        renderer,
-        (0.0, 0.0),
-        background,
-        None,
-        Some(Rectangle::from_size(
-            (f64::from(size.w), f64::from(size.h)).into(),
-        )),
-        Some(state.output_size),
-        Kind::Unspecified,
-    )
-    .map_err(crate::appearance::render::EffectError::Renderer)?;
-    let overlay_ids = state
-        .screenshot
-        .overlay_ids()
-        .expect("screenshot selection");
-    let full = Rectangle::from_size((size.w, size.h).into());
-    if let Some(selection) = state.screenshot.selection_rect() {
-        let x0 = selection.loc.x.clamp(0, full.size.w);
-        let y0 = selection.loc.y.clamp(0, full.size.h);
-        let x1 = selection
-            .loc
-            .x
-            .saturating_add(selection.size.w)
-            .clamp(0, full.size.w);
-        let y1 = selection
-            .loc
-            .y
-            .saturating_add(selection.size.h)
-            .clamp(0, full.size.h);
-        let shade = [0.0, 0.0, 0.0, 0.38];
-        for (index, rect) in [
-            Rectangle::new((0, 0).into(), (full.size.w, y0).into()),
-            Rectangle::new((0, y1).into(), (full.size.w, full.size.h - y1).into()),
-            Rectangle::new((0, y0).into(), (x0, y1 - y0).into()),
-            Rectangle::new((x1, y0).into(), (full.size.w - x1, y1 - y0).into()),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if let Some(element) = solid(overlay_ids[index].clone(), rect, shade) {
-                result.push(OverviewRenderElement::ScreenshotOverlay(element));
+    let selection = state.screenshot.selection_rect();
+    let mut images = Vec::new();
+    for output in state.screenshot.overlay_outputs() {
+        let frame = output.rect.size;
+        images.push(
+            MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                output.rect.loc.to_f64(),
+                output.background,
+                None,
+                // The buffer has scale 1, so its logical source is the full frame.
+                Some(Rectangle::from_size(
+                    (f64::from(frame.w), f64::from(frame.h)).into(),
+                )),
+                Some(output.logical_size),
+                Kind::Unspecified,
+            )
+            .map_err(crate::appearance::render::EffectError::Renderer)?,
+        );
+        if selection.is_some() {
+            let shade = [0.0, 0.0, 0.0, 0.38];
+            let rects = crate::screenshot::shade_rects(output.rect, selection);
+            for (id, rect) in output.shade_ids.iter().zip(rects) {
+                if let Some(element) = solid(id.clone(), rect, shade) {
+                    result.push(OverviewRenderElement::ScreenshotOverlay(element));
+                }
             }
+        } else if let Some(element) = solid(
+            output.shade_ids[0].clone(),
+            output.rect,
+            [0.0, 0.0, 0.0, 0.12],
+        ) {
+            result.push(OverviewRenderElement::ScreenshotOverlay(element));
         }
+    }
+    if let (Some(selection), Some(border_ids)) = (selection, state.screenshot.border_ids()) {
         let border = [0.25, 0.78, 1.0, 1.0];
         let thickness = 2.min(selection.size.w).min(selection.size.h);
-        for (index, rect) in [
+        for (id, rect) in border_ids.iter().zip([
             Rectangle::new(selection.loc, (selection.size.w, thickness).into()),
             Rectangle::new(
                 (
@@ -464,20 +452,13 @@ fn screenshot_elements(
                     .into(),
                 (thickness, selection.size.h).into(),
             ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if let Some(element) = solid(overlay_ids[index + 4].clone(), rect, border) {
+        ]) {
+            if let Some(element) = solid(id.clone(), rect, border) {
                 result.push(OverviewRenderElement::ScreenshotOverlay(element));
             }
         }
-    } else {
-        if let Some(element) = solid(overlay_ids[0].clone(), full, [0.0, 0.0, 0.0, 0.12]) {
-            result.push(OverviewRenderElement::ScreenshotOverlay(element));
-        }
     }
-    result.push(OverviewRenderElement::Screenshot(image));
+    result.extend(images.into_iter().map(OverviewRenderElement::Screenshot));
     Ok(result)
 }
 

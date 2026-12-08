@@ -23,9 +23,10 @@ pair targeting the already announced secondary output. Both wallpaper children
 apply the same session assignment and reload policy. Opening Overview selects
 the keyboard-focused output and sizes the session-owned layer to that display.
 Its background and live panes are composited within that output. Switching
-keyboard focus to another output closes Overview. Screenshot selection uses
-the primary output. This mode uses the common compositor scale and a fixed
-60 Hz mode.
+keyboard focus to another output closes Overview. Screenshot region selection
+freezes both outputs and maps the drag to a single rectangle in the host
+framebuffer. Areas between outputs remain transparent in the resulting PNG.
+This mode uses the common compositor scale and a fixed 60 Hz mode.
 
 ## Impact and verification
 
