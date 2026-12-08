@@ -16,7 +16,7 @@ use smithay::{
     input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
     output::Output,
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
-    utils::{Point, Transform},
+    utils::{Buffer, Logical, Physical, Point, Rectangle, Size, Transform},
     wayland::compositor::{SurfaceAttributes, with_states},
 };
 use std::{collections::HashMap, fs, time::Duration};
@@ -29,7 +29,8 @@ smithay::backend::renderer::element::render_elements! {
 
 struct CursorFrame {
     buffer: MemoryRenderBuffer,
-    hotspot: Point<i32, smithay::utils::Logical>,
+    size: Size<i32, Buffer>,
+    hotspot: Point<i32, Buffer>,
     delay: Duration,
 }
 
@@ -42,6 +43,9 @@ pub struct CursorState {
     image_since: Duration,
     theme: xcursor::CursorTheme,
     size: u32,
+    // Theme frames loaded for `named_size` physical pixels; a scale change
+    // drops them so the cache stays bounded by the cursor shape count.
+    named_size: u32,
     named: HashMap<CursorIcon, Vec<CursorFrame>>,
     fallback: CursorFrame,
 }
@@ -63,6 +67,7 @@ impl CursorState {
             image_since: Duration::ZERO,
             theme: xcursor::CursorTheme::load(&theme_name),
             size,
+            named_size: size,
             named: HashMap::new(),
             fallback: fallback_cursor(),
         }
@@ -184,22 +189,42 @@ impl CursorState {
             }
             CursorImageStatus::Named(icon) => {
                 let elapsed = now.saturating_sub(self.image_since);
+                let physical_size = physical_cursor_size(self.size, output_scale);
+                if self.named_size != physical_size {
+                    self.named.clear();
+                    self.named_size = physical_size;
+                }
                 if !self.named.contains_key(&icon) {
-                    let frames = load_named_cursor(&self.theme, icon, self.size);
+                    let frames = load_named_cursor(&self.theme, icon, physical_size);
                     self.named.insert(icon, frames);
                 }
                 let frames = self.named.get(&icon).unwrap();
-                let frame = frame_at(frames, elapsed).unwrap_or(&self.fallback);
-                let render_location: Point<i32, smithay::utils::Physical> =
-                    (location.to_i32_round() - frame.hotspot)
-                        .to_physical_precise_round(output_scale);
+                let pointer: Point<i32, Physical> =
+                    location.to_physical_precise_round(output_scale);
+                let (frame, src, size, hotspot) = match frame_at(frames, elapsed) {
+                    Some(frame) => {
+                        let geometry = named_geometry(frame.size, frame.hotspot, output_scale);
+                        (frame, Some(geometry.0), Some(geometry.1), geometry.2)
+                    }
+                    // The built-in bitmap is drawn at logical size like before.
+                    None => (
+                        &self.fallback,
+                        None,
+                        None,
+                        Point::<f64, Physical>::from((
+                            f64::from(self.fallback.hotspot.x) * output_scale,
+                            f64::from(self.fallback.hotspot.y) * output_scale,
+                        ))
+                        .to_i32_round(),
+                    ),
+                };
                 match MemoryRenderBufferRenderElement::from_buffer(
                     renderer,
-                    render_location.to_f64(),
+                    (pointer - hotspot).to_f64(),
                     &frame.buffer,
                     None,
-                    None,
-                    None,
+                    src,
+                    size,
                     Kind::Cursor,
                 ) {
                     Ok(element) => vec![element.into()],
@@ -248,6 +273,32 @@ impl CursorState {
     }
 }
 
+/// Theme image size in physical pixels for a logical cursor size.
+fn physical_cursor_size(logical_size: u32, output_scale: f64) -> u32 {
+    ((f64::from(logical_size) * output_scale).round() as u32).max(1)
+}
+
+/// Samples a theme image 1:1 in physical pixels: the full image is the
+/// source, the logical size is its pixel size divided by the output scale,
+/// and the hotspot (image pixels) is already in physical pixels.
+fn named_geometry(
+    image: Size<i32, Buffer>,
+    hotspot: Point<i32, Buffer>,
+    output_scale: f64,
+) -> (
+    Rectangle<f64, Logical>,
+    Size<i32, Logical>,
+    Point<i32, Physical>,
+) {
+    let src = Rectangle::from_size((f64::from(image.w), f64::from(image.h)).into());
+    let size = (
+        (f64::from(image.w) / output_scale).round() as i32,
+        (f64::from(image.h) / output_scale).round() as i32,
+    )
+        .into();
+    (src, size, (hotspot.x, hotspot.y).into())
+}
+
 fn load_named_cursor(
     theme: &xcursor::CursorTheme,
     icon: CursorIcon,
@@ -286,6 +337,7 @@ fn load_named_cursor(
                 Transform::Normal,
                 None,
             ),
+            size: (image.width as i32, image.height as i32).into(),
             hotspot: (image.xhot as i32, image.yhot as i32).into(),
             delay: Duration::from_millis(u64::from(image.delay.max(1))),
         })
@@ -347,6 +399,7 @@ fn fallback_cursor() -> CursorFrame {
             Transform::Normal,
             None,
         ),
+        size: (WIDTH as i32, HEIGHT as i32).into(),
         hotspot: (0, 0).into(),
         delay: Duration::from_millis(1),
     }
@@ -379,5 +432,32 @@ mod tests {
             frame_delay_at(&frames, Duration::from_micros(1500)),
             Some(Duration::from_micros(500))
         );
+    }
+
+    #[test]
+    fn named_cursor_samples_theme_image_one_to_one() {
+        // (output scale, theme image px, expected logical size)
+        for (scale, image_px, logical) in [(1.0, 24, 24), (1.5, 36, 24), (2.0, 48, 24)] {
+            assert_eq!(physical_cursor_size(24, scale), image_px as u32);
+            let (src, size, hotspot) = named_geometry(
+                (image_px, image_px).into(),
+                (image_px / 6, image_px / 3).into(),
+                scale,
+            );
+            assert_eq!(
+                src,
+                Rectangle::from_size((image_px as f64, image_px as f64).into())
+            );
+            assert_eq!(size, Size::from((logical, logical)));
+            assert_eq!(
+                size.to_f64().to_physical(scale),
+                Size::from((image_px as f64, image_px as f64))
+            );
+            assert_eq!(hotspot, Point::from((image_px / 6, image_px / 3)));
+        }
+        // Scale 1.0 keeps the previous geometry: image px == logical px.
+        let (_, size, hotspot) = named_geometry((32, 32).into(), (4, 5).into(), 1.0);
+        assert_eq!(size, Size::from((32, 32)));
+        assert_eq!(hotspot, Point::from((4, 5)));
     }
 }

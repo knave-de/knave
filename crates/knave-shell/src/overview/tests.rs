@@ -28,6 +28,7 @@ fn snapshot() -> DesktopSnapshot {
             .map(|i| WorkspaceSummary {
                 workspace: WorkspaceId(i),
                 active: i == 2,
+                output: None,
                 window_count: 4,
                 visible_window_count: 1,
             })

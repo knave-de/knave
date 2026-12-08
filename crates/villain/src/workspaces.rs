@@ -2115,12 +2115,17 @@ impl Villain {
     }
 
     pub fn workspace_info(&self) -> Vec<WorkspaceInfo> {
+        let visible: Vec<_> = self.visible_workspaces().collect();
         self.workspaces
             .iter()
             .enumerate()
             .map(|(index, workspace)| WorkspaceInfo {
                 workspace: WorkspaceId((index + 1) as u32),
                 active: index == self.active_workspace,
+                output: self
+                    .output_for_workspace(index)
+                    .filter(|_| visible.contains(&index))
+                    .map(smithay::output::Output::name),
                 window_count: workspace.windows.len() as u32,
                 visible_window_count: self
                     .workspace_layout(index)
