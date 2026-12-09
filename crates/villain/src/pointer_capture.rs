@@ -70,11 +70,7 @@ impl Villain {
         let scale = self.config.output_scale;
         let location =
             self.pointer_location + Point::new(event.delta.x / scale, event.delta.y / scale);
-        let location = (
-            location.x.clamp(0.0, f64::from(self.output_size.w - 1)),
-            location.y.clamp(0.0, f64::from(self.output_size.h - 1)),
-        )
-            .into();
+        let location = self.clamp_to_outputs(location);
         if !self.update_pointer_position(location, event.time)
             && !self.screenshot.intercepting_pointer()
         {

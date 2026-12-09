@@ -58,7 +58,7 @@ impl Villain {
                     // Resolve visibility when the timer fires: a workspace may have
                     // changed since the render that scheduled this callback.
                     for window in state.space.elements() {
-                        let target = if state.nested_outputs.is_some() {
+                        let target = if state.output_pair.is_some() {
                             state
                                 .workspace_for_window(window)
                                 .and_then(|workspace| state.output_for_workspace(workspace))

@@ -77,7 +77,7 @@ pub fn elements(
     let total_started = profile.then(Instant::now);
     if state.screenshot.selecting() {
         let stage_started = profile.then(Instant::now);
-        let result = screenshot_elements(state, renderer, cursor);
+        let result = screenshot_elements(state, renderer, cursor, Point::from((0, 0)));
         log_slow_stage(
             "screenshot",
             stage_started,
@@ -239,7 +239,7 @@ pub fn elements(
     };
     let scene_len = scene.len();
     log_slow_stage("active_workspace_scene", stage_started, scene_len);
-    if state.nested_outputs.is_some() {
+    if state.output_pair.is_some() {
         let scale = state.config.output_scale;
         let clip = state
             .workspace_output_geometry(workspace)
@@ -383,26 +383,79 @@ pub(crate) fn output_scene(
     elements
 }
 
+/// Elements for one output's own framebuffer, in output-local physical
+/// coordinates. Paired DRM outputs scan out separately, unlike the combined
+/// nested framebuffer built by [`elements`]. Workspace transitions are blocked
+/// while outputs are paired, so only the settled scene is drawn.
+pub(crate) fn output_elements(
+    state: &mut Villain,
+    renderer: &mut GlesRenderer,
+    output: &smithay::output::Output,
+    cursor: Vec<CursorRenderElement>,
+) -> Result<Vec<OverviewRenderElement>, crate::appearance::render::EffectError> {
+    state.appearance_renderer.begin_overview_frame();
+    let origin = state
+        .space
+        .output_geometry(output)
+        .map(|geometry| geometry.loc)
+        .unwrap_or_default();
+    let scale = state.config.output_scale;
+    if state.screenshot.selecting() {
+        return screenshot_elements(
+            state,
+            renderer,
+            cursor,
+            origin.to_physical_precise_round(scale),
+        );
+    }
+    let mut result: Vec<_> = cursor
+        .into_iter()
+        .map(OverviewRenderElement::Cursor)
+        .collect();
+    result.extend(
+        state
+            .cursor
+            .drag_icon_elements(renderer, state.pointer_location - origin.to_f64(), scale)
+            .into_iter()
+            .map(OverviewRenderElement::Cursor),
+    );
+    if state.overview_output() == Some(output) {
+        result.extend(overview_elements(state, renderer, origin)?);
+    }
+    result.extend(
+        output_scene(state, renderer, output)?
+            .into_iter()
+            .map(OverviewRenderElement::Scene),
+    );
+    Ok(result)
+}
+
 /// Draw every frozen output at its layout position. Coordinates are layout
-/// physical pixels, matching the Winit host window and the single DRM output.
+/// physical pixels offset by the framebuffer's `origin`.
 fn screenshot_elements(
     state: &Villain,
     renderer: &mut GlesRenderer,
     cursor: Vec<CursorRenderElement>,
+    origin: Point<i32, Physical>,
 ) -> Result<Vec<OverviewRenderElement>, crate::appearance::render::EffectError> {
     // Render elements are front-to-back; keep the frozen images behind the tint and cursor.
     let mut result: Vec<_> = cursor
         .into_iter()
         .map(OverviewRenderElement::Cursor)
         .collect();
-    let selection = state.screenshot.selection_rect();
+    let shift = |mut rect: Rectangle<i32, Physical>| {
+        rect.loc -= origin;
+        rect
+    };
+    let selection = state.screenshot.selection_rect().map(shift);
     let mut images = Vec::new();
     for output in state.screenshot.overlay_outputs() {
-        let frame = output.rect.size;
+        let rect = shift(output.rect);
+        let frame = rect.size;
         images.push(
             MemoryRenderBufferRenderElement::from_buffer(
                 renderer,
-                output.rect.loc.to_f64(),
+                rect.loc.to_f64(),
                 output.background,
                 None,
                 // The buffer has scale 1, so its logical source is the full frame.
@@ -416,17 +469,15 @@ fn screenshot_elements(
         );
         if selection.is_some() {
             let shade = [0.0, 0.0, 0.0, 0.38];
-            let rects = crate::screenshot::shade_rects(output.rect, selection);
+            let rects = crate::screenshot::shade_rects(rect, selection);
             for (id, rect) in output.shade_ids.iter().zip(rects) {
                 if let Some(element) = solid(id.clone(), rect, shade) {
                     result.push(OverviewRenderElement::ScreenshotOverlay(element));
                 }
             }
-        } else if let Some(element) = solid(
-            output.shade_ids[0].clone(),
-            output.rect,
-            [0.0, 0.0, 0.0, 0.12],
-        ) {
+        } else if let Some(element) =
+            solid(output.shade_ids[0].clone(), rect, [0.0, 0.0, 0.0, 0.12])
+        {
             result.push(OverviewRenderElement::ScreenshotOverlay(element));
         }
     }

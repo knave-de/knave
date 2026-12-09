@@ -24,7 +24,7 @@ use knave_desktop_api::{
     socket_path_for_display,
 };
 
-use crate::{ManagedChild, SessionError};
+use crate::{ManagedChild, SessionDisplay, SessionError};
 
 const INITIAL_BACKOFF: Duration = Duration::from_millis(250);
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
@@ -46,7 +46,7 @@ pub(super) struct AssignmentSlot {
     children: Mutex<Vec<ManagedChild>>,
     cancel: Mutex<Option<SubscriptionCancel>>,
     stopped: AtomicBool,
-    display: Mutex<String>,
+    display: Mutex<SessionDisplay>,
 }
 
 impl AssignmentSlot {
@@ -62,25 +62,29 @@ impl AssignmentSlot {
             children: Mutex::new(Vec::new()),
             cancel: Mutex::new(None),
             stopped: AtomicBool::new(false),
-            display: Mutex::new(String::new()),
+            display: Mutex::new(SessionDisplay::default()),
         }
     }
 
     /// Records the compositor display the subscription follows. A compositor
     /// restart may return a different display; the next reconnect picks it
     /// up.
-    pub(super) fn retarget(&self, display: &str) {
-        *self.display.lock().unwrap() = display.to_owned();
+    pub(super) fn retarget(&self, display: &SessionDisplay) {
+        *self.display.lock().unwrap() = display.clone();
     }
 
-    fn current_display(&self) -> String {
+    fn current_display(&self) -> SessionDisplay {
         self.display.lock().unwrap().clone()
     }
 
     /// Spawns per the startup or shell-respawn configuration; an unassigned
     /// configuration leaves the slot empty. Spawn failures abort the
     /// procedure, exactly like the other shell roles.
-    pub(super) fn reset(&self, config: &Config, display: &str) -> Result<(), SessionError> {
+    pub(super) fn reset(
+        &self,
+        config: &Config,
+        display: &SessionDisplay,
+    ) -> Result<(), SessionError> {
         if self.stopped.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -100,7 +104,7 @@ impl AssignmentSlot {
     pub(super) fn apply(
         &self,
         config: &Config,
-        display: &str,
+        display: &SessionDisplay,
         desired: Option<&Assignment>,
     ) -> Result<(), SessionError> {
         let mut assigned = self.children.lock().unwrap();
@@ -121,7 +125,7 @@ impl AssignmentSlot {
         let mut spawn_config = config.clone();
         spawn_config.shell.wallpaper.image = Some(request.image.clone());
         spawn_config.shell.wallpaper.fit = request.fit;
-        let roles: &[&str] = if crate::uses_nested_secondary(config) {
+        let roles: &[&str] = if display.has_secondary {
             &["wallpaper", "wallpaper-secondary"]
         } else {
             &["wallpaper"]
@@ -130,7 +134,7 @@ impl AssignmentSlot {
             match crate::spawn_shell(
                 &spawn_config,
                 role,
-                display,
+                &display.name,
                 &self.executable,
                 self.settings_profile.as_deref(),
                 self.gtk_config_dirs.as_deref(),
@@ -227,7 +231,7 @@ fn serve(config: Config, runtime: PathBuf, slot: Arc<AssignmentSlot>) {
         if slot.stopped.load(Ordering::SeqCst) {
             return;
         }
-        let socket = subscription_address(&runtime, &slot.current_display());
+        let socket = subscription_address(&runtime, &slot.current_display().name);
         let connection: Result<(), String> = (|| {
             let mut subscription =
                 DesktopSubscription::connect_to_path(&socket).map_err(|error| error.to_string())?;
@@ -360,7 +364,7 @@ mod tests {
 
         slot.apply(
             &config,
-            "unused",
+            &SessionDisplay::default(),
             Some(&Assignment {
                 image: image.to_string_lossy().into_owned(),
                 fit: WallpaperFit::Contain,
@@ -385,7 +389,7 @@ mod tests {
 
         slot.apply(
             &config,
-            "unused",
+            &SessionDisplay::default(),
             Some(&Assignment {
                 image: image.to_string_lossy().into_owned(),
                 fit: WallpaperFit::Cover,
@@ -395,7 +399,7 @@ mod tests {
         let first = slot.pid();
         slot.apply(
             &config,
-            "unused",
+            &SessionDisplay::default(),
             Some(&Assignment {
                 image: image.to_string_lossy().into_owned(),
                 fit: WallpaperFit::Cover,
@@ -417,7 +421,7 @@ mod tests {
 
         slot.apply(
             &config,
-            "unused",
+            &SessionDisplay::default(),
             Some(&Assignment {
                 image: image.to_string_lossy().into_owned(),
                 fit: WallpaperFit::Cover,
@@ -425,7 +429,8 @@ mod tests {
         )
         .unwrap();
         let pid = slot.pid().expect("assigned child");
-        slot.apply(&config, "unused", None).unwrap();
+        slot.apply(&config, &SessionDisplay::default(), None)
+            .unwrap();
 
         assert_eq!(slot.pid(), None);
         assert!(
@@ -447,7 +452,7 @@ mod tests {
         let error = slot
             .apply(
                 &config,
-                "unused",
+                &SessionDisplay::default(),
                 Some(&Assignment {
                     image: image.to_string_lossy().into_owned(),
                     fit: WallpaperFit::Cover,
@@ -471,7 +476,7 @@ mod tests {
         slot.shutdown();
         slot.apply(
             &config,
-            "unused",
+            &SessionDisplay::default(),
             Some(&Assignment {
                 image: image.to_string_lossy().into_owned(),
                 fit: WallpaperFit::Cover,

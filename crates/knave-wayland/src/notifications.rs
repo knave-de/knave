@@ -10,7 +10,7 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 
 pub struct NotificationClient {
-    commands: mpsc::Sender<NotificationCommand>,
+    commands: mpsc::Sender<(NotificationCommand, Option<String>)>,
     updates: Arc<Mutex<Option<Result<NotificationSnapshot, String>>>>,
     errors: Arc<Mutex<Option<String>>>,
     stop: Option<oneshot::Sender<()>>,
@@ -24,7 +24,7 @@ impl NotificationClient {
         Self::start_inner(waker, true)
     }
     fn start_inner(waker: Waker, summary: bool) -> Self {
-        let (commands, mut jobs) = mpsc::channel::<NotificationCommand>(16);
+        let (commands, mut jobs) = mpsc::channel::<(NotificationCommand, Option<String>)>(16);
         let updates = Arc::new(Mutex::new(None));
         let output = updates.clone();
         let errors = Arc::new(Mutex::new(None));
@@ -67,7 +67,14 @@ impl NotificationClient {
                                 },
                                 owner=owners.next()=>{if owner.is_none_or(|o|o.is_none()){return Err(zbus::Error::Failure("notification service stopped".into()))}},
                                 job=jobs.recv()=>{
-                                    let Some(command)=job else {return Ok(())};
+                                    let Some((command, screen))=job else {return Ok(())};
+                                    if let Some(screen) = screen
+                                        && let Err(error) = crate::place_panel(knave_desktop_api::ShellPanel::Notifications, screen)
+                                    {
+                                        *failures.lock().unwrap() = Some(error);
+                                        waker.wake();
+                                        continue;
+                                    }
                                     match proxy.call::<_,_,()>("Command",&(serde_json::to_string(&command).unwrap(),)).await {
                                         Ok(())=>{},Err(e)=>{*failures.lock().unwrap()=Some(e.to_string());waker.wake();}
                                     }
@@ -90,9 +97,17 @@ impl NotificationClient {
             thread: Some(thread),
         }
     }
+    pub fn toggle_on_output(&self, screen: Option<String>) -> Result<(), String> {
+        self.send(NotificationCommand::ToggleCenter, screen)
+    }
+
     pub fn command(&self, command: NotificationCommand) -> Result<(), String> {
+        self.send(command, None)
+    }
+
+    fn send(&self, command: NotificationCommand, screen: Option<String>) -> Result<(), String> {
         self.commands
-            .try_send(command)
+            .try_send((command, screen))
             .map_err(|e| format!("notification action queue unavailable: {e}"))
     }
     pub fn latest(&self) -> Option<Result<NotificationSnapshot, String>> {

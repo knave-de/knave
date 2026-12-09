@@ -110,7 +110,7 @@ impl Gestures {
 
 impl Villain {
     fn swipe_blocked(&self) -> bool {
-        self.nested_outputs.is_some()
+        self.output_pair.is_some()
             || self.screenshot.intercepting_pointer()
             || self.pointer.is_grabbed()
             || self.overview_visible

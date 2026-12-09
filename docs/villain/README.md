@@ -20,6 +20,10 @@ independent desktop runtime.
 
 With no option, backend selection follows the repository's safe environment
 policy. The TTY path requires a real local VT/seat and performs DRM/KMS setup.
+It drives up to two displays connected at startup on the selected DRM device,
+placed left to right in connector order with workspace 1 on the left and
+workspace 2 on the right; each CRTC flips independently. Hotplug, more than
+two displays, and multiple GPUs are not handled yet.
 The Winit path runs nested inside an existing Wayland or X11 desktop for
 development and tests. Compilation does not prove either path can acquire a
 seat, GPU, or display.

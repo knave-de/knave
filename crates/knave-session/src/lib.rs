@@ -129,11 +129,11 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
     let xwayland_display = if config.session.startup.is_empty() {
         None
     } else {
-        wait_for_xwayland_display(&runtime, &display)
+        wait_for_xwayland_display(&runtime, &display.name)
     };
     let mut startup_commands = start_startup_commands(
         &config.session.startup,
-        &display,
+        &display.name,
         xwayland_display.as_deref(),
         profile,
         gtk_config_dirs,
@@ -196,11 +196,11 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
             let xwayland_display = if config.session.startup.is_empty() {
                 None
             } else {
-                wait_for_xwayland_display(&runtime, &display)
+                wait_for_xwayland_display(&runtime, &display.name)
             };
             startup_commands = start_startup_commands(
                 &config.session.startup,
-                &display,
+                &display.name,
                 xwayland_display.as_deref(),
                 profile,
                 gtk_config_dirs,
@@ -267,6 +267,36 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
 pub(crate) struct ManagedChild {
     pub(crate) role: &'static str,
     pub(crate) child: Child,
+}
+
+#[derive(Clone, Default)]
+struct SessionDisplay {
+    name: String,
+    has_secondary: bool,
+}
+
+impl SessionDisplay {
+    fn discover(runtime: &Path, name: String) -> Result<Self, SessionError> {
+        let socket = socket_path_for_display(runtime.as_os_str(), OsStr::new(&name));
+        let response = DesktopClient::connect_to_path(&socket)
+            .and_then(|mut client| client.request(&DesktopRequest::Query(DesktopQuery::Workspaces)))
+            .map_err(|error| {
+                SessionError::Process(format!("could not query display outputs: {error}"))
+            })?;
+        let DesktopResponse::Workspaces(workspaces) = response else {
+            return Err(SessionError::Process(
+                "unexpected workspace query response".into(),
+            ));
+        };
+        Ok(Self {
+            name,
+            has_secondary: workspaces
+                .iter()
+                .filter(|workspace| workspace.output.is_some())
+                .count()
+                > 1,
+        })
+    }
 }
 
 fn wait_for_xwayland_display(runtime: &Path, wayland_display: &str) -> Option<String> {
@@ -366,9 +396,9 @@ fn start_components(
     executable: &Path,
     profile: Option<&Path>,
     gtk_config_dirs: Option<&OsStr>,
-) -> Result<(Child, String, Vec<ManagedChild>), SessionError> {
+) -> Result<(Child, SessionDisplay, Vec<ManagedChild>), SessionError> {
     let mut compositor = spawn_compositor(config, executable, profile, gtk_config_dirs)?;
-    let display = match wait_for_wayland_socket(runtime, before, &mut compositor) {
+    let display = match wait_for_display(runtime, before, &mut compositor) {
         Ok(display) => display,
         Err(error) => {
             terminate_child(&mut compositor);
@@ -436,11 +466,13 @@ fn spawn_compositor(
 
 fn spawn_shells(
     config: &Config,
-    display: &str,
+    display: &SessionDisplay,
     executable: &Path,
     profile: Option<&Path>,
     gtk_config_dirs: Option<&OsStr>,
 ) -> Result<Vec<ManagedChild>, SessionError> {
+    let has_secondary = display.has_secondary;
+    let display = &display.name;
     let inherited_display = ["DISPLAY", "WAYLAND_DISPLAY"]
         .iter()
         .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
@@ -481,7 +513,7 @@ fn spawn_shells(
         }
     }
     if config.shell.start_bar {
-        let roles: &[&str] = if uses_nested_secondary(config) {
+        let roles: &[&str] = if has_secondary {
             &["bar", "bar-secondary"]
         } else {
             &["bar"]
@@ -509,11 +541,6 @@ fn spawn_shells(
     // The wallpaper child lives in the assignment slot; the assignment
     // thread and reload events manage it after startup.
     Ok(shells)
-}
-
-fn uses_nested_secondary(config: &Config) -> bool {
-    config.session.backend == SessionBackend::Winit
-        && env::var_os("VILLAIN_TEST_TWO_OUTPUTS").as_deref() == Some(OsStr::new("1"))
 }
 
 // Nested desktops must not register an agent for their enclosing login session.
@@ -611,12 +638,13 @@ fn wayland_sockets(runtime: &Path) -> Result<HashSet<OsString>, SessionError> {
     Ok(sockets)
 }
 
-fn wait_for_wayland_socket(
+fn wait_for_display(
     runtime: &Path,
     before: &HashSet<OsString>,
     compositor: &mut Child,
-) -> Result<String, SessionError> {
+) -> Result<SessionDisplay, SessionError> {
     let deadline = Instant::now() + SOCKET_WAIT;
+    let mut discovery_error = None;
     loop {
         if let Some(status) = compositor
             .try_wait()
@@ -628,14 +656,18 @@ fn wait_for_wayland_socket(
             });
         }
 
+        if Instant::now() >= deadline {
+            return Err(discovery_error
+                .unwrap_or_else(|| SessionError::SocketTimeout(runtime.to_path_buf())));
+        }
         let current = wayland_sockets(runtime)?;
         let mut candidates = current.difference(before).cloned().collect::<Vec<_>>();
         candidates.sort();
         if let Some(display) = candidates.into_iter().next() {
-            return Ok(display.to_string_lossy().into_owned());
-        }
-        if Instant::now() >= deadline {
-            return Err(SessionError::SocketTimeout(runtime.to_path_buf()));
+            match SessionDisplay::discover(runtime, display.to_string_lossy().into_owned()) {
+                Ok(display) => return Ok(display),
+                Err(error) => discovery_error = Some(error),
+            }
         }
         thread::sleep(POLL_INTERVAL);
     }

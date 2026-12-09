@@ -1591,14 +1591,14 @@ impl Villain {
             self.release_pointer_buttons();
         }
         let source = self.active_workspace;
-        let switching_output = self.nested_outputs.is_some()
+        let switching_output = self.output_pair.is_some()
             && self
                 .visible_workspaces()
                 .any(|workspace| workspace == index);
         if switching_output && source != index && self.overview_visible {
             self.set_overview_visible(false);
         }
-        if let Some(outputs) = &mut self.nested_outputs {
+        if let Some(outputs) = &mut self.output_pair {
             outputs.select(source, index);
             if source != index {
                 for entry in &self.workspaces[source].windows {
@@ -1672,7 +1672,7 @@ impl Villain {
     pub(crate) fn map_active_workspace(&mut self) {
         self.normalize_stack_weights();
         self.arrange_layers();
-        if self.nested_outputs.is_none() {
+        if self.output_pair.is_none() {
             for entry in self
                 .workspaces
                 .iter()
@@ -2518,7 +2518,7 @@ impl Villain {
         }
         // Match rendered bounds while a client retains an old or oversized buffer.
         let pointer_location = location;
-        let workspace = if self.nested_outputs.is_some() {
+        let workspace = if self.output_pair.is_some() {
             self.workspace_at(pointer_location)?
         } else {
             self.active_workspace
@@ -2531,8 +2531,7 @@ impl Villain {
             {
                 continue;
             }
-            if self.nested_outputs.is_some() && self.workspace_for_window(window) != Some(workspace)
-            {
+            if self.output_pair.is_some() && self.workspace_for_window(window) != Some(workspace) {
                 continue;
             }
             let location = self.space.element_location(window)?;
@@ -2565,15 +2564,14 @@ impl Villain {
         if self.timed_workspace_motion() {
             return None;
         }
-        let workspace = if self.nested_outputs.is_some() {
+        let workspace = if self.output_pair.is_some() {
             self.workspace_at(self.pointer_location)?
         } else {
             self.active_workspace
         };
         let layout = self.workspace_layout(workspace);
         for window in self.space.elements().rev() {
-            if self.nested_outputs.is_some() && self.workspace_for_window(window) != Some(workspace)
-            {
+            if self.output_pair.is_some() && self.workspace_for_window(window) != Some(workspace) {
                 continue;
             }
             let location = self.space.element_location(window)?;

@@ -563,7 +563,7 @@ fn render_with(
     let elements = match source {
         CaptureSource::Output(_)
             if state
-                .nested_outputs
+                .output_pair
                 .as_ref()
                 .is_some_and(|outputs| outputs.secondary == *output) =>
         {

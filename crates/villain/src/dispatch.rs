@@ -3,7 +3,8 @@
 use std::{fmt, io};
 
 use knave_desktop_api::{
-    DesktopCommand, OverviewWindowAction, ResizeEdge, WindowId, WindowTarget, WorkspaceId,
+    DesktopCommand, OverviewWindowAction, ResizeEdge, ShellPanel, WindowId, WindowTarget,
+    WorkspaceId,
 };
 
 use crate::{state::Villain, workspace_navigation::Direction};
@@ -26,6 +27,7 @@ pub enum FocusDirection {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dispatch {
+    PlacePanel(ShellPanel, String),
     SetNightLight(Option<u16>),
     ToggleFloatingFocused,
     ControlOverviewWindow(WindowId, OverviewWindowAction),
@@ -78,6 +80,7 @@ pub enum Dispatch {
 impl From<DesktopCommand> for Dispatch {
     fn from(request: DesktopCommand) -> Self {
         match request {
+            DesktopCommand::PlacePanel { panel, output } => Self::PlacePanel(panel, output),
             DesktopCommand::SetNightLight { temperature } => Self::SetNightLight(temperature),
             DesktopCommand::ToggleFloatingFocused => Self::ToggleFloatingFocused,
             DesktopCommand::ControlOverviewWindow { window, control } => {
@@ -384,6 +387,9 @@ impl Villain {
                 self.set_overview_visible(!(self.overview_visible || self.overview_reopen_pending));
                 Ok(())
             }
+            Dispatch::PlacePanel(panel, output) => self
+                .place_panel(panel, &output)
+                .map_err(DispatchError::Interaction),
             Dispatch::SetOverviewVisible(visible) => {
                 self.set_overview_visible(visible);
                 Ok(())
@@ -426,7 +432,7 @@ impl Villain {
         self.overview_reopen_pending = false;
         if visible
             && !self.overview_visible
-            && self.nested_outputs.is_some()
+            && self.output_pair.is_some()
             && self.overview_mapped()
             && self.overview_output() != self.output_for_workspace(self.active_workspace)
         {

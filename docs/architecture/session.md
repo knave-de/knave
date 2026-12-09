@@ -11,9 +11,10 @@ rendering, or shell composition.
    existing wayland-* Unix sockets in XDG_RUNTIME_DIR.
 3. Start the running executable in its private compositor mode with KNAVE_SESSION=1. The backend
    field selects Villain's production TTY path or nested Winit path.
-4. Wait for a new compositor-owned wayland-* socket, while checking that the
-   compositor has not exited.
+4. Wait for a new compositor-owned wayland-* socket and query Villain's
+   displayed workspaces, while checking that the compositor has not exited.
 5. Start each configured shell role with WAYLAND_DISPLAY set to that socket.
+   Start a second bar and wallpaper when Villain reports two active outputs.
 6. Wait briefly for Villain's XWayland readiness status when startup commands
    are configured.
 7. Start each configured `session.startup` command with the session displays.

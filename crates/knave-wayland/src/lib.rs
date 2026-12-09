@@ -553,11 +553,16 @@ fn dispatch_action(command: DesktopCommand) -> Result<(), String> {
     }
 }
 
-/// Output selection for session-managed surfaces in the fixed nested layout.
+/// The compositor configures the panel for this output before D-Bus opens it.
+fn place_panel(panel: knave_desktop_api::ShellPanel, output: String) -> Result<(), String> {
+    dispatch_action(DesktopCommand::PlacePanel { panel, output })
+}
+
+/// Output selection for session-managed surfaces.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OutputTarget {
     Compositor,
-    NestedSecondary,
+    Secondary,
 }
 
 pub fn run(role: ShellRole) -> Result<(), WaylandError> {
@@ -624,11 +629,12 @@ fn run_internal(
     let output_state = OutputState::new(&globals, &queue_handle);
     let output = match output_target {
         OutputTarget::Compositor => None,
-        OutputTarget::NestedSecondary => Some(
-            // Villain creates the two fixed nested globals in layout order.
-            output_state.outputs().nth(1).ok_or_else(|| {
-                WaylandError::Globals("the second nested output is unavailable".into())
-            })?,
+        OutputTarget::Secondary => Some(
+            // Villain creates its output globals in layout order.
+            output_state
+                .outputs()
+                .nth(1)
+                .ok_or_else(|| WaylandError::Globals("the second output is unavailable".into()))?,
         ),
     };
 
@@ -1279,11 +1285,7 @@ impl Runtime {
         }
         if self.app.is_none() && self.scene_dirty {
             if self.role == ShellRole::Bar {
-                let output_name = self
-                    .surface_output
-                    .as_ref()
-                    .and_then(|output| self.output_state.info(output))
-                    .and_then(|info| info.name);
+                let output_name = self.surface_output_name();
                 let mut bar = knave_shell_ui::status_bar::StatusBar::with_current_workspace(
                     self.revision,
                     self.width as f32,
@@ -1591,6 +1593,13 @@ impl Runtime {
 }
 
 impl Runtime {
+    fn surface_output_name(&self) -> Option<String> {
+        self.surface_output
+            .as_ref()
+            .and_then(|output| self.output_state.info(output))
+            .and_then(|info| info.name)
+    }
+
     fn dispatch_ui_action(&mut self, action: UiAction) {
         let command = match action {
             UiAction::Applet(id) => {
@@ -1606,8 +1615,7 @@ impl Runtime {
             }
             UiAction::ToggleQuickSettings => {
                 if let Some(client) = &self.quick_settings_client
-                    && let Err(error) = client
-                        .command(knave_desktop_api::quick_settings::QuickSettingsCommand::Toggle)
+                    && let Err(error) = client.toggle_on_output(self.surface_output_name())
                 {
                     eprintln!("knave-shell: {error}");
                 }
@@ -1615,9 +1623,7 @@ impl Runtime {
             }
             UiAction::ToggleNotifications => {
                 if let Some(client) = &self.notification_client
-                    && let Err(error) = client.command(
-                        knave_desktop_api::notifications::NotificationCommand::ToggleCenter,
-                    )
+                    && let Err(error) = client.toggle_on_output(self.surface_output_name())
                 {
                     eprintln!("knave-shell: {error}");
                 }

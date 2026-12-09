@@ -79,7 +79,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return knave_wayland::run_on_output(
             ShellRole::Bar,
             configured_theme()?,
-            OutputTarget::NestedSecondary,
+            OutputTarget::Secondary,
         )
         .map_err(|error| error.to_string());
     }
@@ -92,7 +92,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             );
         }
         let output = if role == "wallpaper-secondary" {
-            OutputTarget::NestedSecondary
+            OutputTarget::Secondary
         } else {
             OutputTarget::Compositor
         };

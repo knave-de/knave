@@ -57,7 +57,7 @@ impl Villain {
             source,
             direction,
             self.config.workspace.skip_empty,
-            self.nested_outputs.as_ref().and_then(|outputs| {
+            self.output_pair.as_ref().and_then(|outputs| {
                 outputs
                     .workspaces()
                     .into_iter()
