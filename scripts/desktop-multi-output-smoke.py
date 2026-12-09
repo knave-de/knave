@@ -120,6 +120,11 @@ def main():
         return subprocess.check_output(['magick', str(path), '-crop', f'{w}x{h}+{x}+{y}', '+repage',
                                         '-depth', '8', 'rgb:-'], timeout=10)
 
+    def panel_pixels(path, output):
+        x, _, width, _ = REGION[output]
+        return subprocess.check_output(['magick', str(path), '-crop', f'100x100+{x + width - 180}+64',
+                                        '+repage', '-depth', '8', 'rgb:-'], timeout=10)
+
     def bar_workspace_fill(path, output, workspace):
         # The first two buttons occupy x=46..67 and x=71..92. Sample away from the label.
         x = REGION[output][0] + 50 + 25 * (workspace - 1)
@@ -240,6 +245,20 @@ def main():
                            'both empty outputs show the theme wallpaper')
         call('record-start', 'multi-output-workspaces')
         time.sleep(0.9)
+        closed_panels = {output: panel_pixels(bare, output) for output in REGION}
+        for panel, inset in (('quick-settings', 32), ('notification-center', 76)):
+            for output in (2, 1):
+                other = 3 - output
+                x, _, width, _ = REGION[output]
+                call('click', str(x + width - inset), '18')
+                wait_pixels(f'{panel}-{output}',
+                            lambda shot: panel_pixels(shot, output) != closed_panels[output]
+                            and panel_pixels(shot, other) == closed_panels[other],
+                            f'{panel} opens only on output {output} from its bar')
+                key('Escape')
+                wait_pixels(f'{panel}-{output}-closed',
+                            lambda shot: all(panel_pixels(shot, i) == closed_panels[i] for i in REGION),
+                            f'Escape closes {panel} on output {output}')
         terminal(1, 1)
         click(2)
         focus_workspace(2, 'pointer click focuses second output workspace 2')

@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 
 pub struct QuickSettingsClient {
     authentication_pending: Arc<AtomicBool>,
-    commands: mpsc::Sender<QuickSettingsCommand>,
+    commands: mpsc::Sender<(QuickSettingsCommand, Option<String>)>,
     updates: Arc<Mutex<Option<Result<QuickSettingsSnapshot, String>>>>,
     errors: Arc<Mutex<Option<String>>>,
     charge_result: Arc<Mutex<Option<Result<u8, String>>>>,
@@ -31,7 +31,7 @@ impl QuickSettingsClient {
     fn start_inner(waker: Waker, summary: bool) -> Self {
         let authentication_pending = Arc::new(AtomicBool::new(false));
         let pending = authentication_pending.clone();
-        let (commands, mut jobs) = mpsc::channel::<QuickSettingsCommand>(16);
+        let (commands, mut jobs) = mpsc::channel::<(QuickSettingsCommand, Option<String>)>(16);
         let updates = Arc::new(Mutex::new(None));
         let output = updates.clone();
         let errors = Arc::new(Mutex::new(None));
@@ -76,7 +76,14 @@ impl QuickSettingsClient {
                                 },
                                 owner=owners.next()=>{if owner.is_none_or(|o|o.is_none()){return Err(zbus::Error::Failure("quick-settings service stopped".into()))}},
                                 job=jobs.recv()=>{
-                                    let Some(command)=job else {return Ok(())};
+                                    let Some((command, screen))=job else {return Ok(())};
+                                    if let Some(screen) = screen
+                                        && let Err(error) = crate::place_panel(knave_desktop_api::ShellPanel::QuickSettings, screen)
+                                    {
+                                        *failures.lock().unwrap() = Some(error);
+                                        waker.wake();
+                                        continue;
+                                    }
                                     let charge=matches!(command,QuickSettingsCommand::SetChargeLimit{..}|QuickSettingsCommand::Suspend|QuickSettingsCommand::Reboot|QuickSettingsCommand::PowerOff);
                                     let requested = match &command { QuickSettingsCommand::SetChargeLimit { percent } => Some(*percent), _ => None };
                                     let result = proxy.call::<_,_,()>("Command",&(serde_json::to_string(&command).unwrap(),)).await.map_err(|e|match e { zbus::Error::MethodError(_,Some(detail),_) => detail, e => e.to_string() });
@@ -127,7 +134,15 @@ impl QuickSettingsClient {
     pub fn authentication_pending(&self) -> bool {
         self.authentication_pending.load(Ordering::SeqCst)
     }
+    pub fn toggle_on_output(&self, screen: Option<String>) -> Result<(), String> {
+        self.send(QuickSettingsCommand::Toggle, screen)
+    }
+
     pub fn command(&self, command: QuickSettingsCommand) -> Result<(), String> {
+        self.send(command, None)
+    }
+
+    fn send(&self, command: QuickSettingsCommand, screen: Option<String>) -> Result<(), String> {
         let charge = matches!(
             command,
             QuickSettingsCommand::SetChargeLimit { .. }
@@ -138,7 +153,7 @@ impl QuickSettingsClient {
         if charge && self.authentication_pending.swap(true, Ordering::SeqCst) {
             return Err("An authenticated action is already in progress".into());
         }
-        match self.commands.try_send(command) {
+        match self.commands.try_send((command, screen)) {
             Ok(()) => Ok(()),
             Err(e) => {
                 if charge {

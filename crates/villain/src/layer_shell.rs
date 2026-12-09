@@ -1,5 +1,6 @@
 //! Output-owned desktop surfaces, independent of workspace membership.
 use crate::{focus::KeyboardFocus, state::Villain};
+use knave_desktop_api::ShellPanel;
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     desktop::{LayerSurface, WindowSurfaceType, layer_map_for_output},
@@ -16,6 +17,7 @@ pub struct ShellSurface {
     pub output: Output,
     pub mapped: bool,
     pub hide_pending: bool,
+    panel_output: Option<Output>,
 }
 
 impl WlrLayerShellHandler for Villain {
@@ -50,6 +52,7 @@ impl WlrLayerShellHandler for Villain {
             output,
             mapped: false,
             hide_pending: false,
+            panel_output: None,
         });
     }
 
@@ -92,12 +95,27 @@ impl Villain {
         else {
             return false;
         };
+        let mapped =
+            with_renderer_surface_state(surface, |s| s.buffer().is_some()).unwrap_or(false);
+        let entry = &mut self.shell_surfaces[index];
+        if mapped && let Some(panel_output) = &entry.panel_output {
+            let output = if entry.layer.namespace() == "knave-shell-notifications"
+                && entry.layer.cached_state().keyboard_interactivity == KeyboardInteractivity::None
+            {
+                // Banners share the center's surface but keep their primary-output placement.
+                self.space.outputs().next().unwrap_or(&entry.output)
+            } else {
+                panel_output
+            };
+            if entry.output != *output {
+                layer_map_for_output(&entry.output).unmap_layer(&entry.layer);
+                entry.output = output.clone();
+            }
+        }
         let workspace = self.workspace_on_output(&self.shell_surfaces[index].output);
         let old_area = self.workspace_usable_area(workspace);
         let entry = &mut self.shell_surfaces[index];
         let mut reopen_overview = false;
-        let mapped =
-            with_renderer_surface_state(surface, |s| s.buffer().is_some()).unwrap_or(false);
         let was_mapped = entry.mapped;
         {
             let mut map = layer_map_for_output(&entry.output);
@@ -180,6 +198,50 @@ impl Villain {
         for output in self.space.outputs() {
             layer_map_for_output(output).arrange();
         }
+    }
+
+    pub(crate) fn place_panel(
+        &mut self,
+        panel: ShellPanel,
+        output: &str,
+    ) -> Result<(), &'static str> {
+        let output = self
+            .space
+            .outputs()
+            .find(|candidate| candidate.name() == output)
+            .cloned()
+            .ok_or("panel output is unavailable")?;
+        let namespace = match panel {
+            ShellPanel::QuickSettings => "knave-shell-quick-settings",
+            ShellPanel::Notifications => "knave-shell-notifications",
+        };
+        let entry = self
+            .shell_surfaces
+            .iter_mut()
+            .find(|entry| entry.layer.namespace() == namespace)
+            .ok_or("panel surface is unavailable")?;
+        // Toggling a panel that is already open closes it on its current output.
+        if entry.mapped
+            && entry.layer.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
+        {
+            return Ok(());
+        }
+        entry.panel_output = Some(output.clone());
+        if entry.mapped || entry.output == output {
+            return Ok(());
+        }
+        layer_map_for_output(&entry.output).unmap_layer(&entry.layer);
+        {
+            let mut target = layer_map_for_output(&output);
+            target
+                .map_layer(&entry.layer)
+                .expect("panel was removed from its previous layer map");
+            target.unmap_layer(&entry.layer);
+        }
+        entry.output = output;
+        self.refresh_pointer(0);
+        self.request_repaint();
+        Ok(())
     }
 
     pub fn usable_area(&self) -> Rectangle<i32, Logical> {

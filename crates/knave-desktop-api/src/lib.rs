@@ -170,6 +170,10 @@ pub enum OverviewWindowAction {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "action", rename_all = "kebab-case")]
 pub enum DesktopCommand {
+    PlacePanel {
+        panel: ShellPanel,
+        output: String,
+    },
     SetNightLight {
         temperature: Option<u16>,
     },
@@ -219,6 +223,13 @@ pub enum DesktopCommand {
     SetOverviewVisible {
         visible: bool,
     },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShellPanel {
+    QuickSettings,
+    Notifications,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

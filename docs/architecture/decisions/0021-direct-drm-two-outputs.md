@@ -23,11 +23,16 @@ and supervises the configured bar and wallpaper on each detected output. The
 two wallpaper surfaces use the existing assignment and reload policy. This
 adds one bounded startup query and at most one bar and wallpaper process.
 
+Quick Settings and the notification center open on the output of the bar
+that requested them. The bar's existing command worker sends Villain a
+private placement request before toggling the panel. Each panel keeps its
+existing process and surface. Notification banners use the primary output.
+
 ## Rollout and verification
 
 Build and roll back Villain, Session, Shell, and the Wayland host together as
-part of the Knave executable. The desktop message shape and configuration
-format stay compatible, so rollback needs no user-data migration.
+part of the Knave executable. The placement request is additive, and rollback
+needs no user-data migration.
 
 Verify the nested harness and an isolated KVM guest with one VirtIO DRM output
 and then two. Check connector and Wayland geometry, workspace switching and
