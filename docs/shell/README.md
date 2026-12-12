@@ -143,9 +143,9 @@ share, clicking a card labeled “Share this screen” selects and approves that
 in one action. Workspace sets and screenshots retain selection plus confirmation. Screen, Window
 and Workspaces tabs show choices permitted by the requesting application. Workspace
 sets can be noncontiguous; the compact control says Frozen on excluded workspaces.
-Active sharing uses a compact 350×36 control at the top-right edge of the bar,
-with an app label and one-click Stop sharing. It never requests keyboard focus
-and disappears when the portal session ends; it adds no watcher or timer.
+Each active share adds a red screen icon to the tray. Open it to inspect the
+app and sources or select Stop sharing. Workspace shares report whether the
+frame is frozen when the menu opens. Losing the tray watcher ends the share.
 Deploy matching Villain, Shell and portal binaries; see Knave ADR 0007.
 
 Static wallpaper is configured through Knave's `[shell.wallpaper]` settings:
