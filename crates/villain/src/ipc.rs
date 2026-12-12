@@ -445,14 +445,8 @@ impl Villain {
                     .into(),
             );
         }
-        // Pane geometry arrives asynchronously after the shell lays out its
-        // buffer. Apply it on receipt so a missed follow-up commit cannot leave
-        // previews stuck at old coordinates; the output replaces them on the
-        // next frame without blocking the shell.
-        if self.overview_panes != panes {
-            self.overview_panes = panes;
-            self.request_repaint();
-        }
+        // Keep the displayed previews paired with the current shell buffer.
+        self.pending_overview_panes = Some(panes);
         DesktopResponse::Ok
     }
 

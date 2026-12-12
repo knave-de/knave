@@ -90,8 +90,10 @@ Window and wallpaper textures are composed: there is no screenshot readback, PNG
 transport, decoded image cache, or window input remapping in this path.
 
 One bounded pane worker keeps IPC off the Wayland frame callback. It has a
-single pending update and wakes the UI after completion, so a full queue
-retries the latest layout without spawning more threads. Transient connection
+single outstanding layout and reuses its connection until one second of
+inactivity. On acknowledgement the host compares the complete pane list with
+the latest scene. If they differ, it stages the newest layout before presenting.
+Identical layouts need no new request. Transient connection
 or unavailable errors retry with capped backoff; permanent API errors surface
 to the UI. Desktop actions use a separate bounded worker. The snapshot subscription remains event driven;
 failed connections use capped retry backoff. The non-application overview host
