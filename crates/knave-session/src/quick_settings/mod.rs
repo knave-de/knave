@@ -17,6 +17,29 @@ use zbus::{Connection, fdo, interface, object_server::SignalEmitter};
 struct Model {
     snapshot: QuickSettingsSnapshot,
     settings: QuickSettingsConfig,
+    // The service can restart while Villain retains the previous transform.
+    night_synced: bool,
+}
+
+fn night_state(settings: &QuickSettingsConfig, now: u16) -> NightLight {
+    let n = &settings.night_light;
+    NightLight {
+        enabled: n.enabled,
+        active: settings.night_active(now),
+        temperature: n.temperature,
+        start: n.start,
+        end: n.end,
+    }
+}
+
+fn output_temperature(night: NightLight) -> Option<u16> {
+    night.active.then_some(night.temperature)
+}
+
+impl Model {
+    fn needs_night_update(&self, next: NightLight) -> bool {
+        !self.night_synced || output_temperature(self.snapshot.night) != output_temperature(next)
+    }
 }
 struct Service {
     model: Arc<Mutex<Model>>,
@@ -153,27 +176,21 @@ impl Service {
         }
         Ok(())
     }
-    async fn night(&self) -> Result<(), String> {
-        let (settings, old) = {
-            let m = self.model.lock().await;
-            (m.settings.clone(), m.snapshot.night)
-        };
-        let n = &settings.night_light;
-        let active = settings.night_active(minute());
-        if active != old.active || n.temperature != old.temperature {
+    async fn apply_night(&self, next: NightLight) -> Result<(), String> {
+        if self.model.lock().await.needs_night_update(next) {
             desktop(DesktopCommand::SetNightLight {
-                temperature: active.then_some(n.temperature),
+                temperature: output_temperature(next),
             })
             .await?;
         }
-        self.model.lock().await.snapshot.night = NightLight {
-            enabled: n.enabled,
-            active,
-            temperature: n.temperature,
-            start: n.start,
-            end: n.end,
-        };
+        let mut m = self.model.lock().await;
+        m.snapshot.night = next;
+        m.night_synced = true;
         Ok(())
+    }
+    async fn night(&self) -> Result<(), String> {
+        let next = night_state(&self.model.lock().await.settings, minute());
+        self.apply_night(next).await
     }
     async fn save(&self, settings: QuickSettingsConfig) -> Result<(), String> {
         settings.validate().map_err(|e| e.to_string())?;
@@ -352,20 +369,14 @@ impl Service {
                     end,
                 };
                 settings.validate().map_err(|e| e.to_string())?;
-                let active = settings.night_active(minute());
-                desktop(DesktopCommand::SetNightLight {
-                    temperature: active.then_some(temperature),
-                })
-                .await?;
+                let old = self.model.lock().await.snapshot.night;
+                self.apply_night(night_state(&settings, minute())).await?;
                 if let Err(error) = self.save(settings).await {
-                    let old = self.model.lock().await.snapshot.night;
-                    let _ = desktop(DesktopCommand::SetNightLight {
-                        temperature: old.active.then_some(old.temperature),
-                    })
-                    .await;
+                    if let Err(rollback) = self.apply_night(old).await {
+                        return Err(format!("{error}; restoring Night Light failed: {rollback}"));
+                    }
                     return Err(error);
                 }
-                self.night().await?;
             }
             Suspend | Reboot | PowerOff => {
                 let verb = match command {
@@ -445,7 +456,11 @@ pub fn run() -> Result<(), String> {
         ..Default::default()
     };
     let service = Service {
-        model: Arc::new(Mutex::new(Model { snapshot, settings })),
+        model: Arc::new(Mutex::new(Model {
+            snapshot,
+            settings,
+            night_synced: false,
+        })),
         work: Work::default(),
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -462,9 +477,10 @@ pub fn run() -> Result<(), String> {
     tokio::pin!(network,audio);
     let (mut net_active,mut audio_active)=(true,true);
     let mut term=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|e|e.to_string())?;
-    let initial={let m=s.model.lock().await; m.settings.night_active(minute()).then_some(m.settings.night_light.temperature)};
-    if let Err(e)=desktop(DesktopCommand::SetNightLight{temperature:initial}).await{s.model.lock().await.snapshot.errors=vec![e]}
-    if let Err(e)=s.night().await{s.model.lock().await.snapshot.errors=vec![e]}
+    {
+        let _startup = s.work.operation.lock().await;
+        if let Err(e)=s.night().await{s.model.lock().await.snapshot.errors=vec![e]}
+    }
     loop {
         let m=s.model.lock().await;let open=m.snapshot.open;let scheduled=m.settings.night_light.enabled&&m.settings.night_light.start.is_some();drop(m);
         // No hidden hardware polling. An open panel samples external CLI/sysfs changes.
@@ -479,9 +495,7 @@ pub fn run() -> Result<(), String> {
                         Some(Ok(())) => {}
                     }
                 }
-                let initial={let m=s.model.lock().await; m.settings.night_active(minute()).then_some(m.settings.night_light.temperature)};
-    if let Err(e)=desktop(DesktopCommand::SetNightLight{temperature:initial}).await{s.model.lock().await.snapshot.errors=vec![e]}
-    if let Err(e)=s.night().await{s.model.lock().await.snapshot.errors=vec![e]}
+                if let Err(e)=s.night().await{s.model.lock().await.snapshot.errors=vec![e]}
                 let _=s.changed(&connection).await;
              }
             };
@@ -515,5 +529,31 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(work.poll(async { 42 }).await, Some(42));
+    }
+
+    #[test]
+    fn synchronize_once_then_only_when_the_effective_transform_changes() {
+        let mut model = Model {
+            snapshot: QuickSettingsSnapshot::default(),
+            settings: QuickSettingsConfig::default(),
+            night_synced: false,
+        };
+        assert!(model.needs_night_update(NightLight::default()));
+        model.night_synced = true;
+        model.settings.night_light = NightLightConfig {
+            enabled: true,
+            temperature: 3200,
+            start: Some(1140),
+            end: Some(420),
+        };
+        let before = night_state(&model.settings, 1139);
+        assert!(!model.needs_night_update(before));
+        let on = night_state(&model.settings, 1140);
+        assert!(model.needs_night_update(on));
+        model.snapshot.night = on;
+        assert!(!model.needs_night_update(night_state(&model.settings, 419)));
+        assert!(model.needs_night_update(night_state(&model.settings, 420)));
+        model.settings.night_light.temperature = 4100;
+        assert!(model.needs_night_update(night_state(&model.settings, 419)));
     }
 }

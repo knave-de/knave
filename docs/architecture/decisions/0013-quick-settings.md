@@ -29,8 +29,10 @@ Bars and Overview consume the existing snapshot, prefer Ethernet over Wi-Fi,
 and show question marks when state is unavailable. No IPC or config migration
 is needed. Reverting restores static icons and removes the subscriptions.
 
-Scheduled Night Light wakes once per
-minute. Shell never launches hardware commands on a frame/input thread.
+Scheduled Night Light checks the local time once per minute while hidden.
+The service synchronizes the transform on startup, then sends only changes
+to the effective output temperature, including transitions to and from off.
+Shell never launches hardware commands on a frame/input thread.
 
 Night Light settings and the selected custom charge percentage are validated and
 atomically written to `[quick_settings]` in the canonical Knave configuration
