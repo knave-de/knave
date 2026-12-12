@@ -4,11 +4,11 @@ pub mod notifications;
 pub mod quick_settings;
 
 use std::{
-    collections::HashSet,
+    collections::BTreeMap,
     env,
     ffi::{OsStr, OsString},
     fs, io,
-    os::unix::fs::FileTypeExt,
+    os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus},
     sync::{
@@ -105,20 +105,13 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
     };
 
     let mut restarts = RestartBudget::default();
-    let mut before = wayland_sockets(&runtime)?;
     let slot = Arc::new(AssignmentSlot::new(
         executable.to_owned(),
         Some(settings.profile().to_owned()),
         Some(settings.gtk_config_dirs().to_owned()),
     ));
-    let (mut compositor, mut display, mut shells) = start_components(
-        &config,
-        &runtime,
-        &before,
-        executable,
-        profile,
-        gtk_config_dirs,
-    )?;
+    let (mut compositor, mut display, mut shells) =
+        start_components(&config, &runtime, executable, profile, gtk_config_dirs)?;
     let mut started = Instant::now();
     if let Err(error) = slot.reset(&config, &display) {
         terminate_children(&mut shells);
@@ -175,15 +168,8 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
                 });
             };
             thread::sleep(delay);
-            before = wayland_sockets(&runtime)?;
-            let (new_compositor, new_display, new_shells) = start_components(
-                &config,
-                &runtime,
-                &before,
-                executable,
-                profile,
-                gtk_config_dirs,
-            )?;
+            let (new_compositor, new_display, new_shells) =
+                start_components(&config, &runtime, executable, profile, gtk_config_dirs)?;
             compositor = new_compositor;
             started = Instant::now();
             display = new_display;
@@ -406,13 +392,13 @@ fn terminate_startup_commands(children: &mut Vec<Child>) {
 fn start_components(
     config: &Config,
     runtime: &Path,
-    before: &HashSet<OsString>,
     executable: &Path,
     profile: Option<&Path>,
     gtk_config_dirs: Option<&OsStr>,
 ) -> Result<(Child, SessionDisplay, Vec<ManagedChild>), SessionError> {
+    let before = wayland_sockets(runtime)?;
     let mut compositor = spawn_compositor(config, executable, profile, gtk_config_dirs)?;
-    let display = match wait_for_display(runtime, before, &mut compositor) {
+    let display = match wait_for_display(runtime, &before, &mut compositor) {
         Ok(display) => display,
         Err(error) => {
             terminate_child(&mut compositor);
@@ -646,12 +632,20 @@ fn runtime_directory() -> Result<PathBuf, SessionError> {
         .ok_or(SessionError::MissingRuntimeDirectory)
 }
 
-fn wayland_sockets(runtime: &Path) -> Result<HashSet<OsString>, SessionError> {
+// Keep an O_PATH handle during discovery so even immediate inode reuse
+// cannot make a replacement socket look like the previous listener.
+struct DisplaySocket {
+    _handle: fs::File,
+    identity: (u64, u64),
+}
+type DisplaySockets = BTreeMap<OsString, DisplaySocket>;
+
+fn wayland_sockets(runtime: &Path) -> Result<DisplaySockets, SessionError> {
     let entries = fs::read_dir(runtime).map_err(|source| SessionError::RuntimeDirectory {
         path: runtime.to_path_buf(),
         source,
     })?;
-    let mut sockets = HashSet::new();
+    let mut sockets = DisplaySockets::new();
     for entry in entries {
         let entry = entry.map_err(|source| SessionError::RuntimeDirectory {
             path: runtime.to_path_buf(),
@@ -662,10 +656,26 @@ fn wayland_sockets(runtime: &Path) -> Result<HashSet<OsString>, SessionError> {
             continue;
         }
         let path = entry.path();
-        let metadata = fs::symlink_metadata(&path)
+        let handle = match fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(&path)
+        {
+            Ok(handle) => handle,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(SessionError::SocketMetadata { path, source }),
+        };
+        let metadata = handle
+            .metadata()
             .map_err(|source| SessionError::SocketMetadata { path, source })?;
         if metadata.file_type().is_socket() {
-            sockets.insert(name);
+            sockets.insert(
+                name,
+                DisplaySocket {
+                    _handle: handle,
+                    identity: (metadata.dev(), metadata.ino()),
+                },
+            );
         }
     }
     Ok(sockets)
@@ -673,7 +683,7 @@ fn wayland_sockets(runtime: &Path) -> Result<HashSet<OsString>, SessionError> {
 
 fn wait_for_display(
     runtime: &Path,
-    before: &HashSet<OsString>,
+    before: &DisplaySockets,
     compositor: &mut Child,
 ) -> Result<SessionDisplay, SessionError> {
     let deadline = Instant::now() + SOCKET_WAIT;
@@ -694,9 +704,13 @@ fn wait_for_display(
                 .unwrap_or_else(|| SessionError::SocketTimeout(runtime.to_path_buf())));
         }
         let current = wayland_sockets(runtime)?;
-        let mut candidates = current.difference(before).cloned().collect::<Vec<_>>();
-        candidates.sort();
-        if let Some(display) = candidates.into_iter().next() {
+        for (display, socket) in current {
+            if before
+                .get(&display)
+                .is_some_and(|old| old.identity == socket.identity)
+            {
+                continue;
+            }
             match SessionDisplay::discover(runtime, display.to_string_lossy().into_owned()) {
                 Ok(display) => return Ok(display),
                 Err(error) => discovery_error = Some(error),
@@ -811,6 +825,22 @@ mod tests {
     }
 
     #[test]
+    fn same_name_replacement_is_distinct_from_unchanged_host_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wayland-1");
+        let _host = UnixListener::bind(dir.path().join("wayland-0")).unwrap();
+        drop(UnixListener::bind(&path).unwrap());
+        let before = wayland_sockets(dir.path()).unwrap();
+        fs::remove_file(&path).unwrap();
+        let _new = UnixListener::bind(&path).unwrap();
+        let after = wayland_sockets(dir.path()).unwrap();
+        let key = OsStr::new("wayland-1");
+        assert_ne!(before[key].identity, after[key].identity);
+        let host = OsStr::new("wayland-0");
+        assert_eq!(before[host].identity, after[host].identity);
+    }
+
+    #[test]
     fn only_wayland_sockets_are_discovered() {
         let directory = tempfile::tempdir().unwrap();
         let socket_path = directory.path().join("wayland-test");
@@ -820,8 +850,8 @@ mod tests {
 
         let sockets = wayland_sockets(directory.path()).unwrap();
 
-        assert!(sockets.contains(&OsString::from("wayland-test")));
-        assert!(!sockets.contains(&OsString::from("wayland-not-a-socket")));
-        assert!(!sockets.contains(&OsString::from("unrelated")));
+        assert!(sockets.contains_key(&OsString::from("wayland-test")));
+        assert!(!sockets.contains_key(&OsString::from("wayland-not-a-socket")));
+        assert!(!sockets.contains_key(&OsString::from("unrelated")));
     }
 }
