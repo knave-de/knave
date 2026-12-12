@@ -114,8 +114,8 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
         start_components(&config, &runtime, executable, profile, gtk_config_dirs)?;
     let mut started = Instant::now();
     if let Err(error) = slot.reset(&config, &display) {
-        terminate_children(&mut shells);
-        terminate_child(&mut compositor);
+        shells.extend(slot.take_for_shutdown());
+        stop_components(shells, Vec::new(), Some(compositor));
         return Err(error);
     }
     slot.retarget(&display);
@@ -135,30 +135,33 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
 
     loop {
         if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
-            slot.shutdown();
-            terminate_startup_commands(&mut startup_commands);
-            terminate_children(&mut shells);
-            terminate_child(&mut compositor);
+            shells.extend(slot.take_for_shutdown());
+            stop_components(shells, startup_commands, Some(compositor));
             return Ok(());
         }
 
-        if let Some(status) = compositor
-            .try_wait()
-            .map_err(|error| SessionError::Process(format!("villain wait failed: {error}")))?
-        {
+        let status = match compositor.try_wait() {
+            Ok(status) => status,
+            Err(error) => {
+                shells.extend(slot.take_for_shutdown());
+                stop_components(shells, startup_commands, Some(compositor));
+                return Err(SessionError::Process(format!(
+                    "villain wait failed: {error}"
+                )));
+            }
+        };
+        if let Some(status) = status {
             // A clean compositor exit is the session's logout path, including
             // `knavectl dispatch quit`; only failures consume the restart budget.
             if status.success() {
-                slot.shutdown();
-                terminate_startup_commands(&mut startup_commands);
-                terminate_children(&mut shells);
+                shells.extend(slot.take_for_shutdown());
+                stop_components(shells, startup_commands, None);
                 return Ok(());
             }
             // The wallpaper surface belongs to the dead compositor; hand it
             // back to the reaper before any restart attempt.
-            slot.disown();
-            terminate_startup_commands(&mut startup_commands);
-            terminate_children(&mut shells);
+            shells.extend(slot.take_children());
+            stop_components(shells, startup_commands, None);
             let Some(delay) = restarts.next(config.session.restart_on_failure, started.elapsed())
             else {
                 slot.shutdown();
@@ -169,7 +172,8 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
             };
             thread::sleep(delay);
             let (new_compositor, new_display, new_shells) =
-                start_components(&config, &runtime, executable, profile, gtk_config_dirs)?;
+                start_components(&config, &runtime, executable, profile, gtk_config_dirs)
+                    .inspect_err(|_| slot.shutdown())?;
             compositor = new_compositor;
             started = Instant::now();
             display = new_display;
@@ -177,9 +181,8 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
             // The assignment subscription follows the possibly new display.
             slot.retarget(&display);
             if let Err(error) = slot.reset(&config, &display) {
-                terminate_startup_commands(&mut startup_commands);
-                terminate_children(&mut shells);
-                terminate_child(&mut compositor);
+                shells.extend(slot.take_for_shutdown());
+                stop_components(shells, Vec::new(), Some(compositor));
                 return Err(error);
             }
             let xwayland_display = if config.session.startup.is_empty() {
@@ -380,13 +383,6 @@ fn reap_startup_commands(children: &mut Vec<Child>) {
             }
         }
     }
-}
-
-fn terminate_startup_commands(children: &mut Vec<Child>) {
-    for child in children.iter_mut() {
-        terminate_child(child);
-    }
-    children.clear();
 }
 
 fn start_components(
@@ -727,30 +723,71 @@ fn wait_for_display(
 }
 
 fn terminate_children(children: &mut Vec<ManagedChild>) {
-    for managed in children.iter_mut() {
-        if let Some(child) = &mut managed.child {
-            terminate_child(child);
-        }
-    }
+    terminate_group(
+        children
+            .iter_mut()
+            .filter_map(|managed| managed.child.as_mut()),
+    );
     children.clear();
 }
 
-pub(crate) fn terminate_child(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        let _ = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
-    }
+fn terminate_child(child: &mut Child) {
+    terminate_group(std::iter::once(child));
+}
 
+fn terminate_group<'a>(children: impl Iterator<Item = &'a mut Child>) {
+    let mut pending: Vec<_> = children.collect();
     let deadline = Instant::now() + SHUTDOWN_GRACE;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return,
-            Ok(None) if Instant::now() < deadline => thread::sleep(POLL_INTERVAL),
-            Ok(None) | Err(_) => break,
+    pending.retain_mut(|child| match child.try_wait() {
+        Ok(None) => {
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+            }
+            true
+        }
+        Ok(Some(_)) => false,
+        Err(error) => {
+            eprintln!("knave-session: cannot verify child before shutdown: {error}");
+            false
+        }
+    });
+    while !pending.is_empty() {
+        pending.retain_mut(|child| match child.try_wait() {
+            Ok(Some(_)) => false,
+            Ok(None) => true,
+            Err(error) => {
+                eprintln!("knave-session: wait failed: {error}");
+                false
+            }
+        });
+        if pending.is_empty() {
+            return;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        thread::sleep(POLL_INTERVAL.min(remaining));
+    }
+    for child in &mut pending {
+        let _ = child.kill();
+    }
+    for child in pending {
+        if let Err(error) = child.wait() {
+            eprintln!("knave-session: failed to reap child: {error}");
         }
     }
-    let _ = child.kill();
-    let _ = child.wait();
+}
+
+fn stop_components(
+    mut shells: Vec<ManagedChild>,
+    mut startup: Vec<Child>,
+    compositor: Option<Child>,
+) {
+    startup.extend(shells.iter_mut().filter_map(|managed| managed.child.take()));
+    startup.extend(compositor);
+    terminate_group(startup.iter_mut());
 }
 
 fn restart_delay(count: u32) -> Duration {
@@ -788,6 +825,36 @@ mod tests {
         assert!(polkit_session(&SessionBackend::Auto, false));
         assert!(polkit_session(&SessionBackend::Tty, true));
         assert!(polkit_session(&SessionBackend::Tty, false));
+    }
+
+    #[test]
+    fn stubborn_children_share_one_grace_period() {
+        use std::io::{BufRead, BufReader};
+        let mut children = Vec::new();
+        for _ in 0..3 {
+            let mut child = Command::new("sh")
+                .args(["-c", "trap '' TERM; echo ready; exec sleep 15"])
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut ready = String::new();
+            BufReader::new(child.stdout.take().unwrap())
+                .read_line(&mut ready)
+                .unwrap();
+            assert_eq!(ready.trim(), "ready");
+            children.push(child);
+        }
+        let start = Instant::now();
+        terminate_group(children.iter_mut());
+        assert!(start.elapsed() >= SHUTDOWN_GRACE);
+        assert!(start.elapsed() < SHUTDOWN_GRACE * 2);
+        for child in &mut children {
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(
+                child.try_wait().unwrap().unwrap().signal(),
+                Some(libc::SIGKILL)
+            );
+        }
     }
 
     #[test]

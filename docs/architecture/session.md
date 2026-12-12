@@ -80,8 +80,9 @@ Shell mode, preserving its standard external D-Bus interfaces.
 
 Readiness, spawn, and partial-start failures terminate already-started
 children before returning an error. SIGINT and SIGTERM set an atomic shutdown
-flag; the supervisor sends SIGTERM, waits up to two seconds, then force-kills
-and reaps any remaining direct child.
+flag; the supervisor signals startup commands, shell roles, wallpaper and
+Villain before waiting. They share one two-second grace period. It then
+force-kills and reaps remaining direct children.
 
 A successful compositor exit (including `knave dispatch quit`) ends the
 session successfully, stops and reaps the shell roles and wallpaper, and never

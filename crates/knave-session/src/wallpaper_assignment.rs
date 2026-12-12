@@ -167,23 +167,23 @@ impl AssignmentSlot {
     /// stops the live child. Safe to call repeatedly and alongside a
     /// concurrent reconcile, which then observes the stopped state.
     pub(super) fn shutdown(&self) {
+        crate::terminate_children(&mut self.take_for_shutdown());
+    }
+
+    pub(super) fn take_for_shutdown(&self) -> Vec<ManagedChild> {
         self.stopped.store(true, Ordering::SeqCst);
         if let Some(cancel) = self.cancel.lock().unwrap().take() {
             let _ = cancel.cancel();
         }
-        self.stop_children();
+        self.take_children()
     }
 
-    /// Stops the child if it is still live; an already exited child was
-    /// reaped by the exit check itself. Unlike shutdown, reconciliation
-    /// stays enabled, so a restarted compositor can be re-attached to.
-    pub(super) fn disown(&self) {
-        self.stop_children();
+    pub(super) fn take_children(&self) -> Vec<ManagedChild> {
+        std::mem::take(&mut *self.children.lock().unwrap())
     }
 
     fn stop_children(&self) {
-        let mut children = std::mem::take(&mut *self.children.lock().unwrap());
-        crate::terminate_children(&mut children);
+        crate::terminate_children(&mut self.take_children());
     }
 
     #[cfg(test)]
