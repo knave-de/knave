@@ -11,7 +11,7 @@ use std::{sync::Arc, time::Duration};
 pub use system::charge_helper;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    sync::{Mutex, Notify, Semaphore},
+    sync::{Mutex, MutexGuard, Notify},
 };
 use zbus::{Connection, fdo, interface, object_server::SignalEmitter};
 struct Model {
@@ -20,8 +20,33 @@ struct Model {
 }
 struct Service {
     model: Arc<Mutex<Model>>,
-    operation: Arc<Semaphore>,
-    wake: Arc<Notify>,
+    work: Work,
+}
+#[derive(Default)]
+struct Work {
+    action: Mutex<()>,
+    operation: Mutex<()>,
+    wake: Notify,
+}
+
+impl Work {
+    async fn begin_action(&self) -> fdo::Result<(MutexGuard<'_, ()>, MutexGuard<'_, ()>)> {
+        let action = self
+            .action
+            .try_lock()
+            .map_err(|_| failed("A system action is still in progress"))?;
+        // Interrupt only read-only polling. A scheduled compositor write finishes first.
+        self.wake.notify_one();
+        Ok((action, self.operation.lock().await))
+    }
+
+    async fn poll<T>(&self, read: impl Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            biased;
+            _ = self.wake.notified() => None,
+            result = read => Some(result),
+        }
+    }
 }
 fn failed(e: impl ToString) -> fdo::Error {
     fdo::Error::Failed(e.to_string())
@@ -389,13 +414,10 @@ impl Service {
             serde_json::from_str(json).map_err(|e| fdo::Error::InvalidArgs(e.to_string()))?;
         if matches!(command, QuickSettingsCommand::Close) {
             self.model.lock().await.snapshot.open = false;
-            self.wake.notify_one();
+            self.work.wake.notify_one();
             return self.changed(c).await;
         }
-        let _permit = self
-            .operation
-            .try_acquire()
-            .map_err(|_| failed("A system action is still in progress"))?;
+        let _guards = self.work.begin_action().await?;
         if matches!(command, QuickSettingsCommand::Toggle) {
             let mut m = self.model.lock().await;
             m.snapshot.open = !m.snapshot.open;
@@ -407,7 +429,7 @@ impl Service {
             self.refresh().await.map_err(failed)?;
         }
         self.changed(c).await?;
-        self.wake.notify_one();
+        self.work.wake.notify_one();
         result.map_err(failed)
     }
     #[zbus(signal, name = "Changed")]
@@ -424,8 +446,7 @@ pub fn run() -> Result<(), String> {
     };
     let service = Service {
         model: Arc::new(Mutex::new(Model { snapshot, settings })),
-        operation: Arc::new(Semaphore::new(1)),
-        wake: Arc::new(Notify::new()),
+        work: Work::default(),
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -448,10 +469,16 @@ pub fn run() -> Result<(), String> {
         let m=s.model.lock().await;let open=m.snapshot.open;let scheduled=m.settings.night_light.enabled&&m.settings.night_light.start.is_some();drop(m);
         // No hidden hardware polling. An open panel samples external CLI/sysfs changes.
         let delay=if open{Some(Duration::from_secs(3))}else if scheduled{Some(Duration::from_secs(60))}else{None};
-        tokio::select!{_=&mut network,if net_active=>net_active=false,_=&mut audio,if audio_active=>audio_active=false,_=term.recv()=>break,_=tokio::signal::ctrl_c()=>break,_=s.wake.notified()=>{},_=async{if let Some(d)=delay{tokio::time::sleep(d).await}else{std::future::pending::<()>().await}}=>{
+        tokio::select!{_=&mut network,if net_active=>net_active=false,_=&mut audio,if audio_active=>audio_active=false,_=term.recv()=>break,_=tokio::signal::ctrl_c()=>break,_=s.work.wake.notified()=>{},_=async{if let Some(d)=delay{tokio::time::sleep(d).await}else{std::future::pending::<()>().await}}=>{
             let work=async {
-             if let Ok(_permit)=s.operation.try_acquire(){
-                if open && let Err(e)=s.refresh().await{s.model.lock().await.snapshot.errors=vec![e]}
+             if let Ok(_permit)=s.work.operation.try_lock(){
+                if open {
+                    match s.work.poll(s.refresh()).await {
+                        None => return,
+                        Some(Err(e)) => s.model.lock().await.snapshot.errors=vec![e],
+                        Some(Ok(())) => {}
+                    }
+                }
                 let initial={let m=s.model.lock().await; m.settings.night_active(minute()).then_some(m.settings.night_light.temperature)};
     if let Err(e)=desktop(DesktopCommand::SetNightLight{temperature:initial}).await{s.model.lock().await.snapshot.errors=vec![e]}
     if let Err(e)=s.night().await{s.model.lock().await.snapshot.errors=vec![e]}
@@ -462,4 +489,31 @@ pub fn run() -> Result<(), String> {
         }}
     }Ok(())
  })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn action_interrupts_periodic_read_but_another_action_is_rejected() {
+        let work = Work::default();
+        let periodic = work.operation.lock().await;
+        let read = async {
+            let result = work.poll(std::future::pending::<()>()).await;
+            assert!(result.is_none());
+            drop(periodic);
+        };
+        let action = async {
+            let guards = work.begin_action().await.unwrap();
+            assert!(work.begin_action().await.is_err());
+            drop(guards);
+        };
+        tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(biased; read, action);
+        })
+        .await
+        .unwrap();
+        assert_eq!(work.poll(async { 42 }).await, Some(42));
+    }
 }

@@ -17,7 +17,9 @@ explicit unavailable states. Power actions use logind and require confirmation.
 
 The service serializes actions, caps subprocess output and duration, and reaps
 children. While the panel is open it samples external state every three seconds;
-when hidden it has no periodic full refresh. The session seeds network and output
+when hidden it has no periodic full refresh. A user action interrupts an
+in-flight periodic read and refreshes the open panel after the action. Concurrent
+actions still receive a busy error. Scheduled writes finish before actions run. The session seeds network and output
 volume on startup and listens to one `nmcli monitor` and one `pactl subscribe`
 per session. It coalesces bursts for 150 ms and re-reads the affected section.
 An exited listener retries with backoff up to one minute. A missing executable
