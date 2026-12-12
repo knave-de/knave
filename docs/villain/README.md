@@ -170,9 +170,9 @@ inhibitor for a surface. While that surface has keyboard focus, Villain
 activates the inhibitor and forwards every key to the client instead of
 matching compositor bindings, so recorders, terminal emulators and remote
 desktop clients cannot lose chords. Losing focus or destroying the inhibitor
-restores normal binding handling. Session escape chords are not inhibitable:
-Ctrl+Alt+Backspace and the Ctrl+Alt+F1..F12 VT-switching chords keep working
-under inhibitors so a client can never lock the user out of the session.
+restores normal binding handling. On a direct TTY, Ctrl+Alt+F1..F12
+still switch virtual terminals. Ctrl+Alt+Backspace has no default action.
+An explicit `quit` binding ends the session and respects shortcut inhibition.
 
 ## Application global shortcuts
 

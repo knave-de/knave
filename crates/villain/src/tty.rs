@@ -416,7 +416,7 @@ pub fn init(
             }
         })?;
     tracing::info!("DRM, renderer, and input sources registered");
-    tracing::info!(gpu = %path.display(), ?size, outputs = output_count, "TTY backend ready; Ctrl+Alt+Backspace exits, Ctrl+Alt+F1–F12 switches VT");
+    tracing::info!(gpu = %path.display(), ?size, outputs = output_count, "TTY backend ready; Ctrl+Alt+F1–F12 switches VT");
     Ok(())
 }
 
