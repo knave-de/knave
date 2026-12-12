@@ -18,11 +18,21 @@ pub struct GestureBinding {
 #[serde(rename_all = "lowercase")]
 pub enum GestureDirection {
     Horizontal,
+    Vertical,
+}
+impl GestureDirection {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Horizontal => "horizontal",
+            Self::Vertical => "vertical",
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GestureAction {
     Workspace,
+    Overview,
     None,
 }
 
@@ -32,6 +42,13 @@ impl GestureConfig {
             return Err(ConfigError::Invalid(
                 "compositor.gesture.bind.fingers must be at least 1".into(),
             ));
+        }
+        for binding in &self.bind {
+            match (binding.direction, binding.action) {
+                (_, GestureAction::None) | (GestureDirection::Horizontal, GestureAction::Workspace)
+                | (GestureDirection::Vertical, GestureAction::Overview) => {}
+                _ => return Err(ConfigError::Invalid("horizontal swipes support workspace or none, vertical swipes support overview or none".into())),
+            }
         }
         Ok(())
     }
@@ -74,23 +91,33 @@ pub(crate) fn write(compositor: &mut Item, config: &GestureConfig) {
                     .filter(|table| {
                         table.get("fingers").and_then(Item::as_integer)
                             == Some(i64::from(binding.fingers))
-                            && table.get("direction").and_then(Item::as_str) == Some("horizontal")
+                            && table.get("direction").and_then(Item::as_str)
+                                == Some(binding.direction.as_str())
                     })
                     .or_else(|| {
                         tables.iter().rfind(|table| {
                             table.get("fingers").and_then(Item::as_integer)
                                 == Some(i64::from(binding.fingers))
                                 && table.get("direction").and_then(Item::as_str)
-                                    == Some("horizontal")
+                                    == Some(binding.direction.as_str())
                         })
                     })
             })
             .cloned()
             .unwrap_or_default();
+        // toml_edit otherwise serializes cloned tables in their original order.
+        if let Some(position) = previous
+            .as_ref()
+            .and_then(|tables| tables.get(index))
+            .and_then(Table::position)
+        {
+            table.set_position(position);
+        }
         table["fingers"] = value(i64::from(binding.fingers));
-        table["direction"] = value("horizontal");
+        table["direction"] = value(binding.direction.as_str());
         table["action"] = value(match binding.action {
             GestureAction::Workspace => "workspace",
+            GestureAction::Overview => "overview",
             GestureAction::None => "none",
         });
         bindings.push(table);
@@ -114,13 +141,23 @@ fingers = 3
 direction = "horizontal"
 action = "none"
 future_option = 42
+[[compositor.gesture.bind]]
+fingers = 3
+direction = "vertical"
+action = "overview"
+vertical_option = 17
 "#,
         )
         .unwrap();
         let mut document = ConfigDocument::load(&path).unwrap();
         let mut config = document.config().clone();
         config.compositor.gesture.bind[0].action = GestureAction::Workspace;
+        config.compositor.gesture.bind.reverse();
         document.write(config.clone()).unwrap();
+        let output = document.source();
+        let (vertical, horizontal) = output.rsplit_once("[[compositor.gesture.bind]]").unwrap();
+        assert!(vertical.contains("vertical_option = 17"));
+        assert!(horizontal.contains("future_option = 42"));
         assert!(document.source().contains("future = true"));
         assert!(document.source().contains("future_option = 42"));
         assert_eq!(ConfigDocument::load(&path).unwrap().config(), &config);
@@ -142,6 +179,8 @@ future_option = 42
     #[test]
     fn validates_fingers_and_rejects_unknown_enums() {
         for field in [
+            "fingers = 3\ndirection = 'vertical'\naction = 'workspace'",
+            "fingers = 3\ndirection = 'horizontal'\naction = 'overview'",
             "fingers = 0\ndirection = 'horizontal'\naction = 'workspace'",
             "fingers = 3\ndirection = 'diagonal'\naction = 'workspace'",
             "fingers = 3\ndirection = 'horizontal'\naction = 'shell'",

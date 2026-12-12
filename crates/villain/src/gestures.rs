@@ -9,11 +9,18 @@ use smithay::{
 use std::time::Instant;
 
 pub(crate) fn bindings(config: &GestureConfig) -> Vec<GestureBinding> {
-    let mut result = vec![GestureBinding {
-        fingers: 3,
-        direction: GestureDirection::Horizontal,
-        action: GestureAction::Workspace,
-    }];
+    let mut result = vec![
+        GestureBinding {
+            fingers: 3,
+            direction: GestureDirection::Horizontal,
+            action: GestureAction::Workspace,
+        },
+        GestureBinding {
+            fingers: 3,
+            direction: GestureDirection::Vertical,
+            action: GestureAction::Overview,
+        },
+    ];
     for binding in &config.bind {
         if let Some(current) = result.iter_mut().find(|current| {
             current.fingers == binding.fingers && current.direction == binding.direction
@@ -31,7 +38,7 @@ enum Axis {
     #[default]
     Pending,
     Horizontal,
-    Rejected,
+    Vertical,
 }
 #[derive(Clone, Copy, Debug, Default)]
 struct Recognizer {
@@ -50,7 +57,7 @@ impl Recognizer {
             if self.x.abs() > self.y.abs() * 1.25 {
                 self.axis = Axis::Horizontal;
             } else if self.y.abs() > self.x.abs() * 1.25 {
-                self.axis = Axis::Rejected;
+                self.axis = Axis::Vertical;
             }
         }
         self.offset(width)
@@ -61,6 +68,13 @@ impl Recognizer {
         } else {
             0.0
         }
+    }
+    fn overview_visibility(&self, height: f64, cancelled: bool) -> Option<bool> {
+        (self.axis == Axis::Vertical
+            && !cancelled
+            && height > 0.0
+            && self.y.abs() * 4.0 >= height * 0.25)
+            .then_some(self.y < 0.0)
     }
     fn commits(&self, width: f64, cancelled: bool) -> bool {
         !cancelled && width > 0.0 && self.offset(width).abs() >= width * 0.25
@@ -77,6 +91,8 @@ struct Stream {
     source: usize,
     owner: Owner,
     overview: bool,
+    horizontal: bool,
+    vertical: bool,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Transition {
@@ -192,12 +208,17 @@ impl Villain {
             return;
         }
         self.cancel_swipe(time);
-        let configured = self.config.gestures.iter().any(|binding| {
-            binding.fingers == fingers && binding.action == GestureAction::Workspace
-        });
+        let enabled = |action| {
+            self.config
+                .gestures
+                .iter()
+                .any(|binding| binding.fingers == fingers && binding.action == action)
+        };
+        let horizontal = enabled(GestureAction::Workspace);
+        let vertical = enabled(GestureAction::Overview);
         let owner = if self.screenshot.intercepting_pointer() {
             Owner::Discard
-        } else if configured && !self.swipe_blocked() {
+        } else if (horizontal || vertical) && !self.swipe_blocked() {
             Owner::Reserved(Recognizer::default())
         } else {
             self.pointer.clone().gesture_swipe_begin(
@@ -217,6 +238,8 @@ impl Villain {
             device,
             source: self.active_workspace,
             overview: self.overview_visible,
+            horizontal,
+            vertical,
             owner,
         });
     }
@@ -245,7 +268,7 @@ impl Villain {
                 let offset = recognizer.update(x, y, f64::from(self.output_size.w));
                 // The desktop transition replaces the Overview scene. Keep its panes
                 // intact and resolve the destination only on release.
-                if stream.overview {
+                if stream.overview || !stream.horizontal {
                     return;
                 }
                 if offset != 0.0 || self.gestures.transition.is_some() {
@@ -316,6 +339,16 @@ impl Villain {
                 },
             ),
             Owner::Reserved(recognizer) => {
+                if stream.vertical
+                    && let Some(visible) =
+                        recognizer.overview_visibility(f64::from(self.output_size.h), cancelled)
+                {
+                    self.set_overview_visible(visible);
+                    return;
+                }
+                if !stream.horizontal {
+                    return;
+                }
                 let width = f64::from(self.output_size.w);
                 let commit = recognizer.commits(width, cancelled);
                 if stream.overview {
@@ -477,7 +510,8 @@ mod tests {
                 action: GestureAction::Workspace,
             }],
         };
-        assert_eq!(bindings(&config).len(), 2);
+        assert_eq!(bindings(&config).len(), 3);
+        assert_eq!(bindings(&config)[1].action, GestureAction::Overview);
         config.bind.push(GestureBinding {
             fingers: 3,
             direction: GestureDirection::Horizontal,
@@ -505,11 +539,17 @@ mod tests {
         assert_eq!(recognizer.update(f64::NAN, 0.0, 1000.0), 920.0);
     }
     #[test]
-    fn vertical_dominance_rejects_until_end() {
+    fn vertical_dominance_locks_out_horizontal_motion() {
         let mut recognizer = Recognizer::default();
         assert_eq!(recognizer.update(2.0, 10.0, 1000.0), 0.0);
         assert_eq!(recognizer.update(200.0, 0.0, 1000.0), 0.0);
         assert!(!recognizer.commits(1000.0, false));
+        assert_eq!(recognizer.overview_visibility(800., false), None);
+        recognizer.update(0., -60., 1000.);
+        assert_eq!(recognizer.overview_visibility(800., false), Some(true));
+        assert_eq!(recognizer.overview_visibility(800., true), None);
+        recognizer.update(0., 100., 1000.);
+        assert_eq!(recognizer.overview_visibility(800., false), Some(false));
         let mut diagonal = Recognizer::default();
         assert_eq!(diagonal.update(10.0, 10.0, 1000.0), 0.0);
         assert_eq!(diagonal.update(5.0, 0.0, 1000.0), 60.0);

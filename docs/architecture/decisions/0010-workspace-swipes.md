@@ -12,14 +12,21 @@ defaults; no stored data conversion is required. Deploy the configuration
 contract before Villain's dependency pin.
 
 Villain reserves configured swipe streams from begin, including vertical motion;
-clients never receive a partial reserved stream. Unconfigured/disabled gestures
-are forwarded. A frozen screenshot suppresses gestures; existing pointer grabs
+clients never receive a partial reserved stream. A finger count with no enabled
+actions is forwarded to clients. Disabling one axis leaves the other active
+and the disabled axis inert. A frozen screenshot suppresses gestures; existing pointer grabs
 prevent compositor recognition. An interruption consumes the remainder of a
 reserved stream and discards its visual transition. Only one device owns a
 stream; other devices cannot update or end it.
 
 After 8 input units, horizontal movement must exceed vertical movement by 1.25x
-to lock horizontal; vertical dominance rejects the reserved gesture. Each input
+to lock horizontal. Vertical dominance locks the vertical axis instead.
+With the Overview binding, upward travel opens Overview on release and
+downward travel closes it. The threshold uses the same 4× gain and 25%
+commit distance relative to output height. Cancelled gestures do nothing.
+The three-finger vertical default also applies to existing configurations
+that only override horizontal swipes. Remove explicit vertical entries
+before rolling back to binaries that only parse horizontal gestures. Each input
 unit moves the workspace 4 logical pixels, clamped to one output width. Direction
 can reverse. Left selects NextWorkspace, right PreviousWorkspace. Forward
 navigation creates a workspace at the dynamic tail; backward navigation stops

@@ -74,12 +74,17 @@ focus_follows_mouse = true
 # enabled = false
 
 # Gesture entries override only matching fingers+direction; later entries win.
-# Default: three-finger horizontal swipe switches workspaces. Use action = "none"
-# to pass that gesture to clients. These are Villain actions, not knavectl commands.
+# Three fingers switch workspaces horizontally and open/close Overview vertically.
+# Set both actions to "none" to pass three-finger swipes to applications.
 # [[compositor.gesture.bind]]
 # fingers = 3
 # direction = "horizontal"
-# action = "none"
+# action = "workspace"
+#
+# [[compositor.gesture.bind]]
+# fingers = 3
+# direction = "vertical"
+# action = "overview"
 
 # Screenshots save under ~/Pictures/Screenshots and post a notification with
 # an image preview. `PRINT` selects a region, `SHIFT+PRINT` captures the
