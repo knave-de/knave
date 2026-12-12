@@ -59,13 +59,135 @@ pub fn bell() -> Option<UiImage> {
     IMAGE.get_or_init(|| decode(BELL_PNG)).clone()
 }
 
+macro_rules! symbol {
+    ($name:ident, $file:literal) => {
+        fn $name() -> Option<UiImage> {
+            static IMAGE: OnceLock<Option<UiImage>> = OnceLock::new();
+            IMAGE
+                .get_or_init(|| decode(include_bytes!(concat!("../assets/status-", $file, ".png"))))
+                .clone()
+        }
+    };
+}
+symbol!(ethernet, "ethernet");
+symbol!(offline, "offline");
+symbol!(network_unknown, "network-unknown");
+symbol!(low, "low");
+symbol!(silent, "silent");
+symbol!(muted, "muted");
+symbol!(audio_unknown, "audio-unknown");
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct SystemStatus(NetworkIcon, AudioIcon);
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+enum NetworkIcon {
+    #[default]
+    Unknown,
+    Ethernet,
+    Wifi,
+    Offline,
+}
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+enum AudioIcon {
+    #[default]
+    Unknown,
+    Muted,
+    Silent,
+    Low,
+    High,
+}
+
+impl From<&knave_desktop_api::quick_settings::QuickSettingsSnapshot> for SystemStatus {
+    fn from(snapshot: &knave_desktop_api::quick_settings::QuickSettingsSnapshot) -> Self {
+        Self(
+            match &snapshot.network {
+                None => NetworkIcon::Unknown,
+                Some(n) if n.ethernet.is_some() => NetworkIcon::Ethernet,
+                Some(n) if n.wireless.is_some() => NetworkIcon::Wifi,
+                Some(_) => NetworkIcon::Offline,
+            },
+            match snapshot.output {
+                None => AudioIcon::Unknown,
+                Some(v) if v.muted => AudioIcon::Muted,
+                Some(v) => match v.percent {
+                    0 => AudioIcon::Silent,
+                    1..=49 => AudioIcon::Low,
+                    _ => AudioIcon::High,
+                },
+            },
+        )
+    }
+}
+impl SystemStatus {
+    pub(super) fn network(self) -> Option<UiImage> {
+        match self.0 {
+            NetworkIcon::Unknown => network_unknown(),
+            NetworkIcon::Ethernet => ethernet(),
+            NetworkIcon::Wifi => wifi(),
+            NetworkIcon::Offline => offline(),
+        }
+    }
+    pub(super) fn audio(self) -> Option<UiImage> {
+        match self.1 {
+            AudioIcon::Unknown => audio_unknown(),
+            AudioIcon::Muted => muted(),
+            AudioIcon::Silent => silent(),
+            AudioIcon::Low => low(),
+            AudioIcon::High => volume(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn active_links_and_mute_take_precedence() {
+        use knave_desktop_api::quick_settings::*;
+        let mut state = QuickSettingsSnapshot::default();
+        assert_eq!(SystemStatus::from(&state), SystemStatus::default());
+        state.network = Some(Network {
+            wifi: true,
+            ..Default::default()
+        });
+        state.output = Some(Volume {
+            percent: 0,
+            muted: false,
+        });
+        assert_eq!(
+            SystemStatus::from(&state),
+            SystemStatus(NetworkIcon::Offline, AudioIcon::Silent)
+        );
+        state.network.as_mut().unwrap().wireless = Some("test".into());
+        state.output.as_mut().unwrap().percent = 30;
+        assert_eq!(
+            SystemStatus::from(&state),
+            SystemStatus(NetworkIcon::Wifi, AudioIcon::Low)
+        );
+        state.network.as_mut().unwrap().ethernet = Some("eth0".into());
+        state.output.as_mut().unwrap().muted = true;
+        assert_eq!(
+            SystemStatus::from(&state),
+            SystemStatus(NetworkIcon::Ethernet, AudioIcon::Muted)
+        );
+    }
+
+    #[test]
     fn status_icons_decode_once_at_bounded_resolution() {
-        for image in [wifi(), volume(), bell()] {
+        for image in [
+            wifi(),
+            volume(),
+            bell(),
+            ethernet(),
+            offline(),
+            network_unknown(),
+            low(),
+            silent(),
+            muted(),
+            audio_unknown(),
+        ] {
             let image = image.expect("bundled icon decodes");
             assert_eq!((image.width(), image.height()), (48, 48));
             assert_eq!(image.pixels().len(), ICON_BYTES);

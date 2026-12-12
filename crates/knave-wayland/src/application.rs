@@ -144,6 +144,7 @@ pub trait Application {
     ) {
     }
     fn notifications_enabled(&mut self, _enabled: bool) {}
+    fn system_status(&mut self, _status: knave_shell_ui::status_icons::SystemStatus) {}
     fn applets(&mut self, _applets: &[knave_shell_ui::status_bar::Applet]) {}
     /// Opt into the host's bounded desktop snapshot, preview and action workers.
     fn uses_desktop(&self) -> bool {

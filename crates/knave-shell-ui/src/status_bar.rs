@@ -121,6 +121,7 @@ impl CurrentWorkspace<'_> {
 }
 
 pub struct StatusBar {
+    status: crate::status_icons::SystemStatus,
     pub scene: UiScene,
     pub display: DisplayList,
     toolkit_scene: ToolkitScene,
@@ -212,17 +213,19 @@ impl StatusBar {
                 [
                     crate::status_icons::bell()
                         .map(|image| crate::status_icons::tint(&image, icon_colors[0])),
-                    crate::status_icons::wifi()
+                    self.status
+                        .network()
                         .map(|image| crate::status_icons::tint(&image, icon_colors[1])),
-                    crate::status_icons::volume()
+                    self.status
+                        .audio()
                         .map(|image| crate::status_icons::tint(&image, icon_colors[2])),
                 ],
             ));
         }
         let originals = [
             crate::status_icons::bell(),
-            crate::status_icons::wifi(),
-            crate::status_icons::volume(),
+            self.status.network(),
+            self.status.audio(),
         ];
         let brand_source = crate::brand::image();
         let themed_brand = crate::brand::image_for(self.scene.theme_policy());
@@ -296,6 +299,7 @@ impl StatusBar {
             applets,
             focused_icon,
             CurrentWorkspace::Focused,
+            Default::default(),
         )
     }
 
@@ -310,6 +314,7 @@ impl StatusBar {
         applets: &[Applet],
         focused_icon: Option<&knave_ui::UiImage>,
         current: CurrentWorkspace<'_>,
+        status: crate::status_icons::SystemStatus,
     ) -> Self {
         let mut scene = UiScene::bar(revision, width, height);
         scene.targets.clear();
@@ -511,7 +516,7 @@ impl StatusBar {
             }
         }
         if controls_visible {
-            append_system_icons(&mut scene, system_x);
+            append_system_icons(&mut scene, system_x, status);
             scene.push(crate::UiNode::Panel {
                 id: crate::NodeId(8_000),
                 bounds: knave_ui::Rect::new(system_x, ISLAND_Y, SYSTEM_WIDTH, ISLAND_HEIGHT),
@@ -549,6 +554,7 @@ impl StatusBar {
         let toolkit_root = build_toolkit_root(&scene, desktop, current);
         let toolkit_scene = build_toolkit_scene(toolkit_root.clone(), theme);
         let mut result = Self {
+            status,
             scene,
             display: DisplayList::new(revision, Color::BACKGROUND),
             toolkit_scene,
@@ -642,15 +648,15 @@ fn clock_yields_to_controls_before_overlapping() {
     assert_eq!(local_clock(false).unwrap().len(), 5);
 }
 
-fn append_system_icons(scene: &mut UiScene, x: f32) {
-    if let Some(image) = crate::status_icons::wifi() {
+fn append_system_icons(scene: &mut UiScene, x: f32, status: crate::status_icons::SystemStatus) {
+    if let Some(image) = status.network() {
         scene.push(crate::UiNode::Image {
             id: crate::NodeId(40_001),
             bounds: knave_ui::Rect::new(x + 5.0, 10.0, 16.0, 16.0),
             image,
         });
     }
-    if let Some(image) = crate::status_icons::volume() {
+    if let Some(image) = status.audio() {
         scene.push(crate::UiNode::Image {
             id: crate::NodeId(40_002),
             bounds: knave_ui::Rect::new(x + 27.0, 10.0, 16.0, 16.0),
@@ -1137,6 +1143,7 @@ mod tests {
                 &[],
                 None,
                 current,
+                Default::default(),
             );
             let accent = Color::rgba(96, 203, 237, 255);
             bar.scene

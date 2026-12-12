@@ -65,6 +65,7 @@ fn app_element(index: usize) -> ElementId {
 pub struct Overview {
     snapshot: Option<DesktopSnapshot>,
     notifications: Option<knave_desktop_api::notifications::NotificationSnapshot>,
+    system_status: knave_shell_ui::status_icons::SystemStatus,
     applets: Vec<knave_shell_ui::status_bar::Applet>,
     focused_icon: Option<knave_ui::UiImage>,
     theme: knave_ui::toolkit::Theme,
@@ -117,7 +118,7 @@ impl Default for Overview {
 }
 impl Overview {
     fn status_bar_component(&self, width: f32) -> StatusBar {
-        let mut bar = StatusBar::with_focused_icon(
+        let mut bar = StatusBar::with_current_workspace(
             0,
             width,
             STATUS_BAR_HEIGHT,
@@ -126,6 +127,8 @@ impl Overview {
             self.notifications.as_ref(),
             &self.applets,
             self.focused_icon.as_ref(),
+            knave_shell_ui::status_bar::CurrentWorkspace::Focused,
+            self.system_status,
         );
         bar.set_user_policy(
             self.scene.theme_policy(),
@@ -146,6 +149,7 @@ impl Overview {
             display: DisplayList::default(),
             snapshot: None,
             notifications: None,
+            system_status: Default::default(),
             applets: Vec::new(),
             focused_icon: None,
             theme,
@@ -693,6 +697,9 @@ impl Application for Overview {
         self.theme = policy.scheme;
         self.dirty = true;
         Ok(())
+    }
+    fn system_status(&mut self, status: knave_shell_ui::status_icons::SystemStatus) {
+        self.system_status = status;
     }
     fn applets(&mut self, applets: &[knave_shell_ui::status_bar::Applet]) {
         self.applets = applets.to_vec();
