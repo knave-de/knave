@@ -97,7 +97,8 @@ not stop the session. SIGINT and SIGTERM stop tracked children with a bounded
 grace period.
 Failed components are restarted with capped exponential backoff when
 restart_on_failure is enabled; the current supervisor permits at most three
-restart attempts per session. A successful compositor exit, including
+restart attempts per role, resetting after 60 seconds of stable runtime.
+An exhausted shell role stays stopped without ending the session. A successful compositor exit, including
 `knave dispatch quit`, stops the session without restarting it.
 
 ## Configuration

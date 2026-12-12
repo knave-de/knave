@@ -104,7 +104,7 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
         None
     };
 
-    let mut restarts = 0;
+    let mut restarts = RestartBudget::default();
     let mut before = wayland_sockets(&runtime)?;
     let slot = Arc::new(AssignmentSlot::new(
         executable.to_owned(),
@@ -119,6 +119,7 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
         profile,
         gtk_config_dirs,
     )?;
+    let mut started = Instant::now();
     if let Err(error) = slot.reset(&config, &display) {
         terminate_children(&mut shells);
         terminate_child(&mut compositor);
@@ -165,14 +166,15 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
             slot.disown();
             terminate_startup_commands(&mut startup_commands);
             terminate_children(&mut shells);
-            if !config.session.restart_on_failure || restarts >= MAX_RESTARTS {
+            let Some(delay) = restarts.next(config.session.restart_on_failure, started.elapsed())
+            else {
+                slot.shutdown();
                 return Err(SessionError::EarlyExit {
                     component: "villain".into(),
                     status,
                 });
-            }
-            restarts += 1;
-            thread::sleep(restart_delay(restarts));
+            };
+            thread::sleep(delay);
             before = wayland_sockets(&runtime)?;
             let (new_compositor, new_display, new_shells) = start_components(
                 &config,
@@ -183,6 +185,7 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
                 gtk_config_dirs,
             )?;
             compositor = new_compositor;
+            started = Instant::now();
             display = new_display;
             shells = new_shells;
             // The assignment subscription follows the possibly new display.
@@ -209,64 +212,75 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
 
         reap_startup_commands(&mut startup_commands);
 
-        let mut shell_exit = None;
-        for managed in &mut shells {
-            if let Some(status) = managed
-                .child
-                .try_wait()
-                .map_err(|error| SessionError::Process(format!("shell wait failed: {error}")))?
-            {
-                shell_exit = Some((managed.role, status));
-                break;
-            }
+        let restart = config.session.restart_on_failure;
+        for shell in &mut shells {
+            shell.poll(restart);
         }
-        if shell_exit.is_none() {
-            shell_exit = slot.exited()?.map(|status| ("wallpaper", status));
-        }
-        if let Some((role, status)) = shell_exit {
-            terminate_children(&mut shells);
-            if !config.session.restart_on_failure || restarts >= MAX_RESTARTS {
-                terminate_startup_commands(&mut startup_commands);
-                terminate_child(&mut compositor);
-                return Err(SessionError::EarlyExit {
-                    component: format!("knave-shell {role}"),
-                    status,
-                });
-            }
-            restarts += 1;
-            thread::sleep(restart_delay(restarts));
-            // Shells may observe Wayland disconnection before the compositor
-            // exits. Let its exit status decide logout versus recovery.
-            if compositor
-                .try_wait()
-                .map_err(|error| SessionError::Process(format!("villain wait failed: {error}")))?
-                .is_some()
-            {
-                continue;
-            }
-            shells = match spawn_shells(&config, &display, executable, profile, gtk_config_dirs) {
-                Ok(shells) => shells,
-                Err(error) => {
-                    terminate_startup_commands(&mut startup_commands);
-                    terminate_child(&mut compositor);
-                    return Err(error);
-                }
-            };
-            if let Err(error) = slot.reset(&config, &display) {
-                terminate_children(&mut shells);
-                terminate_startup_commands(&mut startup_commands);
-                terminate_child(&mut compositor);
-                return Err(error);
-            }
-        }
-
+        slot.poll(restart);
         thread::sleep(POLL_INTERVAL);
     }
 }
 
+#[derive(Default)]
+struct RestartBudget(u32);
+
+impl RestartBudget {
+    fn next(&mut self, enabled: bool, uptime: Duration) -> Option<Duration> {
+        if uptime >= Duration::from_secs(60) {
+            self.0 = 0;
+        }
+        if !enabled || self.0 >= MAX_RESTARTS {
+            return None;
+        }
+        self.0 += 1;
+        Some(restart_delay(self.0))
+    }
+}
+
 pub(crate) struct ManagedChild {
-    pub(crate) role: &'static str,
-    pub(crate) child: Child,
+    role: &'static str,
+    command: Command,
+    child: Option<Child>,
+    started: Instant,
+    budget: RestartBudget,
+    retry_at: Option<Instant>,
+}
+
+impl ManagedChild {
+    fn poll(&mut self, enabled: bool) {
+        let uptime = if let Some(child) = &mut self.child {
+            match child.try_wait() {
+                Ok(None) => return,
+                Ok(Some(status)) => eprintln!("knave-session: {} exited: {status}", self.role),
+                Err(error) => {
+                    eprintln!("knave-session: {} wait failed: {error}", self.role);
+                    terminate_child(child);
+                }
+            }
+            self.child = None;
+            self.started.elapsed()
+        } else if self.retry_at.is_some_and(|at| Instant::now() >= at) {
+            self.retry_at = None;
+            match self.command.spawn() {
+                Ok(child) => {
+                    self.child = Some(child);
+                    self.started = Instant::now();
+                    return;
+                }
+                Err(error) => eprintln!("knave-session: {} restart failed: {error}", self.role),
+            }
+            Duration::ZERO
+        } else {
+            return;
+        };
+        self.retry_at = self
+            .budget
+            .next(enabled, uptime)
+            .map(|delay| Instant::now() + delay);
+        if self.retry_at.is_none() {
+            eprintln!("knave-session: leaving {} stopped", self.role);
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -354,7 +368,7 @@ fn start_startup_commands(
         if let Some(xwayland_display) = xwayland_display {
             command.env("DISPLAY", xwayland_display);
         }
-        match spawn_with_brief_retry(command) {
+        match spawn_with_brief_retry(&mut command) {
             Ok(child) => children.push(child),
             Err(error) => {
                 eprintln!("knave-session: startup command {index} could not be started: {error}")
@@ -417,7 +431,7 @@ fn start_components(
 
 /// A just-replaced binary can still be pinned briefly (ETXTBSY) by the
 /// previous instance's dying descriptors; wait that out before failing.
-fn spawn_with_brief_retry(mut command: Command) -> io::Result<Child> {
+fn spawn_with_brief_retry(command: &mut Command) -> io::Result<Child> {
     let mut attempt = 0;
     loop {
         match command.spawn() {
@@ -458,7 +472,7 @@ fn spawn_compositor(
             if config.portal.enabled { "1" } else { "0" },
         )
         .env("XDP_KNAVE_SHELL_BINARY", executable);
-    spawn_with_brief_retry(command).map_err(|source| SessionError::Spawn {
+    spawn_with_brief_retry(&mut command).map_err(|source| SessionError::Spawn {
         component: "villain".into(),
         source,
     })
@@ -565,6 +579,29 @@ pub(crate) fn spawn_shell(
     profile: Option<&Path>,
     gtk_config_dirs: Option<&OsStr>,
 ) -> Result<ManagedChild, SessionError> {
+    let mut command = shell_command(config, role, display, executable, profile, gtk_config_dirs);
+    let child = spawn_with_brief_retry(&mut command).map_err(|source| SessionError::Spawn {
+        component: format!("knave-shell {role}"),
+        source,
+    })?;
+    Ok(ManagedChild {
+        role,
+        command,
+        child: Some(child),
+        started: Instant::now(),
+        budget: RestartBudget::default(),
+        retry_at: None,
+    })
+}
+
+fn shell_command(
+    config: &Config,
+    role: &'static str,
+    display: &str,
+    executable: &Path,
+    profile: Option<&Path>,
+    gtk_config_dirs: Option<&OsStr>,
+) -> Command {
     let mut command = Command::new(executable);
     gtk_settings::configure(&mut command, profile, gtk_config_dirs);
     command.arg("--internal");
@@ -600,11 +637,7 @@ pub(crate) fn spawn_shell(
     if role == "overview" {
         command.env("KNAVE_OVERVIEW_SERVICE", "1");
     }
-    let child = spawn_with_brief_retry(command).map_err(|source| SessionError::Spawn {
-        component: format!("knave-shell {role}"),
-        source,
-    })?;
-    Ok(ManagedChild { role, child })
+    command
 }
 
 fn runtime_directory() -> Result<PathBuf, SessionError> {
@@ -675,7 +708,9 @@ fn wait_for_display(
 
 fn terminate_children(children: &mut Vec<ManagedChild>) {
     for managed in children.iter_mut() {
-        terminate_child(&mut managed.child);
+        if let Some(child) = &mut managed.child {
+            terminate_child(child);
+        }
     }
     children.clear();
 }
@@ -733,6 +768,19 @@ mod tests {
         assert!(polkit_session(&SessionBackend::Auto, false));
         assert!(polkit_session(&SessionBackend::Tty, true));
         assert!(polkit_session(&SessionBackend::Tty, false));
+    }
+
+    #[test]
+    fn stable_runtime_restores_the_budget() {
+        let mut budget = RestartBudget::default();
+        for _ in 0..3 {
+            assert!(budget.next(true, Duration::ZERO).is_some());
+        }
+        assert_eq!(budget.next(true, Duration::from_secs(59)), None);
+        assert_eq!(
+            budget.next(true, Duration::from_secs(60)),
+            Some(restart_delay(1))
+        );
     }
 
     #[test]

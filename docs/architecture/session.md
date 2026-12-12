@@ -85,10 +85,12 @@ A successful compositor exit (including `knave dispatch quit`) ends the
 session successfully, stops and reaps the shell roles and wallpaper, and never
 restarts the compositor, regardless of `restart_on_failure`.
 
-A compositor or shell failure stops its sibling shell processes before restart.
-Restarts use 100, 200, and 400 millisecond delays and are capped at three
-attempts per session. A failure after the cap returns a non-zero error and
-does not claim that the desktop is running. The current implementation
+Each shell role and the compositor have independent budgets of three retries
+after 100, 200 and 400 ms. Running for 60 seconds restores the full budget.
+A failed shell role stays stopped when retries are disabled or exhausted.
+Other roles and applications continue running. A compositor failure still
+requires restarting its dependents and ends the session if recovery fails.
+The current implementation
 supervises direct children; process-group supervision and service-manager
 integration are separate future work.
 
