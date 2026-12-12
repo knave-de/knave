@@ -9,7 +9,6 @@ use std::{
     env,
     ffi::OsStr,
     path::{Path, PathBuf},
-    process::ExitStatus,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -117,14 +116,23 @@ impl AssignmentSlot {
             crate::terminate_children(&mut children);
             return Ok(());
         };
-        // Live children apply image and fit changes using their reload subscriptions.
-        if !assigned.is_empty() {
-            return Ok(());
-        }
-
         let mut spawn_config = config.clone();
         spawn_config.shell.wallpaper.image = Some(request.image.clone());
         spawn_config.shell.wallpaper.fit = request.fit;
+        // Live surfaces reload themselves. A later retry needs the new image too.
+        if !assigned.is_empty() {
+            for managed in assigned.iter_mut() {
+                managed.command = crate::shell_command(
+                    &spawn_config,
+                    managed.role,
+                    &display.name,
+                    &self.executable,
+                    self.settings_profile.as_deref(),
+                    self.gtk_config_dirs.as_deref(),
+                );
+            }
+            return Ok(());
+        }
         let roles: &[&str] = if display.has_secondary {
             &["wallpaper", "wallpaper-secondary"]
         } else {
@@ -149,17 +157,10 @@ impl AssignmentSlot {
         Ok(())
     }
 
-    /// Reports the first child exit to the supervisor, which reaps all roles
-    /// before restarting the assignment.
-    pub(super) fn exited(&self) -> Result<Option<ExitStatus>, SessionError> {
+    pub(super) fn poll(&self, restart: bool) {
         for managed in self.children.lock().unwrap().iter_mut() {
-            if let Some(status) = managed.child.try_wait().map_err(|error| {
-                SessionError::Process(format!("{} wait failed: {error}", managed.role))
-            })? {
-                return Ok(Some(status));
-            }
+            managed.poll(restart);
         }
-        Ok(None)
     }
 
     /// Blocks further reconciliation, disconnects the subscription, and
@@ -182,11 +183,7 @@ impl AssignmentSlot {
 
     fn stop_children(&self) {
         let mut children = std::mem::take(&mut *self.children.lock().unwrap());
-        for managed in &mut children {
-            if !matches!(managed.child.try_wait(), Ok(Some(_))) {
-                crate::terminate_child(&mut managed.child);
-            }
-        }
+        crate::terminate_children(&mut children);
     }
 
     #[cfg(test)]
@@ -195,7 +192,7 @@ impl AssignmentSlot {
             .lock()
             .unwrap()
             .first()
-            .map(|managed| managed.child.id())
+            .and_then(|managed| managed.child.as_ref().map(std::process::Child::id))
     }
 }
 

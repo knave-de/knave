@@ -101,6 +101,30 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool, seconda
     if secondary {
         wait_until(|| root.join("bar-secondary-started").exists());
     }
+    if status == "bar-crash" {
+        let pid = |role: &str| {
+            fs::read_to_string(root.join(format!("{role}-started")))
+                .ok()?
+                .parse::<i32>()
+                .ok()
+        };
+        let agent = pid("polkit-agent").unwrap();
+        let secondary_bar = pid("bar-secondary").unwrap();
+        for attempt in 0..=if restart { 3 } else { 0 } {
+            let bar = pid("bar").unwrap();
+            assert_eq!(unsafe { libc::kill(bar, libc::SIGKILL) }, 0);
+            wait_until(|| !Path::new(&format!("/proc/{bar}")).exists());
+            if restart && attempt < 3 {
+                wait_until(|| pid("bar").is_some_and(|new| new != bar));
+            } else {
+                thread::sleep(Duration::from_millis(650));
+                assert_eq!(pid("bar"), Some(bar));
+            }
+        }
+        assert!(session.0.try_wait().unwrap().is_none());
+        assert_eq!(pid("polkit-agent"), Some(agent));
+        assert_eq!(pid("bar-secondary"), Some(secondary_bar));
+    }
     fs::write(root.join("quit"), "").unwrap();
     assert_eq!(session.wait().success(), success);
     let policy = fs::read_to_string(root.join("settings-profile")).unwrap();
@@ -129,6 +153,16 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool, seconda
             "unreaped shell {pid}"
         );
     }
+}
+
+#[test]
+fn exhausted_bar_leaves_session_running() {
+    exercise("bar-crash", true, 1, true, true);
+}
+
+#[test]
+fn disabled_bar_restart_leaves_session_running() {
+    exercise("bar-crash", false, 1, true, true);
 }
 
 #[test]
@@ -234,6 +268,9 @@ fn component() {
             unsafe {
                 libc::raise(libc::SIGKILL);
             }
+        }
+        if status == "bar-crash" {
+            return;
         }
         std::process::exit(status.parse().unwrap());
     }
