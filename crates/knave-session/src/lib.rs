@@ -440,6 +440,12 @@ fn spawn_compositor(
     let mut command = Command::new(executable);
     gtk_settings::configure(&mut command, profile, gtk_config_dirs);
     command.args(["--internal", "compositor"]);
+    if let Some(profile) = profile {
+        command.env(
+            "KNAVE_SESSION_TARGET",
+            gtk_settings::session_target(profile),
+        );
+    }
     match config.session.backend {
         SessionBackend::Auto => {}
         SessionBackend::Tty => {

@@ -253,12 +253,83 @@ fn run_command(mut command: Command, cancellable: bool) -> io::Result<()> {
     result
 }
 
+// The profile directory is unique to this supervisor, including across compositor restarts.
+pub(super) fn session_target(profile: &Path) -> String {
+    let instance = profile
+        .parent()
+        .and_then(Path::file_name)
+        .expect("session profile directory");
+    format!("knave-session@{}.target", instance.to_string_lossy())
+}
+
+const SESSION_KEYS: &[&str] = &[
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "XDP_KNAVE_SHELL_BINARY",
+    "XDP_KNAVE_ENABLED",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_DESKTOP",
+    "XDG_SESSION_TYPE",
+];
+
+fn owns_activation(profile: &Path, display: &str, environment: &[String]) -> bool {
+    let has = |key: &str, value: &str| {
+        environment
+            .iter()
+            .any(|entry| entry.split_once('=') == Some((key, value)))
+    };
+    !display.is_empty()
+        && has("WAYLAND_DISPLAY", display)
+        && has("XDG_CURRENT_DESKTOP", "Knave:Villain")
+        && profile
+            .to_str()
+            .is_some_and(|path| has("DCONF_PROFILE", path))
+}
+
+fn manager_environment() -> io::Result<Vec<String>> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        tokio::time::timeout(COMPILE_TIMEOUT, async {
+            let bus = zbus::Connection::session().await?;
+            let manager = zbus::Proxy::new(
+                &bus,
+                "org.freedesktop.systemd1",
+                "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager",
+            )
+            .await?;
+            manager.get_property::<Vec<String>>("Environment").await
+        })
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)
+    })
+}
+
 impl Drop for Policy {
     fn drop(&mut self) {
         // Only direct compositor activation creates this marker. Nested sessions
         // must never change the enclosing desktop's activation environment.
-        if !self.profile.with_extension("activated").exists() {
+        let Ok(display) = fs::read_to_string(self.profile.with_extension("activated")) else {
             return;
+        };
+        let mut stop = Command::new("systemctl");
+        stop.args(["--user", "stop", &session_target(&self.profile)]);
+        if let Err(error) = run_command(stop, false) {
+            eprintln!("knave-session: could not stop graphical session target: {error}");
+        }
+        match manager_environment() {
+            Ok(environment) if !owns_activation(&self.profile, &display, &environment) => return,
+            Err(error) => {
+                eprintln!("knave-session: cannot verify activation ownership: {error}");
+                if let Some(directory) = self.directory.take() {
+                    let _ = directory.keep();
+                }
+                return;
+            }
+            Ok(_) => {}
         }
         if let Err(error) = self.restore_activation() {
             eprintln!(
@@ -274,7 +345,13 @@ impl Drop for Policy {
 
 impl Policy {
     fn restore_activation(&self) -> io::Result<()> {
-        self.restore_activation_with(Path::new("dbus-update-activation-environment"))
+        let restore = self.restore_activation_with(Path::new("dbus-update-activation-environment"));
+        let mut unset = Command::new("systemctl");
+        unset
+            .args(["--user", "unset-environment"])
+            .args(SESSION_KEYS);
+        let cleanup = run_command(unset, false);
+        restore.and(cleanup)
     }
 
     fn restore_activation_with(&self, updater: &Path) -> io::Result<()> {
@@ -292,6 +369,8 @@ impl Policy {
         let mut command = Command::new(updater);
         command
             .arg("--systemd")
+            // The D-Bus activation API can overwrite but cannot delete keys.
+            .args(SESSION_KEYS.iter().map(|key| format!("{key}=")))
             .arg(format!("DCONF_PROFILE={}", self.fallback_profile.display()))
             .arg(format!("GSETTINGS_BACKEND={}", self.original_backend))
             .arg({
@@ -424,6 +503,139 @@ mod tests {
             }
         ));
         assert_eq!(fs::read_dir(bad_runtime).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn logout_requires_the_same_session_even_if_the_socket_name_is_reused() {
+        let profile = Path::new("/run/user/42/knave-gtk-settings-abc/profile");
+        let mut environment = vec![
+            format!("DCONF_PROFILE={}", profile.display()),
+            "WAYLAND_DISPLAY=wayland-0".into(),
+            "XDG_CURRENT_DESKTOP=Knave:Villain".into(),
+        ];
+        assert!(owns_activation(profile, "wayland-0", &environment));
+        assert!(!owns_activation(profile, "wayland-1", &environment));
+        assert!(!owns_activation(
+            Path::new("/other/profile"),
+            "wayland-0",
+            &environment
+        ));
+        environment.pop();
+        assert!(!owns_activation(profile, "wayland-0", &environment));
+        assert_eq!(
+            session_target(profile),
+            "knave-session@knave-gtk-settings-abc.target"
+        );
+    }
+
+    #[test]
+    fn direct_logout_clears_activation_only_for_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "KNAVE_TEST_PRIVATE_ACTIVATION";
+        if env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            for helper in ["systemctl", "dbus-update-activation-environment"] {
+                let path = root.path().join(helper);
+                fs::write(
+                    &path,
+                    "#!/bin/sh\necho \"${0##*/} $*\" >> \"$KNAVE_TEST_PRIVATE_ACTIVATION/calls\"\n",
+                )
+                .unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let status = Command::new("dbus-run-session")
+                .arg("--")
+                .arg(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "gtk_settings::tests::direct_logout_clears_activation_only_for_its_owner",
+                    "--nocapture",
+                ])
+                .env(CHILD, root.path())
+                .env(
+                    "PATH",
+                    env::join_paths(
+                        std::iter::once(root.path().to_owned())
+                            .chain(env::split_paths(&env::var_os("PATH").unwrap())),
+                    )
+                    .unwrap(),
+                )
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert!(root.path().join("calls").is_file());
+            return;
+        }
+
+        struct Manager(Vec<String>);
+        #[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
+        impl Manager {
+            #[zbus(property)]
+            fn environment(&self) -> Vec<String> {
+                self.0.clone()
+            }
+        }
+
+        let root = PathBuf::from(env::var_os(CHILD).unwrap());
+        let calls = root.join("calls");
+        let new_policy = || Policy::create(&root, "user-db:user\n", Path::new("dconf")).unwrap();
+        drop(new_policy());
+        assert!(!calls.exists());
+        println!("Nested session left activation untouched");
+
+        let owner = new_policy();
+        let other = new_policy();
+        let manager = Manager(vec![
+            format!("DCONF_PROFILE={}", owner.profile.display()),
+            "WAYLAND_DISPLAY=wayland-1".into(),
+            "XDG_CURRENT_DESKTOP=Knave:Villain".into(),
+        ]);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _manager = runtime.block_on(async {
+            zbus::connection::Builder::session()
+                .unwrap()
+                .name("org.freedesktop.systemd1")
+                .unwrap()
+                .serve_at("/org/freedesktop/systemd1", manager)
+                .unwrap()
+                .build()
+                .await
+                .unwrap()
+        });
+        runtime.block_on(async {
+            tokio::task::spawn_blocking(move || {
+                for policy in [&owner, &other] {
+                    fs::write(policy.profile.with_extension("activated"), "wayland-1").unwrap();
+                }
+                let unit = session_target(&other.profile);
+                drop(other);
+                assert_eq!(
+                    fs::read_to_string(&calls).unwrap().trim(),
+                    format!("systemctl --user stop {unit}")
+                );
+                println!("Older session preserved the current owner's environment");
+                let unit = session_target(&owner.profile);
+                drop(owner);
+                let actual = fs::read_to_string(calls).unwrap();
+                assert!(actual.contains(&format!("systemctl --user stop {unit}")));
+                assert!(actual.contains(&format!(
+                    "systemctl --user unset-environment {}",
+                    SESSION_KEYS.join(" ")
+                )));
+                for key in SESSION_KEYS {
+                    assert!(actual.contains(&format!(" {key}= ")));
+                }
+                println!(
+                    "Logout stopped its target and cleared {}",
+                    SESSION_KEYS.join(", ")
+                );
+            })
+            .await
+            .unwrap();
+        });
     }
 
     #[test]

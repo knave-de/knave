@@ -1,0 +1,4 @@
+[Unit]
+Description=Knave graphical session %i
+BindsTo=graphical-session.target
+Before=graphical-session.target

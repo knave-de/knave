@@ -250,7 +250,7 @@ pub fn activate(state: &mut Villain, restart_portal: bool) {
         && environment.get("DCONF_PROFILE").map(OsStr::new) == Some(profile.as_os_str())
     {
         let marker = Path::new(&profile).with_extension("activated");
-        if let Err(error) = fs::write(marker, "") {
+        if let Err(error) = fs::write(marker, state.socket_name.as_encoded_bytes()) {
             tracing::warn!(%error, "could not register GTK policy activation cleanup");
             environment.remove("DCONF_PROFILE");
             environment.remove("GSETTINGS_BACKEND");
@@ -293,6 +293,16 @@ fn activate_in_background(
     }
 
     if restart_portal {
+        if let Ok(target) = std::env::var("KNAVE_SESSION_TARGET")
+            && target.starts_with("knave-session@")
+            && target.ends_with(".target")
+        {
+            run(
+                Command::new("systemctl").args(["--user", "start", &target]),
+                "start the Knave graphical session target",
+                stop,
+            );
+        }
         restart_portals(
             environment
                 .get("XDP_KNAVE_ENABLED")
