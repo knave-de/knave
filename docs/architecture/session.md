@@ -118,3 +118,20 @@ behavior. Before rollout, exercise knave session check, an isolated Winit
 session, and a real logged-in TTY session with signal and child-failure tests.
 Rollback is the prior Knave/Villain/Shell version combination and the
 unchanged canonical config file; no migration deletes source values.
+
+### Direct-session activation lifetime
+
+The direct compositor starts a per-supervisor `knave-session@.target` after
+importing the activation environment. The target pulls in the user manager's
+`graphical-session.target` and survives compositor restarts. Install the template
+with the executable. A missing user manager or target is logged and does not
+prevent the compositor starting.
+
+Only direct activation marks the session profile for cleanup. At logout the
+supervisor stops its own target instance. Before restoring the GTK environment
+and clearing display, desktop identity and portal variables, it checks that the
+user manager still identifies the same Knave profile and Wayland socket.
+D-Bus receives empty values and systemd removes the variables. If ownership
+cannot be checked, cleanup preserves the profile and leaves shared variables
+alone. Nested sessions never start or stop the target. No configuration
+migration is needed. Roll back the binary and remove the template after logout.

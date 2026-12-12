@@ -51,6 +51,7 @@ if [[ "$prefix" == /usr/* ]] && [[ "$(id -u)" -ne 0 ]]; then
 fi
 
 "${install_cmd[@]}" -Dm755 "$root/target/release/knave" "$prefix/bin/knave"
+"${install_cmd[@]}" -Dm644 "$root/share/systemd/user/knave-session@.target" "$prefix/share/systemd/user/knave-session@.target"
 "${install_cmd[@]}" -Dm644 "$root/crates/villain/share/xdg-desktop-portal/villain-portals.conf" "$prefix/share/xdg-desktop-portal/villain-portals.conf"
 "${install_cmd[@]}" -Dm644 "$root/README.md" "$prefix/share/doc/knave/README.md"
 for wallpaper in "$root"/share/knave/themes/knave/wallpapers/*.png; do
