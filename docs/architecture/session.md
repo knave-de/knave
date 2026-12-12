@@ -8,7 +8,9 @@ rendering, or shell composition.
 
 1. Load and validate ~/.config/knave/config.toml through knave-config.
 2. Prepare the session-local locked dconf window-button policy, then snapshot
-   existing wayland-* Unix sockets in XDG_RUNTIME_DIR.
+   existing wayland-* Unix sockets in XDG_RUNTIME_DIR. During discovery only,
+   hold path handles to distinguish unchanged sockets from replacements at the
+   same name after a crash. The supervisor never unlinks a display socket.
 3. Start the running executable in its private compositor mode with KNAVE_SESSION=1. The backend
    field selects Villain's production TTY path or nested Winit path.
 4. Wait for a new compositor-owned wayland-* socket and query Villain's

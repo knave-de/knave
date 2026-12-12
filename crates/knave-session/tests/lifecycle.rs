@@ -186,7 +186,7 @@ fn compositor_failure_respects_disabled_restarts() {
 }
 
 #[test]
-fn compositor_signal_is_a_failure() {
+fn compositor_signal_restarts_on_the_same_stale_socket() {
     exercise("signal", true, 4, false, false);
 }
 
@@ -252,23 +252,33 @@ fn component() {
         fs::write(root.join(display).with_extension("ready"), "").unwrap();
         thread::sleep(Duration::from_secs(15));
     } else {
-        let socket = root.join(format!("wayland-{pid}"));
+        let status = env::var("KNAVE_LIFECYCLE_TEST_EXIT").unwrap();
+        let socket = root.join(if status == "signal" {
+            "wayland-1".into()
+        } else {
+            format!("wayland-{pid}")
+        });
         let desktop_socket = knave_desktop_api::socket_path_for_display(
             root.as_os_str(),
             socket.file_name().unwrap(),
         );
         fs::create_dir_all(desktop_socket.parent().unwrap()).unwrap();
+        if status == "signal" && socket.exists() {
+            // Villain replaces both stale endpoints after SIGKILL.
+            fs::remove_file(&socket).unwrap();
+            fs::remove_file(&desktop_socket).unwrap();
+            fs::remove_file(socket.with_extension("ready")).unwrap();
+        }
         let desktop = UnixListener::bind(desktop_socket).unwrap();
         let _listener = UnixListener::bind(&socket).unwrap();
         send_workspace_snapshot(&desktop);
         wait_until(|| root.join("quit").exists() && socket.with_extension("ready").exists());
-        fs::remove_file(socket).unwrap();
-        let status = env::var("KNAVE_LIFECYCLE_TEST_EXIT").unwrap();
         if status == "signal" {
             unsafe {
                 libc::raise(libc::SIGKILL);
             }
         }
+        fs::remove_file(socket).unwrap();
         if status == "bar-crash" {
             return;
         }
