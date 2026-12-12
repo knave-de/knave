@@ -17,7 +17,17 @@ explicit unavailable states. Power actions use logind and require confirmation.
 
 The service serializes actions, caps subprocess output and duration, and reaps
 children. While the panel is open it samples external state every three seconds;
-when hidden it has no hardware polling. Scheduled Night Light wakes once per
+when hidden it has no periodic full refresh. The session seeds network and output
+volume on startup and listens to one `nmcli monitor` and one `pactl subscribe`
+per session. It coalesces bursts for 150 ms and re-reads the affected section.
+An exited listener retries with backoff up to one minute. A missing executable
+leaves that section dependent on panel refreshes until the next service start.
+Audio events require a PulseAudio-compatible server such as pipewire-pulse.
+Bars and Overview consume the existing snapshot, prefer Ethernet over Wi-Fi,
+and show question marks when state is unavailable. No IPC or config migration
+is needed. Reverting restores static icons and removes the subscriptions.
+
+Scheduled Night Light wakes once per
 minute. Shell never launches hardware commands on a frame/input thread.
 
 Night Light settings and the selected custom charge percentage are validated and

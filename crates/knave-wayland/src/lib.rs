@@ -813,6 +813,7 @@ fn run_internal(
         quick_settings_client: tray_bar
             .then(|| quick_settings::QuickSettingsClient::start(Waker::new(wake_sender.clone()))),
         tray_client: tray_bar.then(|| tray::TrayClient::start(Waker::new(wake_sender.clone()))),
+        system_status: Default::default(),
         applets: Vec::new(),
         app_input_region: None,
         app_keyboard_mode: None,
@@ -912,6 +913,7 @@ struct Runtime {
     quick_settings_client: Option<quick_settings::QuickSettingsClient>,
     notification_snapshot: Option<knave_desktop_api::notifications::NotificationSnapshot>,
     tray_client: Option<tray::TrayClient>,
+    system_status: knave_shell_ui::status_icons::SystemStatus,
     applets: Vec<knave_shell_ui::status_bar::Applet>,
     app_input_region: Option<Vec<knave_ui::Rect>>,
     app_keyboard_mode: Option<KeyboardMode>,
@@ -1141,6 +1143,23 @@ impl Runtime {
             }
             self.scene_dirty = true;
         }
+        if let Some(update) = self
+            .quick_settings_client
+            .as_ref()
+            .and_then(quick_settings::QuickSettingsClient::latest)
+        {
+            let status = update
+                .as_ref()
+                .map(knave_shell_ui::status_icons::SystemStatus::from)
+                .unwrap_or_default();
+            if self.system_status != status {
+                self.system_status = status;
+                if let Some(app) = &mut self.app {
+                    app.system_status(status);
+                }
+                self.scene_dirty = true;
+            }
+        }
         if let Some(update) = self.tray_client.as_ref().and_then(tray::TrayClient::latest) {
             self.applets = match update {
                 Ok(items) => items,
@@ -1320,6 +1339,7 @@ impl Runtime {
                         output_name.as_deref(),
                         self.focused_icon_key.as_ref().map(|key| key.0),
                     ),
+                    self.system_status,
                 );
                 bar.set_user_policy(self.theme_policy, &self.user_theme_css)
                     .expect("bundled shell theme stylesheet is valid");
