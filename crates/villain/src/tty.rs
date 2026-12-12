@@ -741,14 +741,12 @@ impl smithay::wayland::virtual_pointer::VirtualPointerHandler for Villain {
                 });
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                self.handle_absolute_pointer_motion(
-                    (
-                        event.x_transformed(self.output_size.w),
-                        event.y_transformed(self.output_size.h),
-                    )
-                        .into(),
-                    event.time(),
+                let location = self.virtual_pointer_position(
+                    event.device().output().as_ref(),
+                    event.x(),
+                    event.y(),
                 );
+                self.handle_absolute_pointer_motion(location, event.time());
             }
             InputEvent::PointerButton { event } => {
                 let time = event.time().millis();
@@ -759,8 +757,13 @@ impl smithay::wayland::virtual_pointer::VirtualPointerHandler for Villain {
                     button,
                     button_state == ButtonState::Pressed,
                     time,
-                ) || self.handle_compositor_button(button, button_state, time)
-                {
+                ) {
+                    return;
+                }
+                if button_state == ButtonState::Pressed {
+                    self.focus_output_at_pointer();
+                }
+                if self.handle_compositor_button(button, button_state, time) {
                     return;
                 }
                 self.refresh_pointer_and_focus(time);

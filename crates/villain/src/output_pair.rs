@@ -109,6 +109,19 @@ impl Villain {
             .map_or(self.output_size, |bounds| bounds.size)
     }
 
+    pub(crate) fn virtual_pointer_position(
+        &self,
+        output: Option<&Output>,
+        x: f64,
+        y: f64,
+    ) -> Point<f64, Logical> {
+        if let Some(area) = output.and_then(|o| self.space.output_geometry(o)) {
+            return map_absolute(area, x, y);
+        }
+        let layout = Rectangle::from_size(self.pointer_layout_size());
+        self.clamp_to_outputs(map_absolute(layout, x, y))
+    }
+
     /// Keep the pointer on an output; outputs of different heights leave
     /// uncovered layout space that must not trap the cursor.
     pub(crate) fn clamp_to_outputs(&self, location: Point<f64, Logical>) -> Point<f64, Logical> {
@@ -140,6 +153,13 @@ impl Villain {
             self.switch_workspace_immediate(workspace);
         }
     }
+}
+
+fn map_absolute(area: Rectangle<i32, Logical>, x: f64, y: f64) -> Point<f64, Logical> {
+    // The inclusive protocol endpoint must not spill onto the adjacent output.
+    let location =
+        area.loc.to_f64() + Point::new(x * f64::from(area.size.w), y * f64::from(area.size.h));
+    clamp_into(location, area)
 }
 
 fn clamp_into(location: Point<f64, Logical>, area: Rectangle<i32, Logical>) -> Point<f64, Logical> {
@@ -198,6 +218,20 @@ mod tests {
             .into_iter()
             .filter_map(|info| Some((info.workspace.0, info.output?)))
             .collect()
+    }
+
+    #[test]
+    fn virtual_pointer_respects_output_origins_and_inclusive_edges() {
+        let left = Rectangle::from_size((1280, 800).into());
+        let right = Rectangle::new((1280, 0).into(), (960, 600).into());
+        assert_eq!(map_absolute(left, 1., 1.), (1279., 799.).into());
+        assert_eq!(map_absolute(right, 0., 0.), (1280., 0.).into());
+        assert_eq!(map_absolute(right, 0.5, 0.5), (1760., 300.).into());
+        assert_eq!(map_absolute(right, 1., 1.), (2239., 599.).into());
+        assert_eq!(
+            map_absolute(left.merge(right), 0.75, 0.5),
+            (1680., 400.).into()
+        );
     }
 
     #[test]
