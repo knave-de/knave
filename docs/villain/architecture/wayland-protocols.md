@@ -12,3 +12,9 @@ Villain exposes Smithay's `zwlr_virtual_pointer_v1` manager. Client access is
 controlled by `[compositor.input].allow_virtual_pointer` (enabled by default);
 events enter the same pointer, focus, and compositor-action path as physical
 pointer events. Disable it when clients must not synthesize pointer input.
+
+Absolute virtual pointer coordinates span the logical desktop unless the
+client selects a mapped output. In that case the coordinates span that
+output alone, including its last pixel. Positions in gaps clamp to the
+nearest output. Button presses focus the output under the pointer using
+the same grab and exclusive-focus checks as physical pointer presses.
