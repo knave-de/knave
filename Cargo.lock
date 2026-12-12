@@ -1500,6 +1500,7 @@ dependencies = [
  "knave-desktop-api",
  "knave-renderer",
  "knave-ui",
+ "libc",
  "png 0.18.1",
  "pollster",
  "wgpu",
