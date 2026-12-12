@@ -76,6 +76,7 @@ struct Stream {
     device: String,
     source: usize,
     owner: Owner,
+    overview: bool,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Transition {
@@ -113,7 +114,6 @@ impl Villain {
         self.output_pair.is_some()
             || self.screenshot.intercepting_pointer()
             || self.pointer.is_grabbed()
-            || self.overview_visible
             || !self.host_focused
             || self.tty.as_ref().is_some_and(|tty| !tty.is_active())
     }
@@ -156,7 +156,12 @@ impl Villain {
             && self.gestures.transition.is_some_and(|transition| {
                 transition.target_was_occupied && !self.workspace_occupied(transition.target)
             });
-        if target_disappeared
+        // Overview can also disappear when the Shell surface is destroyed.
+        let mode_changed = self.gestures.stream.as_ref().is_some_and(|stream| {
+            matches!(stream.owner, Owner::Reserved(_)) && stream.overview != self.overview_visible
+        });
+        if mode_changed
+            || target_disappeared
             || ((self.gestures.reserved()
                 || self.gestures.transition.is_some()
                 || self.screenshot.intercepting_pointer())
@@ -211,6 +216,7 @@ impl Villain {
         self.gestures.stream = Some(Stream {
             device,
             source: self.active_workspace,
+            overview: self.overview_visible,
             owner,
         });
     }
@@ -237,6 +243,11 @@ impl Villain {
             ),
             Owner::Reserved(recognizer) => {
                 let offset = recognizer.update(x, y, f64::from(self.output_size.w));
+                // The desktop transition replaces the Overview scene. Keep its panes
+                // intact and resolve the destination only on release.
+                if stream.overview {
+                    return;
+                }
                 if offset != 0.0 || self.gestures.transition.is_some() {
                     let source = stream.source;
                     let previous = self.gestures.transition;
@@ -305,11 +316,25 @@ impl Villain {
                 },
             ),
             Owner::Reserved(recognizer) => {
+                let width = f64::from(self.output_size.w);
+                let commit = recognizer.commits(width, cancelled);
+                if stream.overview {
+                    if commit {
+                        let direction = if recognizer.offset(width) < 0.0 {
+                            Direction::Next
+                        } else {
+                            Direction::Previous
+                        };
+                        if let Some(target) = self.workspace_target(stream.source, direction) {
+                            self.switch_workspace_immediate(target);
+                            self.trim_dynamic_workspaces();
+                        }
+                    }
+                    return;
+                }
                 let Some(mut transition) = self.gestures.transition.take() else {
                     return;
                 };
-                let width = f64::from(self.output_size.w);
-                let commit = recognizer.commits(width, cancelled);
                 let end = if commit {
                     width.copysign(transition.offset)
                 } else {
@@ -406,6 +431,43 @@ mod tests {
         assert_eq!(state.active_workspace, 1);
         assert!(state.gestures.transition.is_none());
     }
+    #[test]
+    #[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
+    fn overview_switches_on_release_without_desktop_motion() {
+        use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
+        let mut event_loop = EventLoop::try_new().unwrap();
+        let mut state = Villain::new(
+            &mut event_loop,
+            Display::new().unwrap(),
+            crate::config::RuntimeConfig::load().unwrap(),
+        );
+        state.output_size = (1280, 800).into();
+        state.set_overview_visible(true);
+        for (delta, cancelled, expected) in [
+            (100., false, 0),
+            (-50., false, 0),
+            (-100., true, 0),
+            (-100., false, 1),
+            (100., false, 0),
+        ] {
+            let source = state.active_workspace;
+            state.swipe_begin("pad".into(), 3, 1);
+            state.swipe_update("pad", delta, 0., 2);
+            assert_eq!(state.active_workspace, source);
+            assert!(state.gestures.transition.is_none());
+            state.swipe_end("pad", cancelled, 3);
+            assert_eq!(state.active_workspace, expected);
+            assert!(state.overview_visible);
+            assert!(state.gestures.transition.is_none());
+            assert!(state.workspace_motion.timer.is_none());
+        }
+        state.swipe_begin("pad".into(), 3, 1);
+        state.swipe_update("pad", -100., 0., 2);
+        state.set_overview_visible(false);
+        state.swipe_end("pad", false, 3);
+        assert_eq!(state.active_workspace, 0);
+    }
+
     #[test]
     fn default_overrides_merge_by_identity_and_later_wins() {
         let mut config = GestureConfig {

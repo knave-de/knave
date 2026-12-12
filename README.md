@@ -224,6 +224,7 @@ Three-finger horizontal touchpad swipes move workspace scenes with your fingers.
 Left advances and creates a workspace at the dynamic tail when needed; right
 goes back and stops at the first workspace. Release beyond a quarter of the
 output width commits; shorter or cancelled swipes settle back.
+In Overview, release to switch workspaces while keeping Overview open.
 Panels and the cursor stay stationary. See the
 [gesture contract](docs/architecture/decisions/0010-workspace-swipes.md).
 Override entries under `[[compositor.gesture.bind]]` by fingers and direction;
