@@ -181,8 +181,9 @@ checks `--supports-notifications-service` before starting the role.
 StatusNotifier tray icons appear immediately left of the notification bell in
 both the bar and Overview. Left-click activates the app (or opens a menu-only
 applet), right-click opens its menu, middle-click sends its secondary action,
-and scrolling sends vertical scroll events. Menu loading runs independently of
-tray refreshes, so an unresponsive applet cannot hold up opening another menu.
+and scrolling sends vertical scroll events. Menus open on the bar's own output
+in multi-output sessions. Menu loading runs independently of tray refreshes, so
+an unresponsive applet cannot hold up opening another menu.
 Exported dbusmenu menus support
 submenus, disabled actions and check/radio states; Escape, Close or an outside
 click dismisses the menu. Attention icons have a marker; passive items are hidden.

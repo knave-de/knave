@@ -563,6 +563,8 @@ fn place_panel(panel: knave_desktop_api::ShellPanel, output: String) -> Result<(
 pub enum OutputTarget {
     Compositor,
     Secondary,
+    /// Output position in the compositor's advertised layout order.
+    Index(usize),
 }
 
 pub fn run(role: ShellRole) -> Result<(), WaylandError> {
@@ -636,6 +638,11 @@ fn run_internal(
                 .nth(1)
                 .ok_or_else(|| WaylandError::Globals("the second output is unavailable".into()))?,
         ),
+        OutputTarget::Index(index) => {
+            Some(output_state.outputs().nth(index).ok_or_else(|| {
+                WaylandError::Globals("the requested output is unavailable".into())
+            })?)
+        }
     };
 
     let surface = compositor.create_surface(&queue_handle);
@@ -1617,6 +1624,17 @@ impl Runtime {
             .and_then(|info| info.name)
     }
 
+    fn surface_output_index(&self) -> usize {
+        self.surface_output
+            .as_ref()
+            .and_then(|output| {
+                self.output_state
+                    .outputs()
+                    .position(|candidate| &candidate == output)
+            })
+            .unwrap_or(0)
+    }
+
     fn dispatch_ui_action(&mut self, action: UiAction) {
         let command = match action {
             UiAction::Applet(id) => {
@@ -1677,7 +1695,7 @@ impl Runtime {
 
     fn tray_action(&self, id: u64, action: tray::Action, x: i32, y: i32) {
         if let Some(client) = &self.tray_client
-            && let Err(error) = client.command(id, action, x, y)
+            && let Err(error) = client.command(id, action, x, y, self.surface_output_index())
         {
             eprintln!("knave-shell: {error}");
         }
