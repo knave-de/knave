@@ -26,7 +26,10 @@ navigation creates a workspace at the dynamic tail; backward navigation stops
 at workspace 1. Release at 25% of output width commits immediately via
 the existing dispatch; otherwise it snaps back. Both settle for 160 ms with cubic
 ease-out. Backend cancellation never commits. Wallpaper travels with windows;
-other layer surfaces and cursor stay stationary. Overview blocks recognition.
+other layer surfaces and cursor stay stationary. In Overview the same horizontal
+threshold applies, but Villain keeps the Overview scene visible and resolves
+the target on release. No preview or settle timer runs there. Changing
+Overview visibility during a reserved swipe cancels it.
 
 Reload, explicit workspace switches, output resize, device removal, host focus
 loss, seat pause, or a higher pointer/screenshot grab cancel active transitions.
