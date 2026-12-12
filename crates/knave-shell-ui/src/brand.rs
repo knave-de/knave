@@ -1,7 +1,7 @@
 //! Official Knave SVG mark renders, with theme-specific palettes and transparency.
 //!
 //! The SVG paths in `assets/knave-color-{light,dark}.svg` are the source of truth.
-//! PNGs are deterministic 128×128 Cairo renders for the shell's `UiImage` API.
+//! PNGs are deterministic 44×44 Cairo renders for the shell's `UiImage` API.
 
 use std::sync::OnceLock;
 
@@ -158,13 +158,13 @@ mod tests {
             .iter()
             .map(|policy| image_for(*policy).expect("bundled themed mark decodes"))
             .collect();
-        assert_eq!((images[0].width(), images[0].height()), (128, 128));
+        assert_eq!((images[0].width(), images[0].height()), (44, 44));
         for image in &images {
-            assert_eq!((image.width(), image.height()), (128, 128));
+            assert_eq!((image.width(), image.height()), (44, 44));
             assert_eq!(pixel(image, 0, 0)[3], 0);
-            assert_eq!(pixel(image, 127, 0)[3], 0);
-            assert_eq!(pixel(image, 0, 127)[3], 0);
-            assert_eq!(pixel(image, 127, 127)[3], 0);
+            assert_eq!(pixel(image, 43, 0)[3], 0);
+            assert_eq!(pixel(image, 0, 43)[3], 0);
+            assert_eq!(pixel(image, 43, 43)[3], 0);
             assert!(
                 image
                     .pixels()
