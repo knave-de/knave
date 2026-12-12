@@ -268,10 +268,13 @@ under `[appearance]` is invalid. The portal publishes the selected mode as
 ## Workspace gestures
 
 `[compositor.gesture]` contains optional `[[compositor.gesture.bind]]` entries
-with `fingers` (integer >= 1), `direction = "horizontal"`, and
-`action = "workspace"` or `"none"`. Entries override matching fingers+direction
-only, in order; later duplicates win. Omitting an entry retains Villain's
-three-finger horizontal workspace default. `none` passes that gesture to clients.
+with `fingers` (integer >= 1). The default three-finger bindings pair
+`direction = "horizontal"` with `action = "workspace"` and
+`direction = "vertical"` with `action = "overview"`. Up opens Overview and
+down closes it. Either direction also accepts `action = "none"`. Other
+pairings are invalid. Later entries override the same finger count and
+direction. Villain reserves the entire stream when either direction is
+enabled for that finger count. Disable both to forward it to applications.
 Unknown source fields survive settings writes; unknown enum values reject the
 configuration. A successful reload cancels any active swipe before replacing
 bindings; failed validation leaves the running configuration intact.

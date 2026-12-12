@@ -556,13 +556,16 @@ fn wayland_floating_and_fullscreen_requests() {
             "reserved streams never reach the client"
         );
         inspect(&sender, |s| {
-            s.config.gestures[0].action = knave_config::gesture::GestureAction::None;
+            let bindings = s.config.gestures.clone();
+            for binding in &mut s.config.gestures {
+                binding.action = knave_config::gesture::GestureAction::None;
+            }
             s.swipe_begin("test".into(), 3, 8);
             s.swipe_update("test", -60.0, 0.0, 9);
             s.cancel_swipe(10);
             s.swipe_update("test", -60.0, 0.0, 11);
             s.swipe_end("test", false, 12);
-            s.config.gestures[0].action = knave_config::gesture::GestureAction::Workspace;
+            s.config.gestures = bindings;
         });
         settle(&mut queue, &mut client);
         assert_eq!(client.swipes, ["begin", "update", "cancel"]);

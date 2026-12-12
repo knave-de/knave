@@ -220,7 +220,8 @@ contracts, supported capabilities, limits, verification and rollback.
 
 ## Workspace swipes
 
-Three-finger horizontal touchpad swipes move workspace scenes with your fingers.
+Swipe up with three fingers to open Overview and down to close it.
+Horizontal three-finger swipes move workspace scenes with your fingers.
 Left advances and creates a workspace at the dynamic tail when needed; right
 goes back and stops at the first workspace. Release beyond a quarter of the
 output width commits; shorter or cancelled swipes settle back.
@@ -229,7 +230,8 @@ Panels and the cursor stay stationary. See the
 [gesture contract](docs/architecture/decisions/0010-workspace-swipes.md).
 Override entries under `[[compositor.gesture.bind]]` by fingers and direction;
 `action = "none"` disables the matching compositor gesture. These are Villain
-actions, not knave commands. Reload applies validated changes atomically.
+actions. Disable both directions to pass three-finger swipes to applications.
+Reload applies validated changes atomically.
 
 To skip empty slots when cycling with next/previous shortcuts or swipes, set
 `skip_empty = true` under `[compositor.workspace]` and reload. It defaults to
