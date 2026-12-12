@@ -16,6 +16,8 @@ control, browsing/pages, pointer gestures, errors, and any launch waiting on the
 catalog. Reopening selects the current active workspace. The catalog, icon
 cache, loader, desktop snapshot, and in-flight action bookkeeping remain owned
 by the service; ordinary visible snapshot updates preserve the current search.
+Switching workspaces keeps the search field focused and its query intact, so
+typing continues; only hiding or disconnecting dismisses the search.
 Disconnection also resets the view. This is private Shell behavior with no
 protocol or configuration change.
 

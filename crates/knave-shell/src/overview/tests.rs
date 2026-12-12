@@ -1277,6 +1277,46 @@ fn live_snapshots_preserve_the_query_until_the_view_is_hidden() {
 }
 
 #[test]
+fn workspace_changes_preserve_search_focus_and_query() {
+    // Search focus with an empty query survives a workspace switch so the user
+    // can start typing there instead of losing focus to the workspace grid.
+    let mut empty = app();
+    empty.input(Input::Key {
+        key: Key::K,
+        pressed: true,
+        repeat: false,
+        modifiers: KeyModifiers {
+            control: true,
+            ..Default::default()
+        },
+    });
+    empty.frame([1200.0, 800.0], &mut Metrics);
+    assert_eq!(empty.scene.focus(), Some(SEARCH));
+    publish_workspace(&mut empty, WorkspaceId(3));
+    assert_eq!(empty.scene.focus(), Some(SEARCH));
+    empty.input(Input::Text("tool".into()));
+    settle(&mut empty, [1200.0, 800.0]);
+    assert_eq!(empty.query.text(), "tool");
+
+    // A typed query keeps both its text and focus, and continued typing edits it.
+    let mut typed = app();
+    type_query(&mut typed, "edit");
+    publish_workspace(&mut typed, WorkspaceId(3));
+    assert_eq!(typed.query.text(), "edit");
+    assert_eq!(typed.scene.focus(), Some(SEARCH));
+    typed.input(Input::Text("or".into()));
+    settle(&mut typed, [1200.0, 800.0]);
+    assert_eq!(typed.query.text(), "editor");
+
+    // Hiding is still an intentional dismissal that clears both.
+    let mut hidden = snapshot();
+    hidden.overview_visible = false;
+    typed.desktop_snapshot(&hidden);
+    assert!(typed.query.text().is_empty());
+    assert_ne!(typed.scene.focus(), Some(SEARCH));
+}
+
+#[test]
 fn overview_backdrop_preserves_wallpaper_visibility() {
     let mut app = app();
     let list = app.frame([1200.0, 800.0], &mut Metrics);

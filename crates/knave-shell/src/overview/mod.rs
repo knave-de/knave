@@ -747,7 +747,11 @@ impl Application for Overview {
         if self.workspace != previous {
             self.page = 0;
             self.dock_page = 0;
-            let _ = self.scene.set_focus(None);
+            // Workspace-specific controls can vanish with the switch, but a
+            // search in progress keeps its focus so typing continues.
+            if self.scene.focus() != Some(SEARCH) {
+                let _ = self.scene.set_focus(None);
+            }
         }
         self.window_ids
             .retain(|id, _| snapshot.windows.iter().any(|w| w.id == *id));
