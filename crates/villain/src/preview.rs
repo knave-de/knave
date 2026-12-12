@@ -27,6 +27,9 @@ pub fn capture(
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, String> {
+    if state.session_lock.active {
+        return Err("session locked".into());
+    }
     if !(MIN_WIDTH..=MAX_WIDTH).contains(&width)
         || !(MIN_HEIGHT..=MAX_HEIGHT).contains(&height)
         || u64::from(width) * u64::from(height) > MAX_PIXELS

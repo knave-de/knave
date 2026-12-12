@@ -135,6 +135,7 @@ pub enum QuickSettingsCommand {
         start: Option<u16>,
         end: Option<u16>,
     },
+    Lock,
     Suspend,
     Reboot,
     PowerOff,
