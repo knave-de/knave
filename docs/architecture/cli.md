@@ -78,3 +78,14 @@ edges apply to floating windows and accept top, bottom, left, right, top-left,
 top-right, bottom-left, bottom-right. Without an edge, resize selects the corner
 nearest the initial pointer. Background, minimized, maximized/fullscreen targets
 and competing grabs are rejected. There is no cancellation IPC command.
+
+## Window metadata
+
+`windows`, `active-window` and `snapshot` report the local client `pid` at
+window creation (Wayland peer credentials or X11 XRes), or `null` if unknown.
+A process may own several windows. Use the window ID for targeting.
+
+Mapped windows report `geometry` as `{x, y, width, height}` in global logical
+desktop pixels, excluding compositor decorations. Unmapped windows and windows
+without a positive size report `null`. Mapping does not guarantee visibility
+through overlapping windows. Query again after a layout change.

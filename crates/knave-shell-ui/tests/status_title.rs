@@ -34,6 +34,8 @@ fn focused_status_title_shapes_one_line_and_clips_to_its_allocation() {
                 visible_window_count: 1,
             }],
             windows: vec![WindowSummary {
+                pid: None,
+                geometry: None,
                 id: WindowId(1),
                 workspace: WorkspaceId(1),
                 title,

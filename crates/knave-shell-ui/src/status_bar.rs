@@ -1272,6 +1272,8 @@ mod tests {
         let right = CurrentWorkspace::Output(Some("right"), Some(WindowId(2)));
         for id in 1..=3 {
             state.windows.push(WindowSummary {
+                pid: None,
+                geometry: None,
                 id: WindowId(id),
                 title: format!("Window {id}"),
                 app_id: format!("app{id}"),
@@ -1299,6 +1301,8 @@ mod tests {
     fn focused_title_keeps_its_widget_allocation_and_single_line_clip() {
         let mut desktop = desktop();
         desktop.windows.push(knave_desktop_api::WindowSummary {
+            pid: None,
+            geometry: None,
             id: knave_desktop_api::WindowId(9),
             title: "文書作成 — a very long focused application title".into(),
             app_id: "org.example.Editor".into(),
@@ -1492,6 +1496,8 @@ mod tests {
     fn untitled_focus_keeps_its_icon_and_missing_focus_clears_the_island() {
         let mut snapshot = desktop();
         snapshot.windows.push(knave_desktop_api::WindowSummary {
+            pid: None,
+            geometry: None,
             id: knave_desktop_api::WindowId(9),
             title: String::new(),
             app_id: String::new(),
@@ -1532,6 +1538,8 @@ mod tests {
     fn statusbar_classes_resolve_widget_styles_and_interaction_states() {
         let mut snapshot = desktop();
         snapshot.windows.push(knave_desktop_api::WindowSummary {
+            pid: None,
+            geometry: None,
             id: knave_desktop_api::WindowId(9),
             title: "CSS styled focus".into(),
             app_id: "org.example.Editor".into(),
@@ -1652,6 +1660,8 @@ mod tests {
         let mut snapshot = desktop();
         snapshot.workspaces[0].window_count = 1;
         snapshot.windows.push(knave_desktop_api::WindowSummary {
+            pid: None,
+            geometry: None,
             id: knave_desktop_api::WindowId(9),
             title: "Focused editor".into(),
             app_id: "org.example.Editor".into(),

@@ -373,6 +373,7 @@ impl CompositorHandler for Villain {
             // surface. Space uses this geometry to decide what gets rendered
             // on each output.
             window.on_commit();
+            self.track_committed_size(&window);
             self.refresh_window_hints(&window);
             self.finish_new_window_focus(&window);
 

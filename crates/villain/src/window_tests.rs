@@ -630,7 +630,13 @@ border.width = { top = 0, right = 0, bottom = 0, left = 0 }
             assert_eq!(s.master_ratio(0), 6000);
             assert_eq!(s.workspace_layout(0)[0].1.size.w, 480);
             assert_eq!(s.keyboard.current_focus(), focus);
+            let before = find(s, "primary");
+            assert_eq!(before.pid, Some(std::process::id()));
+            assert!(before.geometry.is_some());
             s.switch_workspace(1);
+            let hidden = find(s, "primary");
+            assert_eq!(hidden.pid, before.pid);
+            assert_eq!(hidden.geometry, None);
             assert_eq!(s.master_ratio(1), 5000);
             s.switch_workspace(0);
             assert_eq!(s.master_ratio(0), 6000);

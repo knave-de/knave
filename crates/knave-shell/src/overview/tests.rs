@@ -35,6 +35,8 @@ fn snapshot() -> DesktopSnapshot {
             .collect(),
         windows: (1..=14)
             .map(|id| WindowSummary {
+                pid: None,
+                geometry: None,
                 id: WindowId(id),
                 title: format!("Window {id}"),
                 app_id: "Editor".into(),
@@ -161,6 +163,8 @@ fn dock_app() -> Overview {
     let mut desktop = snapshot();
     desktop.windows.retain(|window| window.id.0 != 14);
     desktop.windows.push(WindowSummary {
+        pid: None,
+        geometry: None,
         id: WindowId(14),
         title: "Other workspace".into(),
         app_id: "Other Workspace App".into(),
@@ -172,6 +176,8 @@ fn dock_app() -> Overview {
         maximized: false,
     });
     desktop.windows.push(WindowSummary {
+        pid: None,
+        geometry: None,
         id: WindowId(15),
         title: "Minimized tool".into(),
         app_id: "Tool 03".into(),

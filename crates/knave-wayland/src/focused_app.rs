@@ -257,6 +257,8 @@ mod tests {
                 visible_window_count: 1,
             }],
             windows: vec![WindowSummary {
+                pid: None,
+                geometry: None,
                 id: WindowId(7),
                 title: "Editor — 文書 📄".into(),
                 app_id: "org.example.Editor".into(),
