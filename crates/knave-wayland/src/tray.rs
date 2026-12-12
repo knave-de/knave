@@ -635,7 +635,7 @@ async fn activate(
             return proxy.call("Scroll", &(delta, "vertical")).await;
         }
     };
-    if method == "ContextMenu" {
+    if method == "ContextMenu" && endpoint.menu_path.is_some() {
         // Replace and reap the previous popup; no detached children survive the host.
         *menu = None;
         let cached_rows = serialize_menu_rows(endpoint.menu_rows.as_deref().unwrap_or(&[]))?;
