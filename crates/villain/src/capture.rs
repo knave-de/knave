@@ -34,6 +34,12 @@ use wayland_protocols::ext::{
         ext_image_copy_capture_session_v1 as session,
     },
 };
+const SHM_FORMATS: [wl_shm::Format; 3] = [
+    wl_shm::Format::Xrgb8888,
+    wl_shm::Format::Argb8888,
+    wl_shm::Format::Abgr8888,
+];
+
 const MAX_SESSIONS: usize = 8;
 pub(crate) const MAX_PIXELS: i64 = 8 * 1024 * 1024;
 
@@ -87,7 +93,9 @@ fn constraints(resource: &session::ExtImageCopyCaptureSessionV1, data: &SessionD
     }
     let size = *data.size.lock().unwrap();
     resource.buffer_size(size.w as u32, size.h as u32);
-    resource.shm_format(wl_shm::Format::Abgr8888);
+    for format in SHM_FORMATS {
+        resource.shm_format(format);
+    }
     resource.done();
 }
 impl GlobalDispatch<sources::ExtOutputImageCaptureSourceManagerV1, ()> for Villain {
@@ -361,6 +369,21 @@ fn fail_pending(state: &mut Villain) {
         frame.failed(frame::FailureReason::Unknown);
     }
 }
+/// SAFETY: destination must be writable for source.len() bytes and disjoint
+/// from the source. The offset and stride need not be word-aligned.
+unsafe fn write_row(source: &[u8], destination: *mut u8, format: wl_shm::Format) {
+    if format == wl_shm::Format::Abgr8888 {
+        unsafe { std::ptr::copy_nonoverlapping(source.as_ptr(), destination, source.len()) };
+        return;
+    }
+    // Convert during the copy so cached workspace frames stay RGBA.
+    let opaque = format == wl_shm::Format::Xrgb8888;
+    for (i, &[r, g, b, a]) in source.as_chunks::<4>().0.iter().enumerate() {
+        let pixel = [b, g, r, if opaque { 255 } else { a }];
+        unsafe { destination.add(i * 4).cast::<[u8; 4]>().write(pixel) };
+    }
+}
+
 fn finish_pending(state: &mut Villain) {
     state.capture.scheduled = false;
     for frame in std::mem::take(&mut state.capture.pending) {
@@ -453,7 +476,7 @@ fn finish_pending(state: &mut Villain) {
             *data.session.last_allowed.lock().unwrap() = Some(pixels.clone());
         }
         let valid = with_buffer_contents_mut(&buffer, |ptr, len, info| {
-            if info.format != wl_shm::Format::Abgr8888
+            if !SHM_FORMATS.contains(&info.format)
                 || info.width != size.w
                 || info.height != size.h
                 || info.stride < size.w * 4
@@ -469,13 +492,17 @@ fn finish_pending(state: &mut Villain) {
             if end.is_none_or(|end| end > len) {
                 return false;
             }
-            for y in 0..size.h as usize {
-                // SAFETY: validated pool bounds, format, stride and source size. No references to shared memory escape.
+            if pixels.len() != row * size.h as usize {
+                return false;
+            }
+            for (y, source) in pixels.chunks_exact(row).enumerate() {
+                // SAFETY: each row fits the checked SHM range. The renderer owns
+                // the source and no Rust reference is created to client memory.
                 unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        pixels.as_ptr().add(y * row),
+                    write_row(
+                        source,
                         ptr.add(info.offset as usize + y * stride),
-                        row,
+                        info.format,
                     );
                 }
             }
@@ -698,4 +725,27 @@ pub(crate) fn screenshot_output_frame(
         scale,
         pixels,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_rows_respect_channel_order_alpha_and_padding() {
+        let source = [108, 20, 3, 128, 0, 0, 255, 255];
+        for (format, expected) in [
+            (wl_shm::Format::Xrgb8888, [3, 20, 108, 255, 255, 0, 0, 255]),
+            (wl_shm::Format::Argb8888, [3, 20, 108, 128, 255, 0, 0, 255]),
+            (wl_shm::Format::Abgr8888, source),
+        ] {
+            let mut padded = [42u8; 10];
+            // SAFETY: the eight-byte destination is disjoint from source.
+            unsafe {
+                write_row(&source, padded[1..9].as_mut_ptr(), format);
+            }
+            assert_eq!(padded[1..9], expected);
+            assert_eq!((padded[0], padded[9]), (42, 42));
+        }
+    }
 }
