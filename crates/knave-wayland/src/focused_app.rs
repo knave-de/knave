@@ -34,17 +34,13 @@ pub(super) struct ResultIcon {
 
 pub(super) type Identity = (WindowId, WorkspaceId, String);
 
-pub(super) fn identity(snapshot: &DesktopSnapshot) -> Option<Identity> {
-    let workspace = snapshot
-        .workspaces
-        .iter()
-        .find(|workspace| workspace.active)?
-        .workspace;
-    snapshot
-        .windows
-        .iter()
-        .find(|window| window.focused && !window.minimized && window.workspace == workspace)
-        .map(|window| (window.id, workspace, window.app_id.clone()))
+pub(super) fn identity_for(
+    snapshot: &DesktopSnapshot,
+    current: knave_shell_ui::status_bar::CurrentWorkspace<'_>,
+) -> Option<Identity> {
+    current
+        .window(snapshot)
+        .map(|w| (w.id, w.workspace, w.app_id.clone()))
 }
 
 pub(super) fn request(identity: Option<&Identity>, token: u64) -> Option<Request> {
@@ -240,6 +236,13 @@ fn generic_icon() -> UiImage {
 mod tests {
     use super::*;
     use knave_desktop_api::{WindowSummary, WorkspaceSummary};
+
+    fn identity(snapshot: &DesktopSnapshot) -> Option<Identity> {
+        identity_for(
+            snapshot,
+            knave_shell_ui::status_bar::CurrentWorkspace::Focused,
+        )
+    }
 
     fn snapshot() -> DesktopSnapshot {
         DesktopSnapshot {

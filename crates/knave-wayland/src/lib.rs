@@ -1013,8 +1013,21 @@ impl Runtime {
         self.request_draw(qh);
     }
 
-    fn set_focused_app(&mut self, snapshot: Option<&DesktopSnapshot>) {
-        let next = snapshot.and_then(focused_app::identity);
+    fn update_focused_app(&mut self) {
+        use knave_shell_ui::status_bar::CurrentWorkspace;
+        let output = self.surface_output_name();
+        let current = if self.app.is_none() && self.role == ShellRole::Bar {
+            CurrentWorkspace::Output(
+                output.as_deref(),
+                self.focused_icon_key.as_ref().map(|key| key.0),
+            )
+        } else {
+            CurrentWorkspace::Focused
+        };
+        let next = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| focused_app::identity_for(snapshot, current));
         if next == self.focused_icon_key {
             return;
         }
@@ -1143,7 +1156,6 @@ impl Runtime {
         {
             match update {
                 Ok(snapshot) => {
-                    self.set_focused_app(Some(&snapshot));
                     if let Some(app) = &mut self.app {
                         app.desktop_snapshot(&snapshot);
                     }
@@ -1155,7 +1167,6 @@ impl Runtime {
                     self.snapshot = Some(snapshot);
                 }
                 Err(_) => {
-                    self.set_focused_app(None);
                     self.snapshot = None;
                     self.preview_refresh = true;
                     self.pane_requested.clear();
@@ -1167,6 +1178,9 @@ impl Runtime {
             }
             self.scene_dirty = true;
             should_render = true;
+        }
+        if self.scene_dirty && self.focused_icon_worker.is_some() {
+            self.update_focused_app();
         }
         if let Some(result) = self
             .focused_icon_worker
@@ -1295,7 +1309,10 @@ impl Runtime {
                     self.notification_snapshot.as_ref(),
                     &self.applets,
                     self.focused_app_icon.as_ref(),
-                    knave_shell_ui::status_bar::CurrentWorkspace::Output(output_name.as_deref()),
+                    knave_shell_ui::status_bar::CurrentWorkspace::Output(
+                        output_name.as_deref(),
+                        self.focused_icon_key.as_ref().map(|key| key.0),
+                    ),
                 );
                 bar.set_user_policy(self.theme_policy, &self.user_theme_css)
                     .expect("bundled shell theme stylesheet is valid");

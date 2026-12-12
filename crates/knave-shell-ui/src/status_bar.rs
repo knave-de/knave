@@ -84,14 +84,38 @@ pub enum CurrentWorkspace<'a> {
     Focused,
     /// The workspace displayed on the bar's own output. An unknown output
     /// marks no workspace rather than guessing from keyboard focus.
-    Output(Option<&'a str>),
+    Output(Option<&'a str>, Option<knave_desktop_api::WindowId>),
 }
 
 impl CurrentWorkspace<'_> {
+    /// Resolve the title and icon together, retaining local focus when another output takes input.
+    pub fn window(self, snapshot: &DesktopSnapshot) -> Option<&knave_desktop_api::WindowSummary> {
+        let workspace = snapshot.workspaces.iter().find(|w| self.matches(w))?;
+        let mut windows = snapshot
+            .windows
+            .iter()
+            .filter(|w| !w.minimized && w.workspace == workspace.workspace);
+        if workspace.active {
+            return windows.find(|w| w.focused);
+        }
+        let Self::Output(_, remembered) = self else {
+            return None;
+        };
+        // A restarted bar has no focus history. Only infer a window when unambiguous.
+        windows
+            .clone()
+            .find(|w| w.fullscreen)
+            .or_else(|| windows.clone().find(|w| Some(w.id) == remembered))
+            .or_else(|| {
+                let only = windows.next()?;
+                windows.next().is_none().then_some(only)
+            })
+    }
+
     fn matches(self, workspace: &knave_desktop_api::WorkspaceSummary) -> bool {
         match self {
             Self::Focused => workspace.active,
-            Self::Output(output) => output.is_some() && workspace.output.as_deref() == output,
+            Self::Output(output, _) => output.is_some() && workspace.output.as_deref() == output,
         }
     }
 }
@@ -363,7 +387,7 @@ impl StatusBar {
         let focus_right = applets
             .first()
             .map_or(controls_left, |(rect, _)| rect.x - 4.0 - GROUP_GAP);
-        let focus = desktop.and_then(focused_window);
+        let focus = desktop.and_then(|snapshot| current.window(snapshot));
         let focus_available = focus_right - focus_x;
         // Focus is the first optional section to give way to workspace and control targets.
         if let Some(window) = focus.filter(|window| {
@@ -558,16 +582,6 @@ fn visible_workspaces<'a>(
         visible.sort_by_key(|workspace| workspace.workspace.0);
     }
     visible
-}
-
-fn focused_window(snapshot: &DesktopSnapshot) -> Option<&knave_desktop_api::WindowSummary> {
-    let workspace = snapshot
-        .workspaces
-        .iter()
-        .find(|workspace| workspace.active)?;
-    snapshot.windows.iter().find(|window| {
-        window.focused && !window.minimized && window.workspace == workspace.workspace
-    })
 }
 
 fn append_system_icons(scene: &mut UiScene, x: f32) {
@@ -1086,10 +1100,16 @@ mod tests {
         };
         // Workspace 1 holds keyboard focus on the left output throughout.
         assert_eq!(primary(CurrentWorkspace::Focused), vec![1]);
-        assert_eq!(primary(CurrentWorkspace::Output(Some("left"))), vec![1]);
-        assert_eq!(primary(CurrentWorkspace::Output(Some("right"))), vec![2]);
-        assert!(primary(CurrentWorkspace::Output(None)).is_empty());
-        assert!(primary(CurrentWorkspace::Output(Some("gone"))).is_empty());
+        assert_eq!(
+            primary(CurrentWorkspace::Output(Some("left"), None)),
+            vec![1]
+        );
+        assert_eq!(
+            primary(CurrentWorkspace::Output(Some("right"), None)),
+            vec![2]
+        );
+        assert!(primary(CurrentWorkspace::Output(None, None)).is_empty());
+        assert!(primary(CurrentWorkspace::Output(Some("gone"), None)).is_empty());
     }
 
     #[test]
@@ -1176,6 +1196,37 @@ mod tests {
             assert_ne!(active.text.color, inactive.text.color);
             assert!(contrast_ratio(active.text.color, active_fill) >= 7.0);
         }
+    }
+
+    #[test]
+    fn inactive_output_retains_only_its_own_non_minimized_window() {
+        use knave_desktop_api::{WindowId, WindowSummary};
+        let mut state = desktop();
+        state.workspaces[2].output = Some("right".into());
+        let right = CurrentWorkspace::Output(Some("right"), Some(WindowId(2)));
+        for id in 1..=3 {
+            state.windows.push(WindowSummary {
+                id: WindowId(id),
+                title: format!("Window {id}"),
+                app_id: format!("app{id}"),
+                workspace: WorkspaceId(if id == 1 { 1 } else { 2 }),
+                focused: id == 1,
+                minimized: false,
+                floating: false,
+                fullscreen: false,
+                maximized: false,
+            });
+        }
+        assert_eq!(right.window(&state).unwrap().title, "Window 2");
+        assert!(
+            CurrentWorkspace::Output(Some("right"), None)
+                .window(&state)
+                .is_none()
+        );
+        state.windows[1].minimized = true;
+        assert_eq!(right.window(&state).unwrap().app_id, "app3");
+        state.windows[2].workspace = WorkspaceId(1);
+        assert!(right.window(&state).is_none());
     }
 
     #[test]
