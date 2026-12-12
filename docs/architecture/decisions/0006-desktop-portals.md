@@ -32,8 +32,10 @@ The backend lives under `~/.local/libexec`, activation and routing defaults unde
 `~/.local/share`, and the user unit under `$XDG_CONFIG_HOME/systemd/user`. The
 installer generates absolute paths and preserves user routing overrides. Direct
 sessions export `Knave:Villain` and the resolved Shell executable; nested sessions
-never import activation environment into the host bus. The backend is activated
-on demand, without a frontend ordering cycle or enabled startup unit. Compositor
+never import activation environment into the host bus. At direct login the activation worker
+clears the enabled backend’s failure counter and restarts its Type=dbus unit.
+Only after the backend acquires its name does the worker restart the broker.
+Later D-Bus activation remains available on demand. Compositor
 loss causes a successful backend exit, avoiding failure-restart loops.
 
 Capture has a global eight-session/frame budget in Villain and eight streams in
