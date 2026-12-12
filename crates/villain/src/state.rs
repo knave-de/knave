@@ -66,6 +66,7 @@ pub struct Villain {
     pub(crate) gestures: crate::gestures::Gestures,
     pub(crate) workspace_motion: crate::workspace_motion::WorkspaceMotion,
     pub(crate) screenshot: crate::screenshot::ScreenshotState,
+    pub(crate) toplevel_managers: Vec<crate::foreign_toplevel::Subscription>,
     pub(crate) foreign_toplevel_state:
         smithay::wayland::foreign_toplevel_list::ForeignToplevelListState,
     pub tty: Option<crate::tty::Tty>,
@@ -213,6 +214,7 @@ impl Villain {
         let pointer = seat.add_pointer();
         let initial_workspace_count = (config.workspace.predefined as usize + 1).max(2);
 
+        crate::foreign_toplevel::init(&display_handle);
         crate::capture::init(&display_handle);
         smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(&display_handle);
         smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(
@@ -222,6 +224,7 @@ impl Villain {
             &display_handle,
         );
         Self {
+            toplevel_managers: Vec::new(),
             foreign_toplevel_state:
                 smithay::wayland::foreign_toplevel_list::ForeignToplevelListState::new::<Self>(
                     &display_handle,

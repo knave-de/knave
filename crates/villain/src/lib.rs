@@ -12,6 +12,7 @@ mod config;
 mod cursor;
 mod dispatch;
 mod focus;
+mod foreign_toplevel;
 mod frame_clock;
 mod gesture_test;
 mod gestures;
