@@ -69,11 +69,10 @@ impl KeybindRegistry {
     ) -> Result<bool, String> {
         let modkey = parse_modkey(modkey)?;
         let key = parse_portal_trigger(trigger, modkey)?;
-        let reserved_session_chord = key == parse_portal_trigger("CTRL+ALT+BACKSPACE", modkey)?
-            || (1..=12).any(|number| {
-                parse_portal_trigger(&format!("CTRL+ALT+F{number}"), modkey)
-                    .is_ok_and(|reserved| key == reserved)
-            });
+        let reserved_session_chord = (1..=12).any(|number| {
+            parse_portal_trigger(&format!("CTRL+ALT+F{number}"), modkey)
+                .is_ok_and(|reserved| key == reserved)
+        });
         Ok(reserved_session_chord
             || self
                 .bindings
@@ -131,11 +130,10 @@ impl KeybindRegistry {
         }).ok_or_else(|| "global shortcut is not registered".to_string())?;
         let modkey = parse_modkey(modkey)?;
         let key = parse_portal_trigger(trigger, modkey)?;
-        let reserved = key == parse_portal_trigger("CTRL+ALT+BACKSPACE", modkey)?
-            || (1..=12).any(|number| {
-                parse_portal_trigger(&format!("CTRL+ALT+F{number}"), modkey)
-                    .is_ok_and(|reserved| key == reserved)
-            });
+        let reserved = (1..=12).any(|number| {
+            parse_portal_trigger(&format!("CTRL+ALT+F{number}"), modkey)
+                .is_ok_and(|reserved| key == reserved)
+        });
         if reserved
             || configured
                 .bindings
@@ -726,13 +724,7 @@ pub(crate) fn handle_keyboard_key_from_source(
             }
             if pressed && mods.ctrl && mods.alt {
                 let sym = key.modified_sym().raw();
-                let action = if key
-                    .raw_syms()
-                    .iter()
-                    .any(|sym| sym.raw() == keysyms::KEY_BackSpace)
-                {
-                    Some(KeyboardAction::Dispatch(Dispatch::Quit))
-                } else if state.tty.is_some()
+                let action = if state.tty.is_some()
                     && (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&sym)
                 {
                     Some(KeyboardAction::Vt(
@@ -750,9 +742,7 @@ pub(crate) fn handle_keyboard_key_from_source(
                     return FilterResult::Intercept(Some(action));
                 }
             }
-            // Inhibition only removes the configurable bindings. Session
-            // escape chords above run regardless, so an inhibited client can
-            // never lock the user out of VT switching or session quit.
+            // Only VT switching bypasses a client's shortcut inhibitor.
             if pressed
                 && !inhibited
                 && let Some(action) = state.config.keybinds.find_modifier_only(
@@ -848,6 +838,27 @@ pub(crate) fn handle_keyboard_key_from_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logout_requires_an_explicit_binding() {
+        let defaults = KeybindRegistry::defaults("Super").unwrap();
+        let empty = KeybindRegistry::empty();
+        let chord = "CTRL+ALT+BACKSPACE";
+        assert!(!defaults.conflicts_with(&empty, chord, "Super").unwrap());
+        assert!(
+            defaults
+                .conflicts_with(&empty, "CTRL+ALT+F1", "Super")
+                .unwrap()
+        );
+        let configured =
+            KeybindRegistry::with_overrides("Super", &[spec(chord, "quit", &[])]).unwrap();
+        let key = [Keysym::new(keysyms::KEY_BackSpace)];
+        assert!(matches!(
+            configured.find(&key, true, true, false, false),
+            Some(Dispatch::Quit)
+        ));
+        assert!(configured.conflicts_with(&empty, chord, "Super").unwrap());
+    }
 
     #[test]
     fn global_shortcut_replacement_is_atomic_on_conflict() {
