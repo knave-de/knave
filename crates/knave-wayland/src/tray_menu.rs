@@ -454,7 +454,11 @@ impl Application for Menu {
                 .iter()
                 .map(|row| if row.separator { 10.0 } else { 32.0 })
                 .sum::<f32>()
-                + if self.page.parent.is_some() { 64.0 } else { 32.0 }
+                + if self.page.parent.is_some() {
+                    64.0
+                } else {
+                    32.0
+                }
                 + status_height)
                 .max(96.0)
                 .min((size[1] - top).max(1.0));
