@@ -12,7 +12,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::state::Villain;
@@ -204,17 +204,25 @@ impl ActivationWorker {
 
     pub(crate) fn submit(&mut self, environment: BTreeMap<String, String>, restart_portal: bool) {
         self.start();
+        self.queue(environment, restart_portal);
+    }
+
+    fn queue(&self, environment: BTreeMap<String, String>, restart_portal: bool) {
         let (pending, ready) = &*self.pending;
         let mut pending = pending.lock().unwrap();
-        if pending
-            .replace(ActivationCommand::Run {
-                environment,
-                restart_portal,
-            })
-            .is_some()
-        {
-            tracing::debug!("replaced pending session activation with the latest environment");
-        }
+        // A later XWayland environment update must not cancel login recovery.
+        let restart_portal = restart_portal
+            || matches!(
+                *pending,
+                Some(ActivationCommand::Run {
+                    restart_portal: true,
+                    ..
+                })
+            );
+        *pending = Some(ActivationCommand::Run {
+            environment,
+            restart_portal,
+        });
         ready.notify_one();
     }
 }
@@ -257,7 +265,7 @@ fn activate_in_background(
     restart_portal: bool,
     stop: &AtomicBool,
 ) {
-    if !run(
+    run(
         Command::new("systemctl")
             .args(["--user", "import-environment"])
             .args(
@@ -268,9 +276,7 @@ fn activate_in_background(
             .envs(&environment),
         "import the Villain systemd activation environment",
         stop,
-    ) {
-        return;
-    }
+    );
 
     let assignments = ACTIVATION_KEYS
         .iter()
@@ -287,36 +293,35 @@ fn activate_in_background(
     }
 
     if restart_portal {
-        // The broker chooses its settings backend on startup. If the old
-        // backend is still stopping, activation can time out and leave the
-        // broker serving the default appearance for the whole session.
-        if !run(
-            Command::new("systemctl")
-                .args([
-                    "--user",
-                    "try-restart",
-                    "xdg-desktop-portal-gtk.service",
-                    "xdg-desktop-portal-knave.service",
-                ])
-                .envs(&environment),
-            "restart the portal backends for Villain",
-            stop,
-        ) {
-            return;
-        }
-        let _ = run(
-            Command::new("systemctl")
-                .args([
-                    "--user",
-                    "try-restart",
-                    "--no-block",
-                    "xdg-desktop-portal.service",
-                ])
-                .envs(&environment),
-            "restart the desktop portal frontend for Villain",
-            stop,
+        restart_portals(
+            environment
+                .get("XDP_KNAVE_ENABLED")
+                .is_some_and(|value| value == "1"),
+            |action, unit| {
+                run(
+                    Command::new("systemctl")
+                        .args(["--user", action, unit])
+                        .envs(&environment),
+                    &format!("{action} {unit}"),
+                    stop,
+                )
+            },
         );
     }
+}
+
+fn restart_portals(enabled: bool, mut systemctl: impl FnMut(&str, &str) -> bool) {
+    const BACKEND: &str = "xdg-desktop-portal-knave.service";
+    // GTK is optional. Its absence must not prevent Knave activation.
+    systemctl("try-restart", "xdg-desktop-portal-gtk.service");
+    if enabled {
+        systemctl("reset-failed", BACKEND);
+        // Type=dbus makes a blocking restart wait for ownership of the backend name.
+        if !systemctl("restart", BACKEND) {
+            return;
+        }
+    }
+    systemctl("restart", "xdg-desktop-portal.service");
 }
 
 fn activation_environment(state: &Villain) -> BTreeMap<String, String> {
@@ -332,20 +337,25 @@ fn activation_environment(state: &Villain) -> BTreeMap<String, String> {
 }
 
 fn run(command: &mut Command, purpose: &str, stop: &AtomicBool) -> bool {
+    if stop.load(Ordering::Acquire) {
+        return false;
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            tracing::debug!(%purpose, "session integration command is not installed");
-            return true;
+            tracing::warn!(%purpose, "session integration command is not installed");
+            return false;
         }
         Err(error) => {
             tracing::warn!(%error, %purpose, "could not run session integration command");
-            return true;
+            return false;
         }
     };
 
     loop {
-        if stop.load(Ordering::Acquire) {
+        if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
+            tracing::warn!(%purpose, "session integration cancelled or timed out");
             let _ = child.kill();
             let _ = child.wait();
             return false;
@@ -358,14 +368,14 @@ fn run(command: &mut Command, purpose: &str, stop: &AtomicBool) -> bool {
             }
             Ok(Some(status)) => {
                 tracing::warn!(%status, %purpose, "session integration command failed");
-                return true;
+                return false;
             }
             Ok(None) => thread::sleep(Duration::from_millis(25)),
             Err(error) => {
                 tracing::warn!(%error, %purpose, "could not wait for session integration command");
                 let _ = child.kill();
                 let _ = child.wait();
-                return true;
+                return false;
             }
         }
     }
@@ -405,6 +415,70 @@ fn has_portal_config(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xwayland_update_preserves_pending_login_restart() {
+        let worker = ActivationWorker::new();
+        worker.queue(BTreeMap::new(), true);
+        let latest = BTreeMap::from([("DISPLAY".into(), ":42".into())]);
+        worker.queue(latest.clone(), false);
+        let Some(ActivationCommand::Run {
+            environment,
+            restart_portal,
+        }) = worker.pending.0.lock().unwrap().take()
+        else {
+            panic!("lost login request")
+        };
+        assert_eq!(environment, latest);
+        assert!(restart_portal);
+    }
+
+    #[test]
+    fn activation_orders_backend_before_broker() {
+        let mut calls = Vec::new();
+        restart_portals(true, |action, unit| {
+            println!("mock systemctl --user {action} {unit}");
+            calls.push(format!("{action} {unit}"));
+            !unit.contains("gtk")
+        });
+        assert_eq!(
+            calls,
+            [
+                "try-restart xdg-desktop-portal-gtk.service",
+                "reset-failed xdg-desktop-portal-knave.service",
+                "restart xdg-desktop-portal-knave.service",
+                "restart xdg-desktop-portal.service",
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_backend_leaves_broker_alone() {
+        restart_portals(true, |_, unit| {
+            assert_ne!(unit, "xdg-desktop-portal.service");
+            false
+        });
+    }
+
+    #[test]
+    fn disabled_backend_is_not_started() {
+        restart_portals(false, |_, unit| {
+            assert!(!unit.contains("knave"));
+            true
+        });
+    }
+
+    #[test]
+    fn command_failure_is_observable() {
+        let stop = AtomicBool::new(false);
+        assert!(!run(&mut Command::new("/bin/false"), "nonzero", &stop));
+        assert!(!run(
+            &mut Command::new("/nonexistent/knave-test"),
+            "missing",
+            &stop
+        ));
+        assert!(run(&mut Command::new("/bin/true"), "success", &stop));
+    }
 
     #[test]
     fn shipped_portal_configuration_selects_gtk() {
