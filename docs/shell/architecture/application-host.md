@@ -12,7 +12,10 @@ rejected before connecting.
 
 Input is delivered in protocol order, pointer batches coalesce before drawing,
 and one outstanding frame callback limits redraw scheduling. Idle applications
-have no redraw timer. Desktop IPC workers are enabled only when an application
+have no redraw timer. Visible status bars (including Overview) set a dispatch
+deadline at the next minute to refresh local time. The centered clock drops
+the date, then the time, when workspace or tray controls need the space.
+Desktop IPC workers are enabled only when an application
 opts in through `uses_desktop`; see [the overview contract](overview.md).
 Applications with background work receive a cloneable `Waker` through
 `Application::set_waker` before the first frame. `wake()` uses the same one-slot
