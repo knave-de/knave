@@ -14,9 +14,12 @@ Source selection always requires fresh consent,
 including restored sessions. No source is initially selected. Single-source requests
 use a clearly labeled “Share this screen” action, combining selection and approval
 in one click. Multi-source requests and screenshots
-retain selection plus explicit confirmation. Active-sharing controls occupy a compact
-350×36 top-right bar surface with Stop sharing and no keyboard focus, rather than
-a centered panel. The session owns cancellation and stop behavior.
+retain selection plus explicit confirmation. Each active share has a StatusNotifierItem and a
+dbusmenu Stop action. The existing private Sharing request runs a headless
+Shell control without a GPU surface. The tray host renders disabled
+`x-knave-label` entries as plain text. Watcher loss or registration failure
+ends the control so the portal tears down capture. Rolling back Shell restores
+the previous control presentation without changing the picker contract.
 One consent dialog is allowed at a time; each has a 120-second deadline. A session owns its sharing
 control; control failure/exit stops capture. Cancellation, session close, client
 loss, compositor/PipeWire loss and backend shutdown release owned resources.

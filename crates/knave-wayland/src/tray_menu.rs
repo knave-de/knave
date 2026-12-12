@@ -24,6 +24,7 @@ pub(crate) struct MenuRow {
     pub(crate) label: String,
     pub(crate) enabled: bool,
     pub(crate) separator: bool,
+    pub(crate) informational: bool,
     pub(crate) submenu: bool,
 }
 type Row = MenuRow;
@@ -293,6 +294,7 @@ pub(super) fn rows(layout: WireLayout) -> zbus::Result<Vec<MenuRow>> {
                         .get("enabled")
                         .and_then(|v| bool::try_from(v).ok())
                         .unwrap_or(true),
+                    informational: text(&props, "type") == "x-knave-label",
                     separator: text(&props, "type") == "separator",
                     submenu: text(&props, "children-display") == "submenu" || !children.is_empty(),
                 }))
@@ -533,6 +535,8 @@ impl Application for Menu {
                     100 + index as u64,
                     if row.separator {
                         Widget::Text("────────────────".into())
+                    } else if row.informational {
+                        Widget::Text(label)
                     } else {
                         Widget::Button(label)
                     },
@@ -542,7 +546,7 @@ impl Application for Menu {
                     ..Default::default()
                 });
                 item.classes.push("tray-menu-action".into());
-                item.enabled = row.enabled && !row.separator;
+                item.enabled = row.informational || (row.enabled && !row.separator);
                 list.children.push(item);
             }
             panel.children.push(list);
@@ -643,6 +647,7 @@ mod tests {
                     label: "Cached action".into(),
                     enabled: true,
                     separator: false,
+                    informational: false,
                     submenu: false,
                 }],
                 1169.0,
@@ -849,6 +854,7 @@ mod tests {
                 label: "Cached action".into(),
                 enabled: true,
                 separator: false,
+                informational: false,
                 submenu: false,
             }]),
         );

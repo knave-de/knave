@@ -1,7 +1,8 @@
 //! Native portal selection and sharing controls on Knave's retained UI toolkit.
+mod indicator;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use knave_portal_api::{MAX_REQUEST, Operation, Reply, Request, SourceKind};
-use knave_ui::{DisplayList, TextWrap, UiImage, toolkit::*};
+use knave_ui::{DisplayList, UiImage, toolkit::*};
 use knave_wayland::{Application, KeyboardMode, SurfaceLayer, SurfaceOptions, SurfacePosition};
 use std::{
     collections::BTreeSet,
@@ -29,7 +30,6 @@ impl Mode {
 }
 pub struct Picker {
     theme: Theme,
-    workspace_frozen: bool,
     mode: Mode,
     request: Request,
     selected: BTreeSet<u32>,
@@ -52,6 +52,9 @@ impl Picker {
 
     pub fn with_theme(request: Request, theme: Theme) -> Result<Self, String> {
         request.validate()?;
+        if request.operation == Operation::Sharing {
+            return Err("active sharing uses the tray".into());
+        }
         let images = request
             .sources
             .iter()
@@ -80,7 +83,6 @@ impl Picker {
             .map_err(|e| e.to_string())?;
         Ok(Self {
             theme,
-            workspace_frozen: false,
             mode: if request
                 .sources
                 .iter()
@@ -119,9 +121,6 @@ impl Picker {
         self.closed = true;
     }
     fn compose(&self) -> Element {
-        if self.request.operation == Operation::Sharing {
-            return self.sharing_control();
-        }
         let mut root = Element::new(0, Widget::Panel).layout(Layout {
             padding: 24.0,
             gap: 16.0,
@@ -145,14 +144,7 @@ impl Picker {
         root.children.push(
             Element::new(
                 5,
-                Widget::Text(format!(
-                    "{app} — {}",
-                    if self.request.operation == Operation::Sharing {
-                        "can see the selected screens"
-                    } else {
-                        "will see only what you approve"
-                    }
-                )),
+                Widget::Text(format!("{app} — will see only what you approve")),
             )
             .layout(Layout {
                 height: Length::Px(48.0),
@@ -193,7 +185,7 @@ impl Picker {
                 root.children.push(Element::new(11, Widget::Text("Share selected workspaces. Switching elsewhere freezes the last shared frame.".into())).layout(Layout { height: Length::Px(44.0), ..Default::default() }));
             }
         }
-        if self.request.operation != Operation::Sharing {
+        {
             let mut grid = Element::new(6, Widget::Panel)
                 .without_surface()
                 .class("shell-structure")
@@ -308,7 +300,7 @@ impl Picker {
                 gap: 12.0,
                 ..Default::default()
             });
-        if self.request.operation != Operation::Sharing {
+        {
             buttons
                 .children
                 .push(Element::new(CANCEL.0, Widget::Button("Cancel".into())));
@@ -330,7 +322,7 @@ impl Picker {
                 .into(),
             ),
         );
-        confirm.enabled = self.request.operation == Operation::Sharing || !self.selected.is_empty();
+        confirm.enabled = !self.selected.is_empty();
         if self.direct_share() {
             buttons.children[0].layout.width = Length::Px(120.0);
             buttons.children.push(Element::new(
@@ -350,71 +342,6 @@ impl Picker {
         root.children.push(buttons);
         knave_shell_ui::styles::root(root.class("portal-picker"), self.theme)
     }
-
-    fn sharing_control(&self) -> Element {
-        let mut root = Element::new(0, Widget::Panel).layout(Layout {
-            flow: Flow::Row,
-            padding: 6.0,
-            gap: 6.0,
-            ..Default::default()
-        });
-        let app = if self.request.app_id.is_empty() {
-            "Application"
-        } else {
-            &self.request.app_id
-        };
-        let workspace_numbers: Vec<_> = self
-            .request
-            .sources
-            .iter()
-            .filter_map(|source| {
-                if let SourceKind::Workspace { workspace } = source.kind {
-                    Some(workspace.to_string())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let text = if !workspace_numbers.is_empty() {
-            format!(
-                "{} · {}",
-                if self.workspace_frozen {
-                    "Frozen"
-                } else {
-                    "Sharing"
-                },
-                workspace_numbers.join(", ")
-            )
-        } else {
-            format!(
-                "Sharing · {}",
-                self.request
-                    .sources
-                    .first()
-                    .map_or(app, |source| source.name.as_str())
-            )
-        };
-        let mut label = Element::new(4, Widget::Text(text)).layout(Layout {
-            height: Length::Fill,
-            ..Default::default()
-        });
-        label.style.text.wrap = TextWrap::None;
-        label.classes.push(if self.workspace_frozen {
-            "portal-frozen".into()
-        } else {
-            "portal-sharing".into()
-        });
-        root.children.push(label);
-        root.children.push(
-            Element::new(CONFIRM.0, Widget::Button("Stop sharing".into())).layout(Layout {
-                width: Length::Px(104.0),
-                height: Length::Fill,
-                padding: 3.0,
-                ..Default::default()
-            }),
-        );
-        knave_shell_ui::styles::root(root.class("portal-picker"), self.theme)
-    }
 }
 impl Application for Picker {
     fn theme_policy_changed(
@@ -428,29 +355,6 @@ impl Application for Picker {
         self.dirty = true;
         Ok(())
     }
-    fn uses_desktop(&self) -> bool {
-        self.request.operation == Operation::Sharing
-            && self
-                .request
-                .sources
-                .iter()
-                .any(|source| matches!(source.kind, SourceKind::Workspace { .. }))
-    }
-    fn desktop_snapshot(&mut self, snapshot: &knave_desktop_api::DesktopSnapshot) {
-        if !self.uses_desktop() {
-            return;
-        }
-        let active = snapshot
-            .workspaces
-            .iter()
-            .find(|workspace| workspace.active)
-            .map(|workspace| workspace.workspace.0);
-        let frozen = !self.request.sources.iter().any(|source| matches!(source.kind, SourceKind::Workspace { workspace } if Some(workspace) == active));
-        if frozen != self.workspace_frozen {
-            self.workspace_frozen = frozen;
-            self.dirty = true;
-        }
-    }
     fn cursor(&self) -> CursorShape {
         self.scene.cursor()
     }
@@ -463,8 +367,7 @@ impl Application for Picker {
                 repeat: false,
                 ..
             }
-        ) && self.request.operation != Operation::Sharing
-        {
+        ) {
             self.respond(Vec::new());
             return;
         }
@@ -477,7 +380,7 @@ impl Application for Picker {
             } else if id == CANCEL {
                 self.respond(Vec::new());
             } else if id == CONFIRM {
-                if self.request.operation == Operation::Sharing || !self.selected.is_empty() {
+                if !self.selected.is_empty() {
                     self.respond(self.selected.iter().copied().collect());
                 }
             } else if let Some(source) =
@@ -516,7 +419,7 @@ impl Application for Picker {
                     )
                     .expect("portal stylesheet is valid");
                 scene.layout(size, text);
-                let initial = (self.request.operation != Operation::Sharing).then_some(CANCEL);
+                let initial = Some(CANCEL);
                 let _ = scene.set_focus(focus.or(initial));
                 self.scene = scene;
             }
@@ -529,26 +432,13 @@ impl Application for Picker {
         self.closed
     }
 }
-fn surface_options(sharing: bool) -> SurfaceOptions {
+fn surface_options() -> SurfaceOptions {
     SurfaceOptions {
-        size: Some(if sharing { [350, 36] } else { [820, 640] }),
-        position: if sharing {
-            SurfacePosition::TopRight
-        } else {
-            SurfacePosition::Center
-        },
-        keyboard: if sharing {
-            KeyboardMode::None
-        } else {
-            KeyboardMode::Exclusive
-        },
+        size: Some([820, 640]),
+        position: SurfacePosition::Center,
+        keyboard: KeyboardMode::Exclusive,
         layer: SurfaceLayer::Overlay,
-        namespace: if sharing {
-            "knave-portal-sharing"
-        } else {
-            "knave-portal-picker"
-        }
-        .into(),
+        namespace: "knave-portal-picker".into(),
     }
 }
 
@@ -566,17 +456,16 @@ pub fn run_with_theme(theme: Theme) -> Result<(), String> {
         return Err("picker request exceeds budget".into());
     }
     let request: Request = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    let sharing = request.operation == Operation::Sharing;
-    knave_wayland::run_application(
-        surface_options(sharing),
-        Picker::with_theme(request, theme)?,
-    )
-    .map_err(|e| e.to_string())
+    if request.operation == Operation::Sharing {
+        return indicator::run(request);
+    }
+    knave_wayland::run_application(surface_options(), Picker::with_theme(request, theme)?)
+        .map_err(|e| e.to_string())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn request() -> Request {
+    pub(super) fn request() -> Request {
         Request {
             request_id: "test".into(),
             app_id: "app".into(),
@@ -707,13 +596,10 @@ mod tests {
         );
     }
     #[test]
-    fn sharing_stop_button_closes_without_source_selection() {
+    fn active_sharing_cannot_construct_a_picker_surface() {
         let mut req = request();
         req.operation = Operation::Sharing;
-        let mut picker = Picker::new(req).unwrap();
-        picker.frame([350.0, 36.0], &mut Metrics);
-        click(&mut picker, CONFIRM);
-        assert!(picker.should_close());
+        assert!(Picker::new(req).is_err());
     }
     #[test]
     fn single_share_requires_one_explicit_source_activation() {
@@ -808,13 +694,6 @@ mod tests {
         assert!(picker.should_close());
     }
 
-    #[test]
-    fn sharing_control_is_small_and_never_requests_keyboard_focus() {
-        let options = surface_options(true);
-        assert_eq!(options.size, Some([350, 36]));
-        assert_eq!(options.position, SurfacePosition::TopRight);
-        assert_eq!(options.keyboard, KeyboardMode::None);
-    }
     #[test]
     fn escape_cancels() {
         let mut picker = Picker::new(request()).unwrap();

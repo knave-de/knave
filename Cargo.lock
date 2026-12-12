@@ -1488,6 +1488,8 @@ dependencies = [
  "polkit-agent",
  "serde_json",
  "tempfile",
+ "tokio",
+ "zbus",
  "zeroize",
 ]
 
