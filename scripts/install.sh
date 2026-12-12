@@ -43,6 +43,9 @@ while (($# > 0)); do
 done
 
 root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+if ! command -v swaylock >/dev/null; then
+    echo "Warning: screen locking requires Swaylock and its PAM configuration on the target system." >&2
+fi
 cargo build --release --locked --manifest-path "$root/Cargo.toml" -p knave
 
 install_cmd=(install)

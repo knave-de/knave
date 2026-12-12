@@ -13,6 +13,14 @@ workspace. Only the following remain separate:
 | [Knave UI](https://github.com/knave-de/knave-ui) | Renderer-independent UI toolkit, assets, wgpu renderer |
 | [xdg-desktop-portal-knave](https://github.com/knave-de/xdg-desktop-portal-knave) | Desktop portal backend |
 
+## Screen lock
+
+Install Swaylock with its distribution PAM policy before using Knave.
+Press **Ctrl+Alt+L**, choose **Quick Settings → Power → Lock**, or run
+`knave dispatch lock`. Type your login password and press Enter to unlock.
+If the locker crashes and the screens turn black, press a key to restart it.
+See [idle locking](docs/architecture/configuration.md#idle-locking).
+
 ## Workspace
 
 The Cargo workspace contains:

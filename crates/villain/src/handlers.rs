@@ -323,6 +323,15 @@ impl CompositorHandler for Villain {
         // This turns a client's wl_buffer commit into the state Smithay's
         // renderer can later inspect.
         on_commit_buffer_handler::<Self>(surface);
+        if self
+            .session_lock
+            .surfaces
+            .iter()
+            .any(|(_, s)| s.wl_surface() == surface)
+        {
+            self.request_repaint();
+            return;
+        }
         self.cursor.drag_icon_commit(surface);
         self.popups.commit(surface);
         if let Some(smithay::desktop::PopupKind::Xdg(popup)) = self.popups.find_popup(surface) {
@@ -787,6 +796,9 @@ impl XdgShellHandler for Villain {
     }
 
     fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        if self.session_lock.active {
+            return;
+        }
         use smithay::desktop::{
             PopupKeyboardGrab, PopupKind, PopupPointerGrab, find_popup_root_surface,
         };

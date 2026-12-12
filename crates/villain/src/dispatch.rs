@@ -27,6 +27,7 @@ pub enum FocusDirection {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dispatch {
+    Lock,
     PlacePanel(ShellPanel, String),
     SetNightLight(Option<u16>),
     ToggleFloatingFocused,
@@ -110,6 +111,7 @@ impl From<DesktopCommand> for Dispatch {
             DesktopCommand::FocusWindow { window } => Self::FocusWindow(window),
             DesktopCommand::RestoreWindow { window } => Self::RestoreWindow(window),
             DesktopCommand::Spawn { argv } => Self::Spawn(argv),
+            DesktopCommand::Lock => Self::Lock,
             DesktopCommand::Quit => Self::Quit,
             DesktopCommand::SetOverviewVisible { visible } => Self::SetOverviewVisible(visible),
         }
@@ -200,6 +202,9 @@ impl Villain {
     }
 
     pub fn dispatch(&mut self, dispatch: Dispatch) -> Result<(), DispatchError> {
+        if self.session_lock.active && !matches!(dispatch, Dispatch::Lock) {
+            return Err(DispatchError::Interaction("session locked"));
+        }
         match dispatch {
             Dispatch::SetNightLight(temperature) => {
                 self.night_light
@@ -261,6 +266,7 @@ impl Villain {
                 self.release_pointer_buttons();
                 self.appearance_renderer.clear();
                 self.config = config;
+                self.arm_idle();
                 self.trim_dynamic_workspaces();
                 if output_scale_changed {
                     self.apply_output_scale(self.config.output_scale);
@@ -379,6 +385,7 @@ impl Villain {
                     self.spawn(argv).map_err(DispatchError::Spawn)
                 }
             }
+            Dispatch::Lock => self.launch_locker().map_err(DispatchError::Spawn),
             Dispatch::Quit => {
                 self.loop_signal.stop();
                 Ok(())
