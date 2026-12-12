@@ -387,6 +387,19 @@ fn finish_opening_frames(state: &Villain) {
 #[test]
 #[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
 fn wayland_floating_and_fullscreen_requests() {
+    // The split assertions use full tile extents, including after reload.
+    const TILE_CONFIG: &str = "
+[compositor]
+switch_to_new_window_workspace = false
+[compositor.workspace]
+predefined = 9
+[compositor.appearance]
+gaps.outer = { top = 0, right = 0, bottom = 0, left = 0 }
+gaps.inner = { top = 0, right = 0, bottom = 0, left = 0 }
+border.width = { top = 0, right = 0, bottom = 0, left = 0 }
+";
+    let config_file = ConfigFileGuard::new();
+    config_file.write(TILE_CONFIG);
     let mut event_loop = EventLoop::try_new().unwrap();
     let mut state = Villain::new(
         &mut event_loop,
@@ -699,7 +712,7 @@ fn wayland_floating_and_fullscreen_requests() {
             assert_eq!(s.master_ratio(0), 6500);
             s.dispatch(Dispatch::ResetMaster).unwrap();
             assert_eq!(s.master_ratio(0), 7000);
-            std::fs::remove_file(path).unwrap();
+            std::fs::write(path, TILE_CONFIG).unwrap();
             s.dispatch(Dispatch::ReloadConfig).unwrap();
             assert_eq!(s.master_ratio(0), 5000);
             // Repeated adjustment must not accumulate beyond the bounds.
@@ -716,7 +729,7 @@ fn wayland_floating_and_fullscreen_requests() {
             "divider presses must not reach clients"
         );
         inspect(&sender, |s| {
-            use knave_config::appearance::{Corners, Edges, WindowAppearance};
+            use knave_config::appearance::{Corners, Edges};
             s.config.appearance.gaps.outer = Edges {
                 top: 10,
                 right: 20,
@@ -797,7 +810,7 @@ fn wayland_floating_and_fullscreen_requests() {
             );
             s.set_window_fullscreen(&first, false);
             s.set_window_maximized(&first, false);
-            s.config.appearance = WindowAppearance::default();
+            s.config.appearance = crate::config::RuntimeConfig::load().unwrap().appearance;
             s.relayout_active_workspace();
         });
         settle(&mut queue, &mut client);
