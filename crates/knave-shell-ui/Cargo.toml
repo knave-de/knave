@@ -8,6 +8,7 @@ license.workspace = true
 knave-ui.workspace = true
 knave-desktop-api.workspace = true
 png.workspace = true
+libc = "0.2"
 
 [dev-dependencies]
 knave-renderer.workspace = true

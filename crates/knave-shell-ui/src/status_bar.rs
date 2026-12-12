@@ -389,9 +389,20 @@ impl StatusBar {
             } else {
                 GROUP_GAP
             };
-        let focus_right = applets
+        let mut focus_right = applets
             .first()
             .map_or(controls_left, |(rect, _)| rect.x - 4.0 - GROUP_GAP);
+        if let Some((bounds, full)) = clock_slot(width, focus_x, focus_right)
+            && let Some(text) = local_clock(full)
+        {
+            focus_right = bounds.x - GROUP_GAP;
+            scene.push(crate::UiNode::Label {
+                id: crate::NodeId(40_014),
+                bounds,
+                color: Color::TEXT,
+                text,
+            });
+        }
         let focus = desktop.and_then(|snapshot| current.window(snapshot));
         let focus_available = focus_right - focus_x;
         // Focus is the first optional section to give way to workspace and control targets.
@@ -590,6 +601,53 @@ fn visible_workspaces<'a>(
     visible
 }
 
+fn clock_slot(width: f32, left: f32, right: f32) -> Option<(Rect, bool)> {
+    for (size, full) in [(116.0, true), (40.0, false)] {
+        let x = ((width - size) / 2.0).floor();
+        if x >= left && x + size <= right {
+            return Some((Rect::new(x, 0.0, size, STATUS_BAR_HEIGHT), full));
+        }
+    }
+    None
+}
+
+fn local_clock(full: bool) -> Option<String> {
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs()
+        .try_into()
+        .ok()?;
+    let mut out = std::mem::MaybeUninit::uninit();
+    // SAFETY: localtime_r fills caller-owned storage on success.
+    let local = unsafe {
+        if libc::localtime_r(&timestamp, out.as_mut_ptr()).is_null() {
+            return None;
+        }
+        out.assume_init()
+    };
+    let time = format!("{:02}:{:02}", local.tm_hour, local.tm_min);
+    if !full {
+        return Some(time);
+    }
+    let day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].get(local.tm_wday as usize)?;
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .get(local.tm_mon as usize)?;
+    Some(format!("{day} {month} {}  {time}", local.tm_mday))
+}
+
+#[cfg(test)]
+#[test]
+fn clock_yields_to_controls_before_overlapping() {
+    assert!(clock_slot(800., 200., 600.).unwrap().1);
+    assert!(!clock_slot(800., 370., 425.).unwrap().1);
+    assert!(clock_slot(800., 390., 600.).is_none());
+    assert!(clock_slot(800., 200., 410.).is_none());
+    assert_eq!(local_clock(false).unwrap().len(), 5);
+}
+
 fn append_system_icons(scene: &mut UiScene, x: f32, status: crate::status_icons::SystemStatus) {
     if let Some(image) = status.network() {
         scene.push(crate::UiNode::Image {
@@ -643,6 +701,7 @@ fn node_class(node: &crate::UiNode) -> &'static str {
         crate::UiNode::Panel { id, .. } if id.0 == 40_010 => "statusbar__unread-badge",
         crate::UiNode::Panel { .. } => "statusbar__applet-attention",
         crate::UiNode::Label { id, .. } => match id.0 {
+            40_014 => "statusbar__clock",
             8 => "statusbar__focused-title",
             40_011 => "statusbar__unread-count",
             40_012 => "statusbar__dnd-marker",

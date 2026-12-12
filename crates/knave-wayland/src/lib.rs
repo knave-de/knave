@@ -763,8 +763,9 @@ fn run_internal(
         )
         .ok();
     let ime_manager=globals.bind::<wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,_,_>(&queue_handle,1..=1,()).ok();
-    let notification_bar = ((options.is_none() && role == ShellRole::Bar)
-        || app.as_ref().is_some_and(|app| app.uses_status_bar()))
+    let has_bar = (options.is_none() && role == ShellRole::Bar)
+        || app.as_ref().is_some_and(|app| app.uses_status_bar());
+    let notification_bar = has_bar
         && std::env::var_os("KNAVE_NOTIFICATIONS_ENABLED").as_deref()
             != Some(std::ffi::OsStr::new("0"));
     if let Some(app) = &mut app {
@@ -865,9 +866,30 @@ fn run_internal(
     if let Some(app) = &mut state.app {
         app.set_waker(application::Waker::new(wake_sender.clone()));
     }
+    let mut last_minute = None;
     while !state.exit {
+        // Hidden Overview gets a fresh clock when it maps again.
+        let visible = has_bar && state.app.as_ref().is_none_or(|app| app.surface_visible());
+        let timeout = if visible {
+            let elapsed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            let minute = elapsed.as_secs() / 60;
+            if last_minute.replace(minute).is_some_and(|old| old != minute) {
+                state.scene_dirty = true;
+                state.request_draw(&queue_handle);
+                continue;
+            }
+            Some(
+                Duration::from_secs(60 - elapsed.as_secs() % 60)
+                    - Duration::from_nanos(elapsed.subsec_nanos().into()),
+            )
+        } else {
+            last_minute = None;
+            None
+        };
         event_loop
-            .dispatch(None, &mut state)
+            .dispatch(timeout, &mut state)
             .map_err(|error| WaylandError::Dispatch(error.to_string()))?;
     }
 

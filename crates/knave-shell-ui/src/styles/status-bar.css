@@ -13,6 +13,9 @@
     color: var(--on-accent);
 }
 
+.statusbar__clock { text-align: center; }
+
+.statusbar__clock,
 .statusbar__focused-title,
 .statusbar__applet-label,
 .statusbar__content {
