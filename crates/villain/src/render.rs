@@ -164,6 +164,7 @@ pub fn init_winit(
                 state.cancel_swipe(0);
                 state.cancel_workspace_motion();
                 state.overview_panes.clear();
+                state.pending_overview_panes = None;
                 state.output_size = state.winit.as_mut().unwrap().resize(
                     size,
                     state.config.output_scale,

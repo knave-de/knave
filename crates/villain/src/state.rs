@@ -93,6 +93,7 @@ pub struct Villain {
     pub shell_surfaces: Vec<crate::layer_shell::ShellSurface>,
     pub(crate) drag_marker_ids: [smithay::backend::renderer::element::Id; 2],
     pub overview_backdrop_id: smithay::backend::renderer::element::Id,
+    pub(crate) pending_overview_panes: Option<Vec<knave_desktop_api::OverviewPane>>,
     pub overview_panes: Vec<knave_desktop_api::OverviewPane>,
     pub overview_visible: bool,
     pub(crate) overview_reopen_pending: bool,
@@ -258,6 +259,7 @@ impl Villain {
                 smithay::backend::renderer::element::Id::new()
             }),
             overview_backdrop_id: smithay::backend::renderer::element::Id::new(),
+            pending_overview_panes: None,
             overview_panes: Vec::new(),
             overview_visible: false,
             overview_reopen_pending: false,
@@ -363,6 +365,7 @@ impl Villain {
             self.relayout_active_workspace();
             crate::screenshot::cancel(self, true);
             self.overview_panes.clear();
+            self.pending_overview_panes = None;
             self.publish_output_scale(scale);
             self.request_repaint();
         }

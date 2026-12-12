@@ -405,20 +405,44 @@ impl PaneWorker {
         let thread = thread::spawn(move || {
             const INITIAL_BACKOFF: Duration = Duration::from_millis(250);
             const MAX_BACKOFF: Duration = Duration::from_secs(5);
-            while let Ok(mut panes) = receiver.recv() {
+            let mut connection: Option<DesktopClient> = None;
+            loop {
+                // Release the server's client slot before its two-second idle timeout.
+                let mut panes = if connection.is_some() {
+                    match receiver.recv_timeout(Duration::from_secs(1)) {
+                        Ok(panes) => panes,
+                        Err(RecvTimeoutError::Timeout) => {
+                            connection = None;
+                            continue;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                } else if let Ok(panes) = receiver.recv() {
+                    panes
+                } else {
+                    return;
+                };
                 let mut backoff = INITIAL_BACKOFF;
                 loop {
-                    // New geometry replaces a failed request; never replay stale panes.
-                    while let Ok(newer) = receiver.try_recv() {
-                        panes = newer;
-                        backoff = INITIAL_BACKOFF;
-                    }
+                    let reused = connection.is_some();
                     let result = (|| {
-                        let mut client = DesktopClient::connect()?;
+                        if connection.is_none() {
+                            connection = Some(DesktopClient::connect()?);
+                        }
+                        let client = connection.as_mut().ok_or(ClientError::Disconnected)?;
                         client.request(&DesktopRequest::SetOverviewPanes {
                             panes: panes.clone(),
                         })
                     })();
+                    if let Err(error) = &result
+                        && !matches!(error, ClientError::Remote(_))
+                    {
+                        connection = None;
+                        // A stale stream can retry this idempotent replacement once immediately.
+                        if reused {
+                            continue;
+                        }
+                    }
                     let retry = match result {
                         Ok(DesktopResponse::Ok) => {
                             let _ = ack_tx.try_send(panes.clone());
@@ -438,9 +462,8 @@ impl PaneWorker {
                             retryable
                         }
                     };
-                    // Let the UI submit its newest geometry if the one-entry queue was full.
-                    let _ = wake.try_send(RuntimeWake::Redraw);
                     if !retry {
+                        let _ = wake.try_send(RuntimeWake::Redraw);
                         break;
                     }
                     match receiver.recv_timeout(backoff) {
@@ -843,7 +866,8 @@ fn run_internal(
             .then(|| PreviewWorker::start(wake_sender.clone())),
         pane_worker: (desktop_role && application_overview)
             .then(|| PaneWorker::start(wake_sender.clone())),
-        pane_requested: Vec::new(),
+        pane_in_flight: false,
+        pane_requested: None,
         pane_acknowledged: None,
         snapshot: None,
         previews: Vec::new(),
@@ -958,7 +982,8 @@ struct Runtime {
     action_worker: Option<ActionWorker>,
     preview_worker: Option<PreviewWorker>,
     pane_worker: Option<PaneWorker>,
-    pane_requested: Vec<OverviewPane>,
+    pane_in_flight: bool,
+    pane_requested: Option<Vec<OverviewPane>>,
     pane_acknowledged: Option<Vec<OverviewPane>>,
     snapshot: Option<DesktopSnapshot>,
     previews: Vec<WorkspacePreviewImage>,
@@ -1144,11 +1169,16 @@ impl Runtime {
             && let Some(app) = &mut self.app
         {
             app.host_error(&format!("Live workspace preview unavailable: {error}"));
-            self.pane_acknowledged = Some(self.pane_requested.clone());
+            self.pane_in_flight = false;
+            self.pane_acknowledged = self.pane_requested.take();
             self.scene_dirty = true;
         }
         if let Some(ack) = self.pane_worker.as_ref().and_then(PaneWorker::latest_ack) {
-            self.pane_acknowledged = Some(ack);
+            self.pane_in_flight = false;
+            self.pane_acknowledged = self
+                .pane_requested
+                .take()
+                .filter(|requested| *requested == ack);
             self.scene_dirty = true;
         }
         if let Some(app) = &mut self.app {
@@ -1210,14 +1240,12 @@ impl Runtime {
                     // Every frame is a change or reconnect initialization. A restarted
                     // compositor may reuse identical metadata with different pixels.
                     self.preview_refresh = true;
-                    self.pane_requested.clear();
-                    self.pane_acknowledged = None;
                     self.snapshot = Some(snapshot);
                 }
                 Err(_) => {
                     self.snapshot = None;
                     self.preview_refresh = true;
-                    self.pane_requested.clear();
+                    self.pane_requested = None;
                     self.pane_acknowledged = None;
                     if let Some(app) = &mut self.app {
                         app.desktop_unavailable();
@@ -1269,6 +1297,8 @@ impl Runtime {
         // Lifecycle requests must progress even when the application is unmapped.
         self.application_requests(qh);
         if self.app.as_ref().is_some_and(|app| !app.surface_visible()) {
+            self.pane_requested = None;
+            self.pane_acknowledged = None;
             if self.surface_buffer_attached {
                 self.layer.wl_surface().attach(None, 0, 0);
                 self.layer.wl_surface().commit();
@@ -1386,13 +1416,6 @@ impl Runtime {
             self.scene_dirty = false;
         }
         if !should_render {
-            if let Some(panes) = self.app.as_ref().and_then(|app| app.overview_panes())
-                && panes != self.pane_requested
-                && let Some(worker) = &self.pane_worker
-                && worker.update(panes.clone())
-            {
-                self.pane_requested = panes;
-            }
             return;
         }
         if let Some(app) = &mut self.app {
@@ -1409,13 +1432,15 @@ impl Runtime {
         }
         if let Some(panes) = self.app.as_ref().and_then(|app| app.overview_panes())
             && let Some(worker) = &self.pane_worker
-            && (panes != self.pane_requested || self.pane_acknowledged.as_ref() != Some(&panes))
-            && worker.update(panes.clone())
+            && (self.pane_in_flight || self.pane_acknowledged.as_ref() != Some(&panes))
         {
-            self.pane_requested = panes.clone();
-            // Commit the new shell layout immediately. Villain keeps the old
-            // previews until it accepts their replacement geometry, then its
-            // acknowledgement schedules a repaint with the matching panes.
+            // Only one layout may be in flight. After its acknowledgement,
+            // rebuild against the latest snapshot before committing any buffer.
+            if !self.pane_in_flight && worker.update(panes.clone()) {
+                self.pane_in_flight = true;
+                self.pane_requested = Some(panes);
+            }
+            return;
         }
         if let Some(app) = &self.app {
             let mode = app.keyboard_mode();
@@ -2196,6 +2221,8 @@ impl LayerShellHandler for Runtime {
             .and_then(|o| o.size)
             .map(|s| (s[0], s[1]))
             .unwrap_or_else(|| self.role.requested_size());
+        self.pane_requested = None;
+        self.pane_acknowledged = None;
         self.width =
             NonZeroU32::new(configure.new_size.0).map_or(requested.0.max(1), NonZeroU32::get);
         self.height =

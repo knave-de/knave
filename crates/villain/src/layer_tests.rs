@@ -529,7 +529,8 @@ fn layer_lifecycle_focus_and_workspace_independence() {
                     s.set_overview_panes(panes.clone()),
                     knave_desktop_api::DesktopResponse::Ok
                 ));
-                assert_eq!(s.overview_panes, panes);
+                assert!(s.overview_panes.is_empty());
+                assert_eq!(s.pending_overview_panes.as_ref(), Some(&panes));
                 let mut invalid = panes.clone();
                 invalid[0].corner_radius =
                     knave_desktop_api::MAX_OVERVIEW_PANE_RADIUS.saturating_add(1);
@@ -538,9 +539,9 @@ fn layer_lifecycle_focus_and_workspace_independence() {
                     knave_desktop_api::DesktopResponse::Error(error)
                         if error.code == knave_desktop_api::DesktopErrorCode::InvalidRequest
                 ));
-                assert_eq!(s.overview_panes, panes);
-                assert!(s.repaint_needed);
-                s.repaint_needed = false;
+                assert!(s.overview_panes.is_empty());
+                assert_eq!(s.pending_overview_panes.as_ref(), Some(&panes));
+                assert!(!s.repaint_needed);
             });
             overview.attach(Some(&buffer), 0, 0);
             overview.commit();
@@ -549,6 +550,21 @@ fn layer_lifecycle_focus_and_workspace_independence() {
                 assert!(s.shell_surfaces[1].mapped);
                 assert!(s.overview_mapped());
                 assert_eq!(s.overview_panes.len(), 1);
+                assert!(s.pending_overview_panes.is_none());
+                let mut next = s.overview_panes.clone();
+                next[0].workspace = knave_desktop_api::WorkspaceId(2);
+                assert!(matches!(
+                    s.set_overview_panes(next),
+                    knave_desktop_api::DesktopResponse::Ok
+                ));
+                assert_eq!(s.overview_panes[0].workspace.0, 1);
+            });
+            overview.attach(Some(&buffer), 0, 0);
+            overview.commit();
+            settle(&mut queue, &mut client);
+            inspect(&sender, move |s| {
+                assert_eq!(s.overview_panes[0].workspace.0, 2);
+                assert!(s.pending_overview_panes.is_none());
                 if late_hide {
                     s.dispatch(crate::dispatch::Dispatch::SetOverviewVisible(false))
                         .unwrap();
