@@ -38,6 +38,8 @@ pub struct Workspace {
 }
 
 struct WorkspaceWindow {
+    committed_size: Option<smithay::utils::Size<i32, smithay::utils::Logical>>,
+    pid: Option<u32>,
     id: WindowId,
     stacking_order: u64,
     window: Window,
@@ -1226,11 +1228,13 @@ impl Villain {
             .unwrap_or(self.active_workspace)
     }
 
-    fn add_workspace_window(&mut self, index: usize, window: Window) {
+    fn add_workspace_window(&mut self, index: usize, window: Window, pid: Option<u32>) {
         self.desktop_state_dirty = true;
         let id = WindowId(self.next_window_id);
         self.next_window_id += 1;
         self.workspaces[index].windows.push(WorkspaceWindow {
+            committed_size: None,
+            pid,
             id,
             stacking_order: id.0,
             window: window.clone(),
@@ -1430,17 +1434,19 @@ impl Villain {
             .wl_surface()
             .client()
             .and_then(|client| client.get_credentials(&self.display_handle).ok())
-            .map(|credentials| credentials.pid as u32);
+            .and_then(|credentials| u32::try_from(credentials.pid).ok())
+            .filter(|pid| *pid != 0);
         let index = self.workspace_for_pid(pid);
-        self.add_workspace_window(index, Window::new_wayland_window(surface));
+        self.add_workspace_window(index, Window::new_wayland_window(surface), pid);
     }
 
     pub fn add_x11_window(&mut self, surface: X11Surface) {
         if self.window_for_x11_surface(&surface).is_some() {
             return;
         }
-        let index = self.workspace_for_pid(surface.get_client_pid().ok());
-        self.add_workspace_window(index, Window::new_x11_window(surface));
+        let pid = surface.get_client_pid().ok().filter(|pid| *pid != 0);
+        let index = self.workspace_for_pid(pid);
+        self.add_workspace_window(index, Window::new_x11_window(surface), pid);
     }
     pub(crate) fn move_focused_to_workspace(&mut self, target: usize) -> bool {
         let Some(focused) = self.focused_window() else {
@@ -2062,6 +2068,21 @@ impl Villain {
         false
     }
 
+    pub(crate) fn track_committed_size(&mut self, window: &Window) {
+        // Clients can acknowledge a new layout before committing the resized buffer.
+        if let Some(entry) = self
+            .workspaces
+            .iter_mut()
+            .flat_map(|ws| &mut ws.windows)
+            .find(|entry| &entry.window == window)
+        {
+            let size = window.geometry().size;
+            if entry.committed_size.replace(size) != Some(size) {
+                self.desktop_state_dirty = true;
+            }
+        }
+    }
+
     pub fn window_info(&self) -> Vec<WindowInfo> {
         let focused = self
             .keyboard
@@ -2098,6 +2119,17 @@ impl Villain {
                     };
                     WindowInfo {
                         id: entry.id,
+                        pid: entry.pid,
+                        geometry: self
+                            .space
+                            .element_geometry(&entry.window)
+                            .filter(|g| g.size.w > 0 && g.size.h > 0)
+                            .map(|g| knave_desktop_api::WindowGeometry {
+                                x: g.loc.x,
+                                y: g.loc.y,
+                                width: g.size.w,
+                                height: g.size.h,
+                            }),
                         title,
                         app_id,
                         workspace: WorkspaceId((workspace + 1) as u32),

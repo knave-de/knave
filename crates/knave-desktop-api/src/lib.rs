@@ -42,7 +42,19 @@ pub struct WorkspaceSummary {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct WindowGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WindowSummary {
+    /// Local client process at window creation, when available.
+    pub pid: Option<u32>,
+    /// Mapped window geometry in global logical pixels.
+    pub geometry: Option<WindowGeometry>,
     pub id: WindowId,
     pub title: String,
     pub app_id: String,

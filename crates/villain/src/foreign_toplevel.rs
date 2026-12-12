@@ -274,6 +274,8 @@ mod tests {
     #[test]
     fn state_array_is_native_endian_and_versioned() {
         let mut info = WindowSummary {
+            pid: None,
+            geometry: None,
             id: WindowId(1),
             workspace: WorkspaceId(1),
             title: String::new(),

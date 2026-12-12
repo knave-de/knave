@@ -633,6 +633,8 @@ mod tests {
             }],
             windows: vec![
                 WindowSummary {
+                    pid: None,
+                    geometry: None,
                     id: WindowId(41),
                     title: "Terminal".into(),
                     app_id: "foot".into(),
@@ -644,6 +646,8 @@ mod tests {
                     maximized: false,
                 },
                 WindowSummary {
+                    pid: None,
+                    geometry: None,
                     id: WindowId(42),
                     title: "Editor".into(),
                     app_id: "code".into(),
@@ -738,6 +742,8 @@ mod tests {
                 visible_window_count: 1,
             }],
             windows: vec![WindowSummary {
+                pid: None,
+                geometry: None,
                 id: WindowId(9),
                 title: "Editor".into(),
                 app_id: "code".into(),
