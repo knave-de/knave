@@ -417,9 +417,7 @@ impl Application for Menu {
             return;
         }
         if let Some(Action::Activated(id)) = self.scene.event(event).action {
-            if id.0 == 3 {
-                self.close = true;
-            } else if id.0 == 4 {
+            if id.0 == 4 {
                 if let Some(parent) = self.page.parent {
                     self.send(Job::Open(parent));
                 }
@@ -456,7 +454,11 @@ impl Application for Menu {
                 .iter()
                 .map(|row| if row.separator { 10.0 } else { 32.0 })
                 .sum::<f32>()
-                + 64.0
+                + if self.page.parent.is_some() {
+                    64.0
+                } else {
+                    32.0
+                }
                 + status_height)
                 .max(96.0)
                 .min((size[1] - top).max(1.0));
@@ -486,23 +488,20 @@ impl Application for Menu {
             panel
                 .classes
                 .extend(["shell-card".into(), "tray-menu-panel".into()]);
-            let mut header = Element::new(2, Widget::Panel).layout(Layout {
-                flow: Flow::Row,
-                height: Length::Px(28.0),
-                ..Default::default()
-            });
-            header = header.without_surface();
-            header.style.background = Some(ShapePaint::fill(Color::rgba(0, 0, 0, 0)));
-            header.layout.padding = 0.0;
             if self.page.parent.is_some() {
+                let mut header = Element::new(2, Widget::Panel).layout(Layout {
+                    flow: Flow::Row,
+                    height: Length::Px(28.0),
+                    ..Default::default()
+                });
+                header = header.without_surface();
+                header.style.background = Some(ShapePaint::fill(Color::rgba(0, 0, 0, 0)));
+                header.layout.padding = 0.0;
                 header
                     .children
                     .push(Element::new(4, Widget::Button("Back".into())));
+                panel.children.push(header);
             }
-            header
-                .children
-                .push(Element::new(3, Widget::Button("Close".into())));
-            panel.children.push(header);
             let mut list = Element::new(5, Widget::Scroll).layout(Layout {
                 height: Length::Fill,
                 gap: 0.0,
