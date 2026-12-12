@@ -417,9 +417,7 @@ impl Application for Menu {
             return;
         }
         if let Some(Action::Activated(id)) = self.scene.event(event).action {
-            if id.0 == 3 {
-                self.close = true;
-            } else if id.0 == 4 {
+            if id.0 == 4 {
                 if let Some(parent) = self.page.parent {
                     self.send(Job::Open(parent));
                 }
