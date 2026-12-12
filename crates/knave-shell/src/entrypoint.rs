@@ -59,7 +59,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if args.first().map(String::as_str) == Some("tray-menu") {
         let args: Vec<_> = args.iter().skip(1).cloned().collect();
-        if args.len() != 6 {
+        if args.len() != 7 {
             return Err("invalid internal tray menu arguments".into());
         }
         return knave_wayland::tray_menu::run(
@@ -67,8 +67,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
             args[1].clone(),
             args[2].clone(),
             args[3].clone(),
-            args[4].parse().map_err(|_| "invalid tray menu position")?,
-            args[5].parse().map_err(|_| "invalid tray menu position")?,
+            knave_wayland::tray_menu::MenuPosition {
+                x: args[4].parse().map_err(|_| "invalid tray menu position")?,
+                y: args[5].parse().map_err(|_| "invalid tray menu position")?,
+                output: args[6].parse().map_err(|_| "invalid tray menu output")?,
+            },
             configured_theme()?,
         );
     }

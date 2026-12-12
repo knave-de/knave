@@ -258,6 +258,14 @@ the other output's workspace pixels. It also opens Overview on both outputs
 and launches an application from Overview on the right. It records an MP4
 and saves screenshots, Wayland output information and JSON assertions.
 
+The tray output check right-clicks a real StatusNotifierItem on both bars and
+verifies its menu stays within the originating output, dismisses on Escape or
+an outside click, reopens, and dispatches an exported action.
+
+```sh
+python3 scripts/desktop-tray-output-smoke.py --run /tmp/knave-tray-output-001
+```
+
 To interact with the same layout through VNC, use the ordinary harness workflow
 with `start --two-outputs --size 2240x800`. The 1280×800 left output and 960×600
 right output begin on workspaces 1 and 2 respectively. Click an output to focus

@@ -33,11 +33,13 @@ pub enum Action {
     SecondaryActivate,
     Scroll(i32),
 }
+#[derive(Clone, Copy, Debug)]
 struct Command {
     id: u64,
     action: Action,
     x: i32,
     y: i32,
+    output: usize,
 }
 struct AbortTask<T>(tokio::task::JoinHandle<T>);
 type RefreshResult = zbus::Result<(Vec<Endpoint>, u64)>;
@@ -263,9 +265,22 @@ impl TrayClient {
     pub fn latest(&self) -> Option<Update> {
         self.updates.lock().unwrap().take()
     }
-    pub fn command(&self, id: u64, action: Action, x: i32, y: i32) -> Result<(), String> {
+    pub fn command(
+        &self,
+        id: u64,
+        action: Action,
+        x: i32,
+        y: i32,
+        output: usize,
+    ) -> Result<(), String> {
         self.commands
-            .try_send(Command { id, action, x, y })
+            .try_send(Command {
+                id,
+                action,
+                x,
+                y,
+                output,
+            })
             .map_err(|e| format!("tray action queue unavailable: {e}"))
     }
 }
@@ -652,6 +667,7 @@ async fn activate(
             &cached_rows,
             &command.x.to_string(),
             &command.y.to_string(),
+            &command.output.to_string(),
         ])
         .kill_on_drop(true)
         .spawn()

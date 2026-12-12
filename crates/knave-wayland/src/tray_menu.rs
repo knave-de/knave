@@ -566,32 +566,47 @@ impl Application for Menu {
         &self.display
     }
 }
+#[derive(Clone, Copy, Debug)]
+pub struct MenuPosition {
+    pub x: f32,
+    pub y: f32,
+    pub output: usize,
+}
+
 /// Private shell role; endpoints are passed by the tray worker, never interpreted as commands.
 pub fn run(
     owner: String,
     item_path: String,
     menu_path: String,
     cached_rows_json: String,
-    x: f32,
-    y: f32,
+    position: MenuPosition,
     theme: Theme,
 ) -> Result<(), String> {
     zbus::names::BusName::try_from(owner.as_str()).map_err(|e| e.to_string())?;
     zbus::zvariant::ObjectPath::try_from(item_path.as_str()).map_err(|e| e.to_string())?;
     zbus::zvariant::ObjectPath::try_from(menu_path.as_str()).map_err(|e| e.to_string())?;
     let cached_rows = decode_cached_rows(&cached_rows_json)?;
-    if !x.is_finite() || !y.is_finite() {
+    if !position.x.is_finite() || !position.y.is_finite() {
         return Err("invalid menu position".into());
     }
-    crate::run_application_with_theme(
+    crate::run_application_on_output(
         SurfaceOptions {
             keyboard: KeyboardMode::Exclusive,
             layer: SurfaceLayer::Overlay,
             namespace: "knave-shell-tray-menu".into(),
             ..Default::default()
         },
-        Menu::new(owner, item_path, menu_path, cached_rows, x, y, theme),
+        Menu::new(
+            owner,
+            item_path,
+            menu_path,
+            cached_rows,
+            position.x,
+            position.y,
+            theme,
+        ),
         theme,
+        crate::OutputTarget::Index(position.output),
     )
     .map_err(|e| e.to_string())
 }
@@ -669,6 +684,23 @@ mod tests {
             menu.input(Input::PointerDown([400.0, 400.0]));
             assert!(menu.should_close());
         }
+    }
+
+    #[test]
+    fn secondary_output_pointer_stays_inside_its_surface() {
+        let mut menu = Menu::new(
+            ":1.1".into(),
+            "/item".into(),
+            "/menu".into(),
+            Vec::new(),
+            848.0,
+            18.0,
+            Theme::Dark,
+        );
+        menu.frame([960.0, 600.0], &mut Metrics);
+        assert_eq!(menu.panel.x + menu.panel.width, 960.0);
+        assert!(menu.panel.x >= 0.0);
+        assert!(menu.panel.y + menu.panel.height <= 600.0);
     }
 
     struct PrivateBus(Child);
