@@ -398,6 +398,7 @@ impl Villain {
             workspaces: self.workspace_info(),
             windows: self.window_info(),
         };
+        crate::foreign_toplevel::publish(self, &snapshot.windows);
         self.ipc_server.subscriptions.publish(snapshot);
     }
 

@@ -570,7 +570,17 @@ impl smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitHandl
     }
 }
 
-impl OutputHandler for Villain {}
+impl OutputHandler for Villain {
+    fn output_bound(
+        &mut self,
+        _: smithay::output::Output,
+        _: smithay::reexports::wayland_server::protocol::wl_output::WlOutput,
+    ) {
+        if !self.toplevel_managers.is_empty() {
+            self.desktop_state_dirty = true;
+        }
+    }
+}
 
 impl Villain {
     fn constrained_popup_geometry(
