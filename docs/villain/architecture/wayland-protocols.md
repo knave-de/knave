@@ -1,7 +1,10 @@
 # Output capture v1
 
 Villain advertises the standard ext output capture source and image copy capture
-v1 protocols. Sessions negotiate ABGR8888 SHM frames. A timer exists only while
+v1 protocols. Sessions offer XRGB8888, ARGB8888 and ABGR8888 SHM frames
+in that order. The first two use BGR byte order with an opaque filler or
+alpha byte respectively. ABGR retains the native RGBA readback.
+A timer exists only while
 frames are pending; rendering includes workspace content, layer surfaces, overview
 panes and optionally the cursor. Session and pending-frame counts are capped at
 eight, frames at 8 Mi pixels. Mode changes renew buffer constraints; removed
