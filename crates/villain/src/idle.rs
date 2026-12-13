@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 pub(crate) struct Idle {
     notifier: IdleNotifierState<Villain>,
     inhibitors: Vec<WlSurface>,
+    pub power_off: bool,
     last: Instant,
     timer: Option<RegistrationToken>,
 }
@@ -26,6 +27,7 @@ impl Idle {
         Self {
             notifier: IdleNotifierState::new(display, handle),
             inhibitors: vec![],
+            power_off: false,
             last: Instant::now(),
             timer: None,
         }
@@ -49,6 +51,9 @@ impl IdleInhibitHandler for Villain {
 impl Villain {
     pub(crate) fn activity(&mut self) {
         self.idle.last = Instant::now();
+        if self.idle.power_off {
+            self.arm_idle();
+        }
         self.idle.notifier.notify_activity(&self.seat);
     }
     pub(crate) fn update_inhibition(&mut self) {
@@ -69,13 +74,23 @@ impl Villain {
         if let Some(token) = self.idle.timer.take() {
             self.loop_handle.remove(token)
         }
-        if self.config.idle_lock_seconds == 0
-            || self.idle.notifier.is_inhibited()
-            || self.session_lock.active
-        {
+        if std::mem::take(&mut self.idle.power_off) {
+            self.request_repaint();
+        }
+        let seconds = if self.session_lock.active {
+            if !self.owns_session {
+                return;
+            }
+            self.config.locked_power_off_seconds
+        } else if self.idle.notifier.is_inhibited() {
+            return;
+        } else {
+            self.config.idle_lock_seconds
+        };
+        if seconds == 0 {
             return;
         }
-        let timeout = Duration::from_secs(self.config.idle_lock_seconds.into());
+        let timeout = Duration::from_secs(seconds.into());
         self.idle.last = Instant::now();
         match self
             .loop_handle
@@ -84,13 +99,19 @@ impl Villain {
                 if !remaining.is_zero() {
                     return TimeoutAction::ToDuration(remaining);
                 }
-                if !state.session_lock.active
-                    && let Err(error) = state.launch_locker()
-                {
+                if state.session_lock.active {
+                    if !state.session_lock.confirmed {
+                        return TimeoutAction::ToDuration(timeout.max(Duration::from_secs(5)));
+                    }
+                    state.idle.power_off = true;
+                    state.idle.timer = None;
+                    return TimeoutAction::Drop;
+                }
+                if let Err(error) = state.launch_locker() {
                     tracing::warn!(%error,"automatic lock unavailable");
                     return TimeoutAction::ToDuration(timeout.max(Duration::from_secs(60)));
                 }
-                state.idle.timer = None;
+                // launch_locker armed the locked-session deadline. Keep its token.
                 TimeoutAction::Drop
             }) {
             Ok(token) => self.idle.timer = Some(token),

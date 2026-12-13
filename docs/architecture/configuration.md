@@ -48,6 +48,8 @@ writes preserve custom bindings.
 
 ## Idle locking
 
+`[compositor] locked_power_off_seconds` sets the physical inactivity delay after locking before direct DRM outputs turn off. The default is 60 seconds, the maximum is 86400, and zero disables power-off. Keyboard or pointer input wakes the locker.
+
 `[compositor] idle_lock_seconds` accepts an integer from 0 through 86400.
 The default is 600 seconds. Zero disables automatic locking. Run `knave reload`
 to apply changes. A visible surface that inhibits idle prevents automatic

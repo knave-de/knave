@@ -64,6 +64,7 @@ pub struct Tty {
     pub renderer: GlesRenderer,
     drm: DrmDevice,
     active: bool,
+    powered_down: bool,
     pub session: LibSeatSession,
     input_devices: Vec<smithay::reexports::input::Device>,
 }
@@ -307,6 +308,7 @@ pub fn init(
         renderer,
         drm,
         active: true,
+        powered_down: false,
         session: session.clone(),
         input_devices: Vec::new(),
     });
@@ -415,6 +417,7 @@ pub fn init(
                 }
                 tty.active = true;
                 state.host_focused = true;
+                state.activity();
                 state.refresh_pointer_surface(0);
                 state.restore_active_workspace_focus();
                 state.request_repaint();
@@ -508,6 +511,26 @@ pub fn render_if_needed(state: &mut Villain) {
     if !tty.active {
         state.tty = Some(tty);
         return;
+    }
+    if state.idle.power_off && state.session_lock.confirmed {
+        // Drain queued flips before disabling any CRTC. A new frame re-enables it.
+        if !tty.outputs.iter().any(|o| o.pending) && !tty.powered_down {
+            for output in &mut tty.outputs {
+                if let Err(error) = output.surface.surface().clear() {
+                    tracing::warn!(%error, "could not disable scanout");
+                    state.arm_idle();
+                    break;
+                }
+                output.reset();
+                output.damage = OutputDamageTracker::from_output(&output.output);
+            }
+            tty.powered_down = state.idle.power_off;
+        }
+        state.tty = Some(tty);
+        return;
+    }
+    if std::mem::take(&mut tty.powered_down) {
+        state.request_repaint();
     }
     if std::mem::take(&mut state.repaint_needed) {
         for output in &mut tty.outputs {

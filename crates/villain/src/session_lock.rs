@@ -31,7 +31,7 @@ pub(crate) struct Lock {
     pub active: bool,
     pub pid: Option<u32>,
     pending: Option<SessionLocker>,
-    confirmed: bool,
+    pub(crate) confirmed: bool,
     waiters: Vec<std::sync::mpsc::Sender<()>>,
     waiting: Vec<Output>,
     pub surfaces: Vec<(Output, LockSurface)>,
