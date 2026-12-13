@@ -341,7 +341,10 @@ visible.
 | `Ctrl+Shift+Print` | Copy the output as PNG |
 | `MOD+Shift+Print` | Copy the focused window as PNG |
 
-Saved files go to `$XDG_PICTURES_DIR/Screenshots` or `~/Pictures/Screenshots`.
+Saved files go in `Screenshots` under the Pictures folder. An absolute
+`XDG_PICTURES_DIR` environment override takes precedence over the Pictures
+location in `$XDG_CONFIG_HOME/user-dirs.dirs` (normally `~/.config/user-dirs.dirs`).
+If neither supplies a location, Villain uses `~/Pictures`.
 Every capture also posts a notification with an image preview. Saved captures
 show their path and open it with `xdg-open` when the notification is activated;
 clipboard captures are preview-only. Custom bindings override matching defaults

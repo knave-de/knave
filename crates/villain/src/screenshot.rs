@@ -623,12 +623,13 @@ fn save_png(bytes: &[u8]) -> Result<PathBuf, String> {
     let base = std::env::var_os("XDG_PICTURES_DIR")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
+        .or_else(dirs::picture_dir)
         .or_else(|| {
             std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .map(|home| home.join("Pictures"))
         })
-        .ok_or_else(|| "neither XDG_PICTURES_DIR nor HOME is set".to_owned())?;
+        .ok_or_else(|| "could not locate the Pictures directory".to_owned())?;
     let directory = base.join("Screenshots");
     fs::create_dir_all(&directory)
         .map_err(|error| format!("could not create {}: {error}", directory.display()))?;

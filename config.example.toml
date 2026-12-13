@@ -97,7 +97,7 @@ focus_follows_mouse = true
 # direction = "vertical"
 # action = "overview"
 
-# Screenshots save under ~/Pictures/Screenshots and post a notification with
+# Screenshots save in the Pictures folder under Screenshots and post a notification with
 # an image preview. `PRINT` selects a region, `SHIFT+PRINT` captures the
 # focused output and `MOD+PRINT` the focused window. Add `CTRL` to copy to the
 # clipboard instead of saving; copied captures are preview-only. A saved
