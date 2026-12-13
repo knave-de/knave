@@ -35,6 +35,7 @@ impl Default for InputConfig {
 pub struct RuntimeConfig {
     /// Output scale normalized to Wayland's 1/120 fractional-scale units.
     pub output_scale: f64,
+    pub reduced_motion: bool,
     pub idle_lock_seconds: u32,
     pub locked_power_off_seconds: u32,
     pub master_percent: u8,
@@ -233,6 +234,7 @@ impl RuntimeConfig {
 
         Ok(Self {
             output_scale,
+            reduced_motion: document.config().portal.reduced_motion,
             idle_lock_seconds: compositor.idle_lock_seconds,
             locked_power_off_seconds: compositor.locked_power_off_seconds,
             master_percent: compositor.master_percent,
@@ -621,6 +623,28 @@ scroll_method = "two_finger"
             config.devices[0].scroll_method,
             Some(knave_config::DeviceScrollMethod::TwoFinger)
         );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn portal_reduced_motion_is_projected_and_reloaded() {
+        let directory =
+            std::env::temp_dir().join(format!("villain-reduced-motion-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.toml");
+        fs::write(&path, "[compositor]\nmodkey = \"Super\"\n").unwrap();
+
+        let default_config = RuntimeConfig::load_from(path.clone()).unwrap();
+        assert!(!default_config.reduced_motion);
+
+        fs::write(&path, "[portal]\nreduced_motion = true\n").unwrap();
+        let enabled = default_config.reload().unwrap();
+        assert!(enabled.reduced_motion);
+
+        fs::write(&path, "[portal]\nreduced_motion = false\n").unwrap();
+        let disabled = enabled.reload().unwrap();
+        assert!(!disabled.reduced_motion);
+
         fs::remove_dir_all(directory).unwrap();
     }
 }

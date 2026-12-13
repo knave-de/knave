@@ -299,8 +299,9 @@ impl Villain {
             Owner::Reserved(recognizer) => {
                 let offset = recognizer.update(x, y, width);
                 // The desktop transition replaces the Overview scene. Keep its panes
-                // intact and resolve the destination only on release.
-                if stream.overview || !stream.horizontal {
+                // intact and resolve the destination only on release. Under reduced
+                // motion, skip sliding workspace previews as well.
+                if stream.overview || !stream.horizontal || self.config.reduced_motion {
                     return;
                 }
                 if offset != 0.0 || self.gestures.transition.is_some() {
@@ -390,7 +391,8 @@ impl Villain {
                 }
                 let width = f64::from(size.w);
                 let commit = recognizer.commits(width, cancelled);
-                if stream.overview {
+                if stream.overview || self.config.reduced_motion {
+                    self.stop_swipe_visual();
                     if commit {
                         let direction = if recognizer.offset(width) < 0.0 {
                             Direction::Next
@@ -698,6 +700,52 @@ mod tests {
         state.swipe_begin("pad".into(), 3, 10);
         state.swipe_update("pad", 0.0, 38.0, 11);
         state.swipe_end("pad", false, 12);
+        assert!(!state.overview_visible);
+    }
+
+    #[test]
+    #[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
+    fn reduced_motion_switches_workspaces_on_release_without_slide_or_timer() {
+        use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
+
+        let mut event_loop = EventLoop::try_new().unwrap();
+        let mut config = crate::config::RuntimeConfig::load().unwrap();
+        config.reduced_motion = true;
+        let mut state = Villain::new(&mut event_loop, Display::new().unwrap(), config);
+        state.output_size = (1280, 800).into();
+
+        state.swipe_begin("pad".into(), 3, 1);
+        state.swipe_update("pad", -100.0, 0.0, 2);
+        assert_eq!(state.active_workspace, 0);
+        assert!(state.gestures.transition.is_none());
+        assert!(state.workspace_motion.timer.is_none());
+        state.swipe_end("pad", false, 3);
+        assert_eq!(state.active_workspace, 1);
+        assert!(state.gestures.transition.is_none());
+        assert!(state.workspace_motion.timer.is_none());
+
+        state.swipe_begin("pad".into(), 3, 4);
+        state.swipe_update("pad", -50.0, 0.0, 5);
+        state.swipe_end("pad", false, 6);
+        assert_eq!(state.active_workspace, 1);
+        assert!(state.gestures.transition.is_none());
+        assert!(state.workspace_motion.timer.is_none());
+
+        state.swipe_begin("pad".into(), 3, 7);
+        state.swipe_update("pad", -100.0, 0.0, 8);
+        state.swipe_end("pad", true, 9);
+        assert_eq!(state.active_workspace, 1);
+        assert!(state.gestures.transition.is_none());
+        assert!(state.workspace_motion.timer.is_none());
+
+        state.swipe_begin("pad".into(), 3, 10);
+        state.swipe_update("pad", 0.0, -60.0, 11);
+        state.swipe_end("pad", false, 12);
+        assert!(state.overview_visible);
+
+        state.swipe_begin("pad".into(), 3, 13);
+        state.swipe_update("pad", 0.0, 100.0, 14);
+        state.swipe_end("pad", false, 15);
         assert!(!state.overview_visible);
     }
 }
