@@ -348,6 +348,11 @@ clipboard captures are preview-only. Custom bindings override matching defaults
 and are additive otherwise; these actions use `dispatch = "screenshot"` with
 arguments `region|output|window` and `save|clipboard`.
 
+PNG encoding, preview generation and file writes run on a worker. Only one
+capture can be processed at a time. A successful dispatch accepts the request.
+The notification confirms completion, and later failures go to the compositor log.
+A newer clipboard selection supersedes a pending screenshot copy.
+
 ## Window appearance
 
 Configure independent window gap edges, border widths and colors, corner radii,

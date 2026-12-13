@@ -445,6 +445,12 @@ impl SelectionHandler for Villain {
         source: Option<smithay::wayland::selection::SelectionSource>,
         _seat: Seat<Self>,
     ) {
+        if matches!(
+            selection,
+            smithay::wayland::selection::SelectionTarget::Clipboard
+        ) {
+            self.screenshot.clipboard_changed();
+        }
         let Some(xwm) = self.xwm.as_mut() else {
             return;
         };
