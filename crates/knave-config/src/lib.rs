@@ -16,6 +16,7 @@ use thiserror::Error;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
 pub mod appearance;
+pub mod bar;
 pub mod gesture;
 pub mod notifications;
 pub mod wallpaper;
@@ -74,6 +75,9 @@ pub struct ShellConfig {
     /// Desktop-file IDs shown in the Overview dock, in user-selected order.
     #[serde(default)]
     pub pinned_apps: Vec<String>,
+    /// Status bar layout, position, height, outputs, and module options.
+    #[serde(default)]
+    pub bar: bar::BarConfig,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -109,6 +113,7 @@ impl Default for ShellConfig {
             start_bar: true,
             start_overview_service: true,
             pinned_apps: Vec::new(),
+            bar: bar::BarConfig::default(),
         }
     }
 }
@@ -842,6 +847,7 @@ impl Config {
                 )));
             }
         }
+        self.shell.bar.validate()?;
         if self.compositor.modkey.trim().is_empty() {
             return Err(ConfigError::Invalid("compositor.modkey is empty".into()));
         }
@@ -1377,6 +1383,7 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
             Item::Value(pinned_apps.into()),
         );
     }
+    bar::write(&mut document["shell"], &config.shell.bar);
 }
 
 fn set_table_value(document: &mut DocumentMut, section: &str, key: &str, item: Item) {

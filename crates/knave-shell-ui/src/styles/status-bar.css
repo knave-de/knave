@@ -1,6 +1,10 @@
 /* Keep the compact status text within the fixed-height bar. */
-.statusbar {
+.statusbar--top {
     border-bottom: 1px solid var(--edge-panel);
+}
+
+.statusbar--bottom {
+    border-top: 1px solid var(--edge-panel);
 }
 
 .statusbar__workspace-label {
@@ -13,11 +17,23 @@
     color: var(--on-accent);
 }
 
-.statusbar__clock { text-align: center; }
+.statusbar__clock,
+.statusbar__battery-label,
+.statusbar__bluetooth-label,
+.statusbar__microphone-label,
+.statusbar__brightness-label,
+.statusbar__power-label,
+.statusbar__system-item { text-align: center; }
 
 .statusbar__clock,
 .statusbar__focused-title,
 .statusbar__applet-label,
+.statusbar__battery-label,
+.statusbar__bluetooth-label,
+.statusbar__microphone-label,
+.statusbar__brightness-label,
+.statusbar__power-label,
+.statusbar__system-item,
 .statusbar__content {
     font-size: 11px;
     line-height: 14px;

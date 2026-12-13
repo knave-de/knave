@@ -692,7 +692,26 @@ fn run_internal(
         ),
         output.as_ref(),
     );
+    let uses_theme = app.as_ref().is_none_or(|app| app.uses_theme());
+    let selected_theme = match if uses_theme {
+        theme::Selection::startup()
+    } else {
+        Ok(theme::Selection::fallback(theme))
+    } {
+        Ok(selected) => selected,
+        Err(error) => {
+            eprintln!("knave-shell: theme: {error}; using toolkit defaults");
+            theme::Selection::fallback(theme)
+        }
+    };
+    let secondary = matches!(
+        output_target,
+        OutputTarget::Secondary | OutputTarget::Index(1..)
+    );
     apply_layer_settings(&layer, role, options.as_ref());
+    if role == ShellRole::Bar && options.is_none() {
+        apply_bar(&layer, &selected_theme.bar, secondary, false);
+    }
     if fractional_scale.is_some() && viewport.is_some() {
         layer.wl_surface().set_buffer_scale(1);
     }
@@ -746,19 +765,8 @@ fn run_internal(
         })
         .map_err(|error| WaylandError::Dispatch(error.to_string()))?;
 
-    let uses_theme = app.as_ref().is_none_or(|app| app.uses_theme());
-    let selected_theme = match if uses_theme {
-        theme::Selection::startup()
-    } else {
-        Ok(theme::Selection::fallback(theme))
-    } {
-        Ok(selected) => selected,
-        Err(error) => {
-            eprintln!("knave-shell: theme: {error}; using toolkit defaults");
-            theme::Selection::fallback(theme)
-        }
-    };
     if let Some(app) = &mut app {
+        app.bar_config_changed(&selected_theme.bar);
         app.theme_policy_changed(selected_theme.policy, &selected_theme.css)
             .map_err(|error| WaylandError::Dispatch(format!("theme: {error}")))?;
     }
@@ -824,6 +832,9 @@ fn run_internal(
         keyboard: None,
         pointer: None,
         role,
+        secondary,
+        bar_hovered: false,
+        bar_config: selected_theme.bar,
         theme_policy: selected_theme.policy,
         user_theme_css: selected_theme.css,
         theme_pending,
@@ -949,6 +960,9 @@ struct Runtime {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<ThemedPointer>,
     role: ShellRole,
+    secondary: bool,
+    bar_hovered: bool,
+    bar_config: knave_config::bar::BarConfig,
     theme_policy: knave_ui::toolkit::ThemePolicy,
     user_theme_css: String,
     theme_pending: Arc<AtomicBool>,
@@ -1004,6 +1018,41 @@ struct Runtime {
     configured: bool,
     surface_buffer_attached: bool,
     exit: bool,
+}
+
+fn apply_bar(
+    layer: &LayerSurface,
+    config: &knave_config::bar::BarConfig,
+    secondary: bool,
+    hovered: bool,
+) {
+    use knave_config::bar::{BarOutputs, BarPosition};
+    let bottom = config.position == BarPosition::Bottom;
+    let disabled = secondary && config.outputs == BarOutputs::Primary;
+    let height = i32::from(config.height);
+    // Keep a two-pixel pointer target without reserving workspace when hidden.
+    let margin = if disabled {
+        -height
+    } else if config.autohide && !hovered {
+        2 - height
+    } else {
+        0
+    };
+    layer.set_anchor(
+        Anchor::LEFT | Anchor::RIGHT | if bottom { Anchor::BOTTOM } else { Anchor::TOP },
+    );
+    layer.set_margin(
+        if bottom { 0 } else { margin },
+        0,
+        if bottom { margin } else { 0 },
+        0,
+    );
+    layer.set_size(0, height as u32);
+    layer.set_exclusive_zone(if disabled || config.autohide {
+        -1
+    } else {
+        height
+    });
 }
 
 fn apply_layer_settings(layer: &LayerSurface, role: ShellRole, options: Option<&SurfaceOptions>) {
@@ -1158,6 +1207,21 @@ impl Runtime {
                 if let Some(app) = &mut self.app {
                     app.theme_policy_changed(selected.policy, &selected.css)
                         .map_err(|error| error.to_string())?;
+                }
+                if self.bar_config != selected.bar {
+                    self.bar_config = selected.bar;
+                    if let Some(app) = &mut self.app {
+                        app.bar_config_changed(&self.bar_config);
+                    }
+                    if self.role == ShellRole::Bar && self.options.is_none() {
+                        apply_bar(
+                            &self.layer,
+                            &self.bar_config,
+                            self.secondary,
+                            self.bar_hovered,
+                        );
+                        self.layer.commit();
+                    }
                 }
                 self.theme_policy = selected.policy;
                 self.user_theme_css = selected.css;
@@ -1381,7 +1445,7 @@ impl Runtime {
         if self.app.is_none() && self.scene_dirty {
             if self.role == ShellRole::Bar {
                 let output_name = self.surface_output_name();
-                let mut bar = knave_shell_ui::status_bar::StatusBar::with_current_workspace(
+                let mut bar = knave_shell_ui::status_bar::StatusBar::with_config(
                     self.revision,
                     self.width as f32,
                     self.height as f32,
@@ -1395,6 +1459,7 @@ impl Runtime {
                         self.focused_icon_key.as_ref().map(|key| key.0),
                     ),
                     self.system_status,
+                    &self.bar_config,
                 );
                 bar.set_user_policy(self.theme_policy, &self.user_theme_css)
                     .expect("bundled shell theme stylesheet is valid");
@@ -1708,14 +1773,18 @@ impl Runtime {
     fn dispatch_ui_action(&mut self, action: UiAction) {
         let command = match action {
             UiAction::Applet(id) => {
-                let x = knave_shell_ui::status_bar::applet_targets_with_notifications(
-                    self.width as f32,
-                    &self.applets,
-                    self.notification_client.is_some(),
-                )
-                .find(|(_, applet)| applet.id == id)
-                .map_or(0, |(bounds, _)| (bounds.x + bounds.width / 2.0) as i32);
-                self.tray_action(id, tray::Action::Activate, x, 18);
+                if let Some((bounds, _)) = self
+                    .scene
+                    .hit_targets()
+                    .find(|(_, action)| *action == UiAction::Applet(id))
+                {
+                    self.tray_action(
+                        id,
+                        tray::Action::Activate,
+                        (bounds.x + bounds.width / 2.) as i32,
+                        (bounds.y + bounds.height / 2.) as i32,
+                    );
+                }
                 return;
             }
             UiAction::ToggleQuickSettings => {
@@ -1985,22 +2054,25 @@ impl PointerHandler for Runtime {
                 self.clipboard.serial = Some(*serial);
             }
             let p = [event.position.0 as f32, event.position.1 as f32];
-            let applet = (p[1] < knave_shell_ui::status_bar::STATUS_BAR_HEIGHT)
-                .then(|| {
-                    knave_shell_ui::status_bar::applet_targets_with_notifications(
-                        self.width as f32,
-                        &self.applets,
-                        self.notification_client.is_some(),
-                    )
-                    .find(|(bounds, _)| {
-                        p[0] >= bounds.x
-                            && p[0] < bounds.x + bounds.width
-                            && p[1] >= bounds.y
-                            && p[1] < bounds.y + bounds.height
-                    })
-                    .map(|(_, applet)| applet.id)
-                })
-                .flatten();
+            if self.role == ShellRole::Bar && self.options.is_none() && self.bar_config.autohide {
+                let hovered = match event.kind {
+                    PointerEventKind::Enter { .. } => true,
+                    PointerEventKind::Leave { .. } => false,
+                    _ => self.bar_hovered,
+                };
+                if hovered != self.bar_hovered {
+                    self.bar_hovered = hovered;
+                    apply_bar(&self.layer, &self.bar_config, self.secondary, hovered);
+                    self.layer.commit();
+                }
+            }
+            let applet = if let Some(app) = &self.app {
+                app.bar_applet_at(p)
+            } else if let Some(UiAction::Applet(id)) = self.scene.hit_test(p[0], p[1]) {
+                Some(id)
+            } else {
+                None
+            };
             if let Some(id) = applet {
                 let action = match &event.kind {
                     PointerEventKind::Press { button: 272, .. } => Some(tray::Action::Activate),

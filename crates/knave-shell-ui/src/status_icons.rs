@@ -77,8 +77,18 @@ symbol!(silent, "silent");
 symbol!(muted, "muted");
 symbol!(audio_unknown, "audio-unknown");
 
+/// Compact Quick Settings projection; `Copy` keeps bar rebuilds allocation-free.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct SystemStatus(NetworkIcon, AudioIcon);
+pub struct SystemStatus {
+    network: NetworkIcon,
+    audio: AudioIcon,
+    battery_percent: Option<u8>,
+    battery_charging: bool,
+    bluetooth_enabled: Option<bool>,
+    mic_percent: Option<u8>,
+    mic_muted: bool,
+    brightness_percent: Option<u8>,
+}
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 enum NetworkIcon {
@@ -100,14 +110,14 @@ enum AudioIcon {
 
 impl From<&knave_desktop_api::quick_settings::QuickSettingsSnapshot> for SystemStatus {
     fn from(snapshot: &knave_desktop_api::quick_settings::QuickSettingsSnapshot) -> Self {
-        Self(
-            match &snapshot.network {
+        Self {
+            network: match &snapshot.network {
                 None => NetworkIcon::Unknown,
                 Some(n) if n.ethernet.is_some() => NetworkIcon::Ethernet,
                 Some(n) if n.wireless.is_some() => NetworkIcon::Wifi,
                 Some(_) => NetworkIcon::Offline,
             },
-            match snapshot.output {
+            audio: match snapshot.output {
                 None => AudioIcon::Unknown,
                 Some(v) if v.muted => AudioIcon::Muted,
                 Some(v) => match v.percent {
@@ -116,12 +126,21 @@ impl From<&knave_desktop_api::quick_settings::QuickSettingsSnapshot> for SystemS
                     _ => AudioIcon::High,
                 },
             },
-        )
+            battery_percent: snapshot.battery.as_ref().map(|b| b.percent.min(100)),
+            battery_charging: snapshot
+                .battery
+                .as_ref()
+                .is_some_and(|b| b.status.eq_ignore_ascii_case("charging")),
+            bluetooth_enabled: snapshot.bluetooth,
+            mic_percent: snapshot.input.map(|v| v.percent.min(100)),
+            mic_muted: snapshot.input.is_some_and(|v| v.muted),
+            brightness_percent: snapshot.brightness.map(|b| b.min(100)),
+        }
     }
 }
 impl SystemStatus {
     pub(super) fn network(self) -> Option<UiImage> {
-        match self.0 {
+        match self.network {
             NetworkIcon::Unknown => network_unknown(),
             NetworkIcon::Ethernet => ethernet(),
             NetworkIcon::Wifi => wifi(),
@@ -129,12 +148,40 @@ impl SystemStatus {
         }
     }
     pub(super) fn audio(self) -> Option<UiImage> {
-        match self.1 {
+        match self.audio {
             AudioIcon::Unknown => audio_unknown(),
             AudioIcon::Muted => muted(),
             AudioIcon::Silent => silent(),
             AudioIcon::Low => low(),
             AudioIcon::High => volume(),
+        }
+    }
+    // ASCII labels always have glyphs in the bundled UI font.
+    pub(super) fn battery_label(self) -> String {
+        match self.battery_percent {
+            Some(p) if self.battery_charging => format!("BAT {p}%+"),
+            Some(p) => format!("BAT {p}%"),
+            None => "BAT --".into(),
+        }
+    }
+    pub(super) fn bluetooth_label(self) -> &'static str {
+        match self.bluetooth_enabled {
+            Some(true) => "BT On",
+            Some(false) => "BT Off",
+            None => "BT --",
+        }
+    }
+    pub(super) fn microphone_label(self) -> String {
+        match self.mic_percent {
+            Some(_) if self.mic_muted => "MIC Muted".into(),
+            Some(p) => format!("MIC {p}%"),
+            None => "MIC --".into(),
+        }
+    }
+    pub(super) fn brightness_label(self) -> String {
+        match self.brightness_percent {
+            Some(p) => format!("BRI {p}%"),
+            None => "BRI --".into(),
         }
     }
 }
@@ -156,22 +203,63 @@ mod tests {
             percent: 0,
             muted: false,
         });
+        let status = SystemStatus::from(&state);
         assert_eq!(
-            SystemStatus::from(&state),
-            SystemStatus(NetworkIcon::Offline, AudioIcon::Silent)
+            (status.network, status.audio),
+            (NetworkIcon::Offline, AudioIcon::Silent)
         );
         state.network.as_mut().unwrap().wireless = Some("test".into());
         state.output.as_mut().unwrap().percent = 30;
+        let status = SystemStatus::from(&state);
         assert_eq!(
-            SystemStatus::from(&state),
-            SystemStatus(NetworkIcon::Wifi, AudioIcon::Low)
+            (status.network, status.audio),
+            (NetworkIcon::Wifi, AudioIcon::Low)
         );
         state.network.as_mut().unwrap().ethernet = Some("eth0".into());
         state.output.as_mut().unwrap().muted = true;
+        let status = SystemStatus::from(&state);
         assert_eq!(
-            SystemStatus::from(&state),
-            SystemStatus(NetworkIcon::Ethernet, AudioIcon::Muted)
+            (status.network, status.audio),
+            (NetworkIcon::Ethernet, AudioIcon::Muted)
         );
+    }
+
+    #[test]
+    fn battery_bluetooth_microphone_and_brightness_labels() {
+        use knave_desktop_api::quick_settings::*;
+        let mut state = QuickSettingsSnapshot::default();
+        let status = SystemStatus::from(&state);
+        assert_eq!(status.battery_label(), "BAT --");
+        assert_eq!(status.bluetooth_label(), "BT --");
+        assert_eq!(status.microphone_label(), "MIC --");
+        assert_eq!(status.brightness_label(), "BRI --");
+        state.battery = Some(Battery {
+            name: "BAT0".into(),
+            percent: 140,
+            status: "Charging".into(),
+            driver_limit: None,
+            configured_limit: None,
+            charge_limit: None,
+        });
+        state.bluetooth = Some(false);
+        state.input = Some(Volume {
+            percent: 35,
+            muted: false,
+        });
+        state.brightness = Some(60);
+        let status = SystemStatus::from(&state);
+        assert_eq!(status.battery_label(), "BAT 100%+");
+        assert_eq!(status.bluetooth_label(), "BT Off");
+        assert_eq!(status.microphone_label(), "MIC 35%");
+        assert_eq!(status.brightness_label(), "BRI 60%");
+        state.battery.as_mut().unwrap().status = "Discharging".into();
+        state.battery.as_mut().unwrap().percent = 42;
+        state.input.as_mut().unwrap().muted = true;
+        state.bluetooth = Some(true);
+        let status = SystemStatus::from(&state);
+        assert_eq!(status.battery_label(), "BAT 42%");
+        assert_eq!(status.bluetooth_label(), "BT On");
+        assert_eq!(status.microphone_label(), "MIC Muted");
     }
 
     #[test]

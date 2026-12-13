@@ -87,7 +87,10 @@ impl Overview {
         self.panes.clear();
         self.pane_cards.clear();
         self.main_pane = None;
-        let [width, height] = self.size;
+        let [width, mut height] = self.size;
+        if self.bottom_bar() {
+            height -= self.bar_height();
+        }
         let mut root = Element::new(0, Widget::Panel).layout(Layout {
             height: Length::Fill,
             flow: Flow::Overlay,
@@ -103,7 +106,11 @@ impl Overview {
         let search_width = (group_width - button_width - gap).max(1.0);
         let search_rect = Rect::new(
             (width - group_width) / 2.0,
-            STATUS_BAR_HEIGHT + 28.0f32.min(height * 0.04),
+            (if self.bottom_bar() {
+                0.
+            } else {
+                self.bar_height()
+            }) + 28.0f32.min(height * 0.04),
             search_width,
             54.0f32.min(height * 0.15),
         );
@@ -479,7 +486,7 @@ impl Overview {
         if items.is_empty() {
             return panel(DOCK_ELEMENT_ID_BASE, Rect::new(0.0, height, 0.0, 0.0));
         }
-        let icon_size = 42.0f32.min((height - STATUS_BAR_HEIGHT - 24.0).max(20.0));
+        let icon_size = 42.0f32.min((height - self.bar_height() - 24.0).max(20.0));
         let item_width = 58.0;
         let gap = 4.0;
         let divider_allowance = if has_divider { 14.0 } else { 0.0 };
@@ -508,7 +515,7 @@ impl Overview {
             .min(width.max(1.0));
         let dock_height = 68.0;
         let x = ((width - dock_width) / 2.0).max(0.0);
-        let y = (height - dock_height - 12.0).max(STATUS_BAR_HEIGHT);
+        let y = (height - dock_height - 12.0).max(self.bar_height());
         let mut dock = panel(
             DOCK_ELEMENT_ID_BASE,
             Rect::new(x, y, dock_width, dock_height),
@@ -649,7 +656,7 @@ impl Overview {
         let component = self.status_bar_component(width);
         let mut bar = placed(
             Element::new(BAR_ELEMENT_ID_BASE, Widget::Panel),
-            Rect::new(0.0, 0.0, width, STATUS_BAR_HEIGHT),
+            Rect::new(0.0, self.bar_y(), width, self.bar_height()),
         );
         bar = bar.without_surface();
         bar.style.background = Some(ShapePaint::fill(Color::rgba(0, 0, 0, 0)));

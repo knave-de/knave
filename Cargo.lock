@@ -1519,6 +1519,7 @@ dependencies = [
 name = "knave-shell-ui"
 version = "0.1.0"
 dependencies = [
+ "knave-config",
  "knave-desktop-api",
  "knave-renderer",
  "knave-ui",

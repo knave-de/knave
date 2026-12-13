@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Selection {
+    pub bar: knave_config::bar::BarConfig,
     pub policy: ThemePolicy,
     pub css: String,
 }
@@ -12,6 +13,7 @@ pub(super) struct Selection {
 impl Selection {
     pub fn fallback(theme: Theme) -> Self {
         Self {
+            bar: Default::default(),
             policy: ThemePolicy::new(theme, Contrast::Standard, Chroma::FullColor),
             css: String::new(),
         }
@@ -58,7 +60,11 @@ impl Selection {
         scene
             .set_theme_policy_stylesheets(policy, knave_shell_ui::styles::STYLESHEET, &css)
             .map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(Self { policy, css })
+        Ok(Self {
+            policy,
+            css,
+            bar: document.config().shell.bar.clone(),
+        })
     }
 }
 

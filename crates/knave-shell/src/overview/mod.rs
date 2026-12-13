@@ -17,7 +17,9 @@ use loader::{Done, Job, Loader};
 use std::collections::HashMap;
 
 const SEARCH: ElementId = ElementId(2);
-use knave_shell_ui::status_bar::{STATUS_BAR_HEIGHT, StatusBar};
+#[cfg(test)]
+use knave_shell_ui::status_bar::STATUS_BAR_HEIGHT;
+use knave_shell_ui::status_bar::StatusBar;
 const MAX_WINDOWS: usize = 1024;
 const MAX_WORKSPACES: usize = 128;
 const PAGE_SIZE: usize = 5;
@@ -65,6 +67,7 @@ fn app_element(index: usize) -> ElementId {
 pub struct Overview {
     snapshot: Option<DesktopSnapshot>,
     notifications: Option<knave_desktop_api::notifications::NotificationSnapshot>,
+    bar_config: knave_config::bar::BarConfig,
     system_status: knave_shell_ui::status_icons::SystemStatus,
     applets: Vec<knave_shell_ui::status_bar::Applet>,
     focused_icon: Option<knave_ui::UiImage>,
@@ -117,11 +120,24 @@ impl Default for Overview {
     }
 }
 impl Overview {
+    fn bar_height(&self) -> f32 {
+        f32::from(self.bar_config.height)
+    }
+    fn bottom_bar(&self) -> bool {
+        self.bar_config.position == knave_config::bar::BarPosition::Bottom
+    }
+    fn bar_y(&self) -> f32 {
+        if self.bottom_bar() {
+            self.size[1] - self.bar_height()
+        } else {
+            0.
+        }
+    }
     fn status_bar_component(&self, width: f32) -> StatusBar {
-        let mut bar = StatusBar::with_current_workspace(
+        let mut bar = StatusBar::with_config(
             0,
             width,
-            STATUS_BAR_HEIGHT,
+            self.bar_height(),
             self.snapshot.as_ref(),
             self.notifications_enabled,
             self.notifications.as_ref(),
@@ -129,6 +145,7 @@ impl Overview {
             self.focused_icon.as_ref(),
             knave_shell_ui::status_bar::CurrentWorkspace::Focused,
             self.system_status,
+            &self.bar_config,
         );
         bar.set_user_policy(
             self.scene.theme_policy(),
@@ -149,6 +166,7 @@ impl Overview {
             display: DisplayList::default(),
             snapshot: None,
             notifications: None,
+            bar_config: Default::default(),
             system_status: Default::default(),
             applets: Vec::new(),
             focused_icon: None,
@@ -475,7 +493,7 @@ impl Overview {
     }
     fn search_page_size(&self) -> usize {
         (((self.size[1]
-            - STATUS_BAR_HEIGHT
+            - self.bar_height()
             - 28.0f32.min(self.size[1] * 0.04)
             - 54.0f32.min(self.size[1] * 0.15)
             // Keep its gap, 62px heading, 48px footer, and bottom dock visible.
@@ -704,6 +722,21 @@ impl Application for Overview {
     fn applets(&mut self, applets: &[knave_shell_ui::status_bar::Applet]) {
         self.applets = applets.to_vec();
         self.dirty = true;
+    }
+    fn bar_config_changed(&mut self, config: &knave_config::bar::BarConfig) {
+        self.bar_config = config.clone();
+        self.dirty = true;
+    }
+    fn bar_applet_at(&self, point: [f32; 2]) -> Option<u64> {
+        self.targets.iter().find_map(|(element, target)| {
+            if let Target::StatusBar(knave_shell_ui::UiAction::Applet(id)) = target
+                && view::contains(self.scene.bounds(*element)?, point)
+            {
+                Some(*id)
+            } else {
+                None
+            }
+        })
     }
     fn uses_status_bar(&self) -> bool {
         true
@@ -1032,9 +1065,25 @@ impl Application for Overview {
             self.rebuild(text);
         }
         self.display = self.scene.display_list(size, text).clone();
-        self.display
-            .commands
-            .extend(self.status_bar_component(size[0]).display.commands);
+        let mut commands = self.status_bar_component(size[0]).display.commands;
+        if self.bottom_bar() {
+            use knave_ui::DisplayCommand::*;
+            for command in &mut commands {
+                match command {
+                    Shape { bounds, clip, .. }
+                    | Text { bounds, clip, .. }
+                    | RichText { bounds, clip, .. }
+                    | Image { bounds, clip, .. } => {
+                        bounds.y += self.bar_y();
+                        if let Some(rect) = clip {
+                            rect.y += self.bar_y();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.display.commands.extend(commands);
         self.display.clear_color = knave_ui::Color::rgba(0, 0, 0, 0);
         &self.display
     }

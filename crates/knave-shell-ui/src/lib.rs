@@ -324,6 +324,17 @@ impl UiScene {
         scene
     }
 
+    /// Bar background only; configured modules supply the mark and targets.
+    pub(crate) fn bar_background(revision: u64, width: f32, height: f32) -> Self {
+        let mut scene = Self::new(revision);
+        scene.push(UiNode::Panel {
+            id: NodeId(1),
+            bounds: Rect::new(0.0, 0.0, width, height),
+            color: Color::BACKGROUND,
+        });
+        scene
+    }
+
     pub fn bar_with_snapshot(
         revision: u64,
         width: f32,

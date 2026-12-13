@@ -275,6 +275,42 @@ on the right of a divider. Clicking a running app focuses or restores one of its
 clicking a pinned app without a window launches it. `knave dispatch reload` refreshes
 the running Overview dock after the configuration has been validated.
 
+## Status bar
+
+```toml
+[shell.bar]
+position = "top" # top or bottom
+height = 36 # 24..=64 logical px
+outputs = "all" # all or primary
+autohide = false
+left = ["launcher", "workspaces", "window_title"]
+center = ["clock"]
+right = ["tray", "notifications", "system"]
+
+[shell.bar.clock]
+format = "auto" # auto, short_24, short_12, date_time_24, or date_time_12
+
+[shell.bar.workspaces]
+show = "all" # all, occupied, or active_only
+
+[shell.bar.tray]
+max_visible = 32 # 0..=32
+
+[shell.bar.system]
+items = ["network", "volume"] # network, volume, battery, bluetooth, microphone, brightness
+```
+
+Standalone `[shell.bar]` modules also include `"battery"`, `"bluetooth"`,
+`"microphone"`, `"brightness"`, and `"power"`. Each module ID may appear at most
+once across `left`, `center`, and `right` (up to 24 total modules). Both the
+persistent bar surface and the embedded Overview bar reload `[shell.bar]` live
+on configuration edits and `knave reload`.
+
+The primary output is the first in compositor layout order. Autohide leaves
+a two-pixel strip at the selected edge. Moving the pointer there reveals the
+bar over the workspace without reserving space. Overview keeps its embedded
+bar visible. Standalone status and power buttons open Quick Settings.
+
 ## Desktop theme
 
 ```toml
