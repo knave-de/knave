@@ -372,6 +372,37 @@ impl Notifications {
             });
         card.style.background = None;
         card = card.class("notifications-card");
+        if banner
+            && n.transient
+            && n.app_id == "Knave Controls"
+            && let Some(value) = n.progress
+        {
+            card.children.push(
+                p.text(
+                    id + 5,
+                    format!("{}  ·  {value}%", short(&n.summary, 60)),
+                    false,
+                )
+                .class("notifications-summary"),
+            );
+            let width = (panel_geometry(self.size[0]).1 - 24.0).max(1.0);
+            let mut track = p.surface_panel(id + 9).class("level-track").layout(Layout {
+                flow: Flow::Row,
+                height: Length::Px(6.0),
+                ..Default::default()
+            });
+            if value > 0 {
+                track
+                    .children
+                    .push(p.surface_panel(id + 10).class("level-fill").layout(Layout {
+                        width: Length::Px(width * f32::from(value) / 100.0),
+                        height: Length::Px(6.0),
+                        ..Default::default()
+                    }));
+            }
+            card.children.push(track);
+            return card;
+        }
         if n.unread {
             card = card.class("notifications-unread");
         }

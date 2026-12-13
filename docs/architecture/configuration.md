@@ -40,6 +40,13 @@ consumed by the Knave session supervisor and are not a second shell config file.
 Villain and the shell receive typed projections from Knave. They do not create
 competing user-facing configuration files.
 
+The volume and brightness keys adjust levels by five percentage points.
+Speaker and microphone mute keys toggle independently. The default bindings
+use `gdbus` to call the session Quick Settings service's private `Adjust`
+method. It uses `wpctl` and `brightnessctl` and reports the measured value in
+a temporary banner when notifications are enabled. Brightness stops at 1%.
+Override the corresponding XF86 keys with `[[compositor.bind]]` as usual.
+
 Each `[[compositor.bind]]` entry overrides the default binding with the same key
 combination; unmentioned defaults stay active, and entries that match no default
 are additions. Omitting the list uses Villain's defaults. Overriding

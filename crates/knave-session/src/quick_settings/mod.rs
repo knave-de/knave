@@ -1,4 +1,5 @@
 //! One session process owns controls. Queries run off the compositor/shell frame threads.
+mod levels;
 mod sleep;
 mod status;
 mod system;
@@ -45,6 +46,7 @@ impl Model {
 struct Service {
     model: Arc<Mutex<Model>>,
     work: Work,
+    feedback: std::sync::atomic::AtomicU32,
 }
 #[derive(Default)]
 struct Work {
@@ -423,6 +425,13 @@ impl Service {
 }
 #[interface(name = "org.knave.QuickSettings")]
 impl Service {
+    async fn adjust(&self, action: &str, #[zbus(connection)] c: &Connection) -> fdo::Result<()> {
+        let _guards = self.work.begin_action().await?;
+        let (label, value) = self.adjust_level(action).await.map_err(failed)?;
+        self.changed(c).await?;
+        self.show_level(c, label, value).await;
+        Ok(())
+    }
     async fn snapshot(&self) -> fdo::Result<String> {
         serde_json::to_string(&self.model.lock().await.snapshot).map_err(failed)
     }
@@ -471,6 +480,7 @@ pub fn run() -> Result<(), String> {
             night_synced: false,
         })),
         work: Work::default(),
+        feedback: Default::default(),
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

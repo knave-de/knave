@@ -196,6 +196,12 @@ impl KeybindRegistry {
 
     fn default_specs() -> Vec<BindSpec> {
         let mut specs = vec![
+            level_key("XF86AudioRaiseVolume", "louder"),
+            level_key("XF86AudioLowerVolume", "quieter"),
+            level_key("XF86AudioMute", "mute"),
+            level_key("XF86AudioMicMute", "microphone"),
+            level_key("XF86MonBrightnessUp", "brighter"),
+            level_key("XF86MonBrightnessDown", "dimmer"),
             spec("MOD", "toggle-overview", &[]),
             spec("CTRL+ALT+L", "lock", &[]),
             spec("MOD+BUTTON_LEFT", "move-window", &["pointer"]),
@@ -338,6 +344,26 @@ impl BindingKey {
             }
         })
     }
+}
+
+fn level_key(key: &str, action: &str) -> BindSpec {
+    use knave_desktop_api::quick_settings::{BUS_NAME, OBJECT_PATH};
+    spec(
+        key,
+        "exec",
+        &[
+            "gdbus",
+            "call",
+            "--session",
+            "--dest",
+            BUS_NAME,
+            "--object-path",
+            OBJECT_PATH,
+            "--method",
+            "org.knave.QuickSettings.Adjust",
+            action,
+        ],
+    )
 }
 
 fn spec(keys: &str, dispatch: &str, args: &[&str]) -> BindSpec {
