@@ -29,9 +29,16 @@ never subscribe to host sleep signals.
 Physical input advances one idle deadline. Mapped visible surfaces using
 idle-inhibit suppress automatic locking. Idle notification clients use the
 standard ext-idle-notify protocol. Reconfiguring the timeout restarts the
-deadline. This policy does not power down displays.
+deadline.
 
 Deploy the matching executable with Swaylock and its PAM policy. Roll back
 the executable together from an unlocked session. The optional timeout
 requires no migration. Run the two-output test in docs/desktop-testing.md.
 Direct TTY scanout, VT transitions, and actual sleep require hardware review.
+
+Direct sessions use the same deadline for display power after locking.
+Villain waits for lock confirmation and outstanding flips before clearing
+each DRM surface. Physical activity resets damage and resumes scanout with
+the lock still enforced. Nested sessions never control host displays.
+Disable this behavior with `locked_power_off_seconds = 0` or roll back the
+binary. Verify both CRTC active flags before and after waking in a DRM guest.

@@ -364,7 +364,8 @@ pub struct CompositorConfig {
     pub gesture: gesture::GestureConfig,
     #[serde(default)]
     pub appearance: WindowAppearance,
-    /// Default master width as a percentage of usable workspace width (10..=90).
+    #[serde(default = "default_locked_power_off_seconds")]
+    pub locked_power_off_seconds: u32,
     #[serde(default = "default_idle_lock_seconds")]
     pub idle_lock_seconds: u32,
     #[serde(default = "default_master_percent")]
@@ -388,6 +389,9 @@ pub struct CompositorConfig {
     pub bind: Vec<CompositorBinding>,
 }
 
+fn default_locked_power_off_seconds() -> u32 {
+    60
+}
 fn default_idle_lock_seconds() -> u32 {
     600
 }
@@ -420,6 +424,7 @@ impl Default for CompositorConfig {
             gesture: gesture::GestureConfig::default(),
             appearance: WindowAppearance::default(),
             idle_lock_seconds: default_idle_lock_seconds(),
+            locked_power_off_seconds: default_locked_power_off_seconds(),
             master_percent: default_master_percent(),
             modkey: default_modkey(),
             focus_cycle_order: default_focus_cycle_order(),
@@ -676,6 +681,12 @@ impl Config {
                 )));
             }
         }
+        if self.compositor.locked_power_off_seconds > 86400 {
+            return Err(ConfigError::Invalid(
+                "compositor.locked_power_off_seconds must be 0–86400".into(),
+            ));
+        }
+
         if self.compositor.idle_lock_seconds > 86400 {
             return Err(ConfigError::Invalid(
                 "compositor.idle_lock_seconds must be 0–86400".into(),
@@ -1056,6 +1067,13 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
         "scale",
         value(config.compositor.scale),
     );
+    set_table_value(
+        document,
+        "compositor",
+        "locked_power_off_seconds",
+        value(i64::from(config.compositor.locked_power_off_seconds)),
+    );
+
     set_table_value(
         document,
         "compositor",
@@ -1498,6 +1516,32 @@ mod tests {
         assert!(document.source().contains("allow_virtual_keyboard = false"));
     }
 
+    #[test]
+    fn locked_power_timeout_defaults_validates_and_round_trips() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[compositor]\nunknown_layout_option = 42\n").unwrap();
+        let mut document = ConfigDocument::load(&path).unwrap();
+        assert_eq!(document.config().compositor.locked_power_off_seconds, 60);
+        let mut config = document.config().clone();
+        for invalid in [86401, u32::MAX] {
+            config.compositor.locked_power_off_seconds = invalid;
+            assert!(document.write(config.clone()).is_err());
+        }
+        for valid in [0, 600, 86400] {
+            config.compositor.locked_power_off_seconds = valid;
+            document.write(config.clone()).unwrap();
+            assert_eq!(
+                ConfigDocument::load(&path)
+                    .unwrap()
+                    .config()
+                    .compositor
+                    .locked_power_off_seconds,
+                valid
+            );
+            assert!(document.source().contains("unknown_layout_option = 42"));
+        }
+    }
     #[test]
     fn idle_timeout_defaults_validates_and_round_trips() {
         let directory = tempfile::tempdir().unwrap();
