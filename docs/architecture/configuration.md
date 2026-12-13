@@ -346,6 +346,15 @@ Session components always use the running `knave` executable. Component binary
 paths are not configuration settings. Unknown source data remains preserved by
 settings writes; it cannot select a different component build.
 
+## Concurrent settings saves
+
+Knave settings writers lock the target directory for up to 250 ms while
+waiting to begin a save. They reread the file under the lock and retain
+changes to other top-level sections. If the same section has diverged,
+reload before retrying. Editors outside Knave need to honor the advisory
+lock to participate. The lock is released when the file handle closes.
+No lock file or configuration migration is required.
+
 ## Login recovery
 
 After starting the desktop, the session saves a private copy of the accepted
