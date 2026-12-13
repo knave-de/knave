@@ -340,6 +340,7 @@ fn render_frame(state: &mut Villain) {
                 for output in state.space.outputs() {
                     state.session_lock.presented(output);
                 }
+                state.ipc_server.poll_lock_waiters();
             }
             state.schedule_frame_callbacks(&winit.output);
             return Ok(());
