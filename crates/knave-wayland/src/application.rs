@@ -134,6 +134,10 @@ pub trait Application {
     /// Called once before the first frame. Applications that run background work
     /// keep the waker, and report finished results through `needs_frame`.
     fn set_waker(&mut self, _waker: Waker) {}
+    fn bar_config_changed(&mut self, _config: &knave_config::bar::BarConfig) {}
+    fn bar_applet_at(&self, _point: [f32; 2]) -> Option<u64> {
+        None
+    }
     /// Opt into one host-owned summary subscriber, stopped with the surface.
     fn uses_status_bar(&self) -> bool {
         false

@@ -311,6 +311,8 @@ pub(super) fn rows(layout: WireLayout) -> zbus::Result<Vec<MenuRow>> {
         .collect()
 }
 struct Menu {
+    bar_height: f32,
+    bottom_bar: bool,
     owner: String,
     item_path: String,
     menu_path: String,
@@ -340,6 +342,8 @@ impl Menu {
             .set_desktop_theme(theme, knave_shell_ui::styles::STYLESHEET)
             .expect("shell stylesheet is valid");
         Self {
+            bar_height: knave_shell_ui::status_bar::STATUS_BAR_HEIGHT,
+            bottom_bar: false,
             owner,
             item_path,
             menu_path,
@@ -367,6 +371,11 @@ impl Menu {
     }
 }
 impl Application for Menu {
+    fn bar_config_changed(&mut self, config: &knave_config::bar::BarConfig) {
+        self.bar_height = f32::from(config.height);
+        self.bottom_bar = config.position == knave_config::bar::BarPosition::Bottom;
+        self.dirty = true;
+    }
     fn theme_policy_changed(
         &mut self,
         policy: ThemePolicy,
@@ -445,8 +454,7 @@ impl Application for Menu {
         if self.dirty || size != self.size {
             self.size = size;
             let width = 280.0_f32.min(size[0]);
-            let top = (self.y.max(knave_shell_ui::status_bar::STATUS_BAR_HEIGHT) + 8.0)
-                .clamp(0.0, (size[1] - 96.0).max(0.0));
+            let inset = (self.bar_height + 8.0).clamp(0.0, (size[1] - 96.0).max(0.0));
             let status_height =
                 if self.page.error.is_some() || self.page.loading || self.page.rows.is_empty() {
                     60.0
@@ -466,7 +474,12 @@ impl Application for Menu {
                 }
                 + status_height)
                 .max(96.0)
-                .min((size[1] - top).max(1.0));
+                .min((size[1] - inset).max(1.0));
+            let top = if self.bottom_bar {
+                size[1] - height - inset
+            } else {
+                inset
+            };
             self.panel = Rect::new(
                 (self.x - width / 2.0).clamp(0.0, (size[0] - width).max(0.0)),
                 top,

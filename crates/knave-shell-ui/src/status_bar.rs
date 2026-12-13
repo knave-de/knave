@@ -12,14 +12,11 @@ use knave_ui::{
 pub const STATUS_BAR_HEIGHT: f32 = 36.0;
 
 const EDGE: f32 = 8.0;
-const ISLAND_Y: f32 = 4.0;
-const ISLAND_HEIGHT: f32 = 28.0;
 const GROUP_GAP: f32 = 6.0;
 const WORKSPACE_WIDTH: f32 = 22.0;
 const WORKSPACE_GAP: f32 = 3.0;
 const APPLET_PITCH: f32 = 25.0;
 const APPLET_WIDTH: f32 = 22.0;
-const SYSTEM_WIDTH: f32 = 48.0;
 const BELL_WIDTH: f32 = 28.0;
 
 /// Presentation data only; D-Bus endpoints remain owned by the tray worker.
@@ -29,52 +26,6 @@ pub struct Applet {
     pub title: String,
     pub image: Option<knave_ui::UiImage>,
     pub attention: bool,
-}
-
-/// Applet hit rectangles are also used by the runtime for pointer and popover placement.
-pub fn applet_targets(
-    width: f32,
-    applets: &[Applet],
-) -> impl Iterator<Item = (knave_ui::Rect, &Applet)> {
-    applet_targets_with_notifications(width, applets, true)
-}
-
-/// Variant used by the bar runtime when notification support is unavailable.
-pub fn applet_targets_with_notifications(
-    width: f32,
-    applets: &[Applet],
-    notifications_enabled: bool,
-) -> impl Iterator<Item = (knave_ui::Rect, &Applet)> {
-    let bell_x = width - EDGE - SYSTEM_WIDTH - GROUP_GAP - BELL_WIDTH;
-    let bell_visible = notifications_enabled && bell_x >= EDGE + 28.0 + GROUP_GAP;
-    let bell_width = if bell_visible {
-        BELL_WIDTH + GROUP_GAP
-    } else {
-        0.0
-    };
-    let bell_x = width - EDGE - SYSTEM_WIDTH - bell_width;
-    let right = bell_x - GROUP_GAP - 4.0;
-    let left_limit = EDGE + 28.0 + GROUP_GAP + 8.0 + WORKSPACE_WIDTH + GROUP_GAP + 4.0;
-    let capacity = (((right - left_limit + WORKSPACE_GAP) / APPLET_PITCH)
-        .floor()
-        .max(0.0)) as usize;
-    let count = capacity.min(applets.len());
-    let start = right - count as f32 * APPLET_PITCH + WORKSPACE_GAP;
-    applets
-        .iter()
-        .take(count)
-        .enumerate()
-        .map(move |(index, applet)| {
-            (
-                knave_ui::Rect::new(
-                    start + index as f32 * APPLET_PITCH,
-                    ISLAND_Y,
-                    APPLET_WIDTH,
-                    ISLAND_HEIGHT,
-                ),
-                applet,
-            )
-        })
 }
 
 /// Which workspace a status bar marks as current.
@@ -256,6 +207,7 @@ impl StatusBar {
     }
 }
 
+use knave_config::bar::{BarClockFormat, BarConfig, BarModule, BarSystemItem, BarWorkspacesShow};
 impl StatusBar {
     pub fn new(
         revision: u64,
@@ -316,224 +268,91 @@ impl StatusBar {
         current: CurrentWorkspace<'_>,
         status: crate::status_icons::SystemStatus,
     ) -> Self {
-        let mut scene = UiScene::bar(revision, width, height);
-        scene.targets.clear();
-        scene.push(crate::UiNode::Panel {
-            id: crate::NodeId(4_000),
-            bounds: knave_ui::Rect::new(EDGE, ISLAND_Y, 28.0, ISLAND_HEIGHT),
-            color: Color::rgba(0, 0, 0, 0),
-        });
-        scene.target(
-            knave_ui::Rect::new(EDGE, ISLAND_Y, 28.0, ISLAND_HEIGHT),
-            crate::UiAction::OpenOverview,
-        );
+        Self::with_config(
+            revision,
+            width,
+            height,
+            desktop,
+            notifications_enabled,
+            notifications,
+            applets,
+            focused_icon,
+            current,
+            status,
+            &BarConfig::default(),
+        )
+    }
 
-        let applets: Vec<_> =
-            applet_targets_with_notifications(width, applets, notifications_enabled).collect();
-        let system_x = width - EDGE - SYSTEM_WIDTH;
-        let bell_x = system_x - GROUP_GAP - BELL_WIDTH;
-        let workspace_start = EDGE + 28.0 + GROUP_GAP;
-        let bell_visible = notifications_enabled && bell_x >= EDGE + 28.0 + GROUP_GAP;
-        let controls_left = if bell_visible {
-            bell_x - GROUP_GAP
-        } else {
-            system_x - GROUP_GAP
-        };
-        let workspace_limit = applets
-            .first()
-            .map_or(controls_left, |(rect, _)| rect.x - 4.0 - GROUP_GAP)
-            .min(controls_left);
-
-        let workspaces = visible_workspaces(desktop, current, workspace_start, workspace_limit);
-        if !workspaces.is_empty() {
-            let group_x = workspace_start;
-            for (index, workspace) in workspaces.iter().enumerate() {
-                let x = group_x + 4.0 + index as f32 * (WORKSPACE_WIDTH + WORKSPACE_GAP);
-                let bounds = knave_ui::Rect::new(x, ISLAND_Y + 3.0, WORKSPACE_WIDTH, 22.0);
-                scene.push(crate::UiNode::Label {
-                    id: crate::NodeId(10 + u64::from(workspace.workspace.0)),
-                    bounds,
-                    color: Color::TEXT,
-                    text: if workspace.workspace.0 == 10 {
-                        "0".into()
-                    } else {
-                        workspace.workspace.0.to_string()
-                    },
-                });
-                scene.target(bounds, crate::UiAction::FocusWorkspace(workspace.workspace));
-            }
-        }
-
-        let workspace_group_width = if workspaces.is_empty() {
-            0.0
-        } else {
-            8.0 + workspaces.len() as f32 * WORKSPACE_WIDTH
-                + workspaces.len().saturating_sub(1) as f32 * WORKSPACE_GAP
-        };
-        if !workspaces.is_empty() {
-            scene.push(crate::UiNode::Panel {
-                id: crate::NodeId(4_999),
-                bounds: knave_ui::Rect::new(
-                    workspace_start,
-                    ISLAND_Y,
-                    workspace_group_width,
-                    ISLAND_HEIGHT,
-                ),
-                color: Color::rgba(0, 0, 0, 0),
-            });
-        }
-        let focus_x = workspace_start
-            + workspace_group_width
-            + if workspaces.is_empty() {
-                0.0
-            } else {
-                GROUP_GAP
-            };
-        let mut focus_right = applets
-            .first()
-            .map_or(controls_left, |(rect, _)| rect.x - 4.0 - GROUP_GAP);
-        if let Some((bounds, full)) = clock_slot(width, focus_x, focus_right)
-            && let Some(text) = local_clock(full)
-        {
-            focus_right = bounds.x - GROUP_GAP;
-            scene.push(crate::UiNode::Label {
-                id: crate::NodeId(40_014),
-                bounds,
-                color: Color::TEXT,
-                text,
-            });
-        }
+    /// Compose the bar from the typed `[shell.bar]` module layout.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_config(
+        revision: u64,
+        width: f32,
+        height: f32,
+        desktop: Option<&DesktopSnapshot>,
+        notifications_enabled: bool,
+        notifications: Option<&NotificationSnapshot>,
+        applets: &[Applet],
+        focused_icon: Option<&knave_ui::UiImage>,
+        current: CurrentWorkspace<'_>,
+        status: crate::status_icons::SystemStatus,
+        config: &BarConfig,
+    ) -> Self {
+        let metrics = Metrics::new(height);
         let focus = desktop.and_then(|snapshot| current.window(snapshot));
-        let focus_available = focus_right - focus_x;
-        // Focus is the first optional section to give way to workspace and control targets.
-        if let Some(window) = focus.filter(|window| {
-            focus_available >= 34.0 && (!window.title.is_empty() || focused_icon.is_some())
-        }) {
-            let icon_bounds = knave_ui::Rect::new(focus_x + 6.0, 10.0, 16.0, 16.0);
-            if let Some(image) = focused_icon {
-                scene.push(crate::UiNode::Image {
-                    id: crate::NodeId(9),
-                    bounds: icon_bounds,
-                    image: image.clone(),
-                });
-            }
-            let content_start = focus_x + 6.0;
-            let text_x = if focused_icon.is_some() {
-                icon_bounds.x + icon_bounds.width + 7.0
-            } else {
-                content_start
-            };
-            let max_text_width = if focused_icon.is_some() { 203.0 } else { 226.0 };
-            let text_width = (focus_right - text_x - 6.0).clamp(0.0, max_text_width);
-            if !window.title.is_empty() && text_width > 0.0 {
-                let text = window.title.replace(['\n', '\r'], " ");
-                if !text.is_empty() {
-                    let rendered_width = text_width;
-                    scene.push(crate::UiNode::Label {
-                        id: crate::NodeId(8),
-                        bounds: knave_ui::Rect::new(text_x, 0.0, rendered_width, STATUS_BAR_HEIGHT),
-                        color: knave_ui::Color::TEXT,
-                        text,
-                    });
+        let title = focus
+            .map(|window| window.title.replace(['\n', '\r'], " "))
+            .filter(|title| !title.is_empty());
+        let has_focus_content = focus.is_some() && (title.is_some() || focused_icon.is_some());
+        let plan = plan_layout(&LayoutInput {
+            width,
+            desktop,
+            current,
+            notifications_enabled,
+            applet_count: applets.len(),
+            has_focus_content,
+            has_icon: focused_icon.is_some(),
+            has_title: title.is_some(),
+            config,
+        });
+
+        let mut scene = UiScene::bar_background(revision, width, height);
+        let mut painter = Painter {
+            scene: &mut scene,
+            metrics,
+            config,
+            status,
+        };
+        for placed in &plan.placed {
+            match placed.module {
+                BarModule::Launcher => painter.launcher(placed.x),
+                BarModule::Workspaces => {
+                    painter.workspaces(placed.x, placed.width, &plan.workspaces)
                 }
-            }
-            let content_right = if !window.title.is_empty() && text_width > 0.0 {
-                text_x + text_width
-            } else if focused_icon.is_some() {
-                icon_bounds.x + icon_bounds.width
-            } else {
-                content_start
-            };
-            let island_width = (content_right + 6.0 - focus_x)
-                .max(28.0)
-                .min(focus_right - focus_x);
-            if island_width >= 28.0 {
-                scene.push(crate::UiNode::Panel {
-                    id: crate::NodeId(7_000),
-                    bounds: knave_ui::Rect::new(focus_x, ISLAND_Y, island_width, ISLAND_HEIGHT),
-                    color: Color::rgba(0, 0, 0, 0),
-                });
+                BarModule::WindowTitle => {
+                    if let Some(layout) = plan.title {
+                        painter.window_title(placed.x, layout, focused_icon, title.as_deref());
+                    }
+                }
+                BarModule::Clock => {
+                    if let Some(kind) = plan.clock {
+                        painter.clock(placed.x, placed.width, kind);
+                    }
+                }
+                BarModule::Tray => {
+                    painter.tray(placed.x, placed.width, &applets[..plan.tray_count])
+                }
+                BarModule::Notifications => painter.notifications(placed.x, notifications),
+                BarModule::System => painter.system(placed.x, placed.width),
+                BarModule::Battery
+                | BarModule::Bluetooth
+                | BarModule::Microphone
+                | BarModule::Brightness
+                | BarModule::Power => painter.standalone(placed.module, placed.x, placed.width),
             }
         }
 
-        if !applets.is_empty() {
-            let first = applets.first().unwrap().0;
-            let last = applets.last().unwrap().0;
-            scene.push(crate::UiNode::Panel {
-                id: crate::NodeId(6_000),
-                bounds: knave_ui::Rect::new(
-                    first.x - 4.0,
-                    ISLAND_Y,
-                    last.x + last.width - first.x + 8.0,
-                    ISLAND_HEIGHT,
-                ),
-                color: Color::rgba(0, 0, 0, 0),
-            });
-            for (bounds, item) in &applets {
-                scene.target(*bounds, crate::UiAction::Applet(item.id));
-                if let Some(image) = &item.image {
-                    scene.push(crate::UiNode::Image {
-                        id: crate::NodeId(20_000 + item.id),
-                        bounds: knave_ui::Rect::new(bounds.x + 3.0, 10.0, 16.0, 16.0),
-                        image: image.clone(),
-                    });
-                } else {
-                    scene.push(crate::UiNode::Label {
-                        id: crate::NodeId(20_000 + item.id),
-                        bounds: knave_ui::Rect::new(bounds.x + 3.0, 6.0, 16.0, 24.0),
-                        color: knave_ui::Color::TEXT,
-                        text: item.title.chars().next().unwrap_or('?').to_string(),
-                    });
-                }
-                if item.attention {
-                    scene.push(crate::UiNode::Panel {
-                        id: crate::NodeId(30_000 + item.id),
-                        bounds: knave_ui::Rect::new(bounds.x + 7.0, 29.0, 8.0, 2.0),
-                        color: knave_ui::Color::ACCENT,
-                    });
-                }
-            }
-        }
-
-        let controls_visible = system_x >= EDGE + 28.0 + GROUP_GAP;
-        if controls_visible {
-            scene.target(
-                knave_ui::Rect::new(system_x, ISLAND_Y, SYSTEM_WIDTH, ISLAND_HEIGHT),
-                crate::UiAction::ToggleQuickSettings,
-            );
-        }
-        if bell_visible {
-            scene.target(
-                knave_ui::Rect::new(bell_x, ISLAND_Y, BELL_WIDTH, ISLAND_HEIGHT),
-                crate::UiAction::ToggleNotifications,
-            );
-            if let Some(image) = crate::status_icons::bell() {
-                scene.push(crate::UiNode::Image {
-                    id: crate::NodeId(40_000),
-                    bounds: knave_ui::Rect::new(bell_x + 6.0, 10.0, 16.0, 16.0),
-                    image,
-                });
-            }
-        }
-        if controls_visible {
-            append_system_icons(&mut scene, system_x, status);
-            scene.push(crate::UiNode::Panel {
-                id: crate::NodeId(8_000),
-                bounds: knave_ui::Rect::new(system_x, ISLAND_Y, SYSTEM_WIDTH, ISLAND_HEIGHT),
-                color: Color::rgba(0, 0, 0, 0),
-            });
-        }
-        if bell_visible {
-            scene.push(crate::UiNode::Panel {
-                id: crate::NodeId(4_001),
-                bounds: knave_ui::Rect::new(bell_x, ISLAND_Y, BELL_WIDTH, ISLAND_HEIGHT),
-                color: Color::rgba(0, 0, 0, 0),
-            });
-        }
-
-        if bell_visible {
-            append_bell(&mut scene, bell_x + BELL_WIDTH / 2.0, notifications);
-        }
+        // Islands paint below every action and content node.
         let mut island_nodes = Vec::new();
         scene.nodes.retain(|node| {
             if is_island_node(node) {
@@ -543,15 +362,16 @@ impl StatusBar {
                 true
             }
         });
-        let inserted_islands = island_nodes.len();
         scene.nodes.splice(1..1, island_nodes);
-        for index in &mut scene.brand_node_indices {
-            if *index >= 1 {
-                *index += inserted_islands;
-            }
-        }
+        scene.brand_node_indices = scene
+            .nodes
+            .iter()
+            .position(|node| matches!(node, crate::UiNode::Image { id, .. } if id.0 == 3))
+            .into_iter()
+            .collect();
+
         let theme = knave_ui::toolkit::Theme::Dark;
-        let toolkit_root = build_toolkit_root(&scene, desktop, current);
+        let toolkit_root = build_toolkit_root(&scene, desktop, current, config.position);
         let toolkit_scene = build_toolkit_scene(toolkit_root.clone(), theme);
         let mut result = Self {
             status,
@@ -567,22 +387,712 @@ impl StatusBar {
     }
 }
 
+const LAUNCHER_WIDTH: f32 = 28.0;
+const WORKSPACE_MIN_WIDTH: f32 = 8.0 + WORKSPACE_WIDTH;
+const MIN_TITLE_WIDTH: f32 = 34.0;
+const SYSTEM_PADDING: f32 = 5.0;
+const SYSTEM_ITEM_GAP: f32 = 6.0;
+const STANDALONE_PADDING: f32 = 6.0;
+const MODULE_COUNT: usize = 12;
+
+/// Vertical placement derived from the configured bar height; 36 px reproduces the default bar.
+#[derive(Clone, Copy, Debug)]
+struct Metrics {
+    bar_h: f32,
+    island_y: f32,
+    island_h: f32,
+    icon_y: f32,
+    brand_size: f32,
+    brand_y: f32,
+    ws_btn_y: f32,
+    ws_btn_h: f32,
+}
+
+impl Metrics {
+    fn new(height: f32) -> Self {
+        let bar_h = if height.is_finite() {
+            height.max(24.0)
+        } else {
+            STATUS_BAR_HEIGHT
+        };
+        let island_h = (bar_h - 8.0).clamp(18.0, 44.0);
+        let island_y = ((bar_h - island_h) / 2.0).floor();
+        let brand_size = (island_h - 6.0).clamp(16.0, 22.0);
+        let ws_btn_h = (island_h - 6.0).clamp(16.0, 28.0);
+        Self {
+            bar_h,
+            island_y,
+            island_h,
+            icon_y: ((bar_h - 16.0) / 2.0).floor(),
+            brand_size,
+            brand_y: ((bar_h - brand_size) / 2.0).floor(),
+            ws_btn_y: island_y + ((island_h - ws_btn_h) / 2.0).floor(),
+            ws_btn_h,
+        }
+    }
+}
+
+fn module_index(module: BarModule) -> usize {
+    match module {
+        BarModule::Launcher => 0,
+        BarModule::Workspaces => 1,
+        BarModule::WindowTitle => 2,
+        BarModule::Clock => 3,
+        BarModule::Tray => 4,
+        BarModule::Notifications => 5,
+        BarModule::System => 6,
+        BarModule::Battery => 7,
+        BarModule::Bluetooth => 8,
+        BarModule::Microphone => 9,
+        BarModule::Brightness => 10,
+        BarModule::Power => 11,
+    }
+}
+
+fn system_item_width(item: BarSystemItem) -> f32 {
+    match item {
+        BarSystemItem::Network | BarSystemItem::Volume => 16.0,
+        BarSystemItem::Battery => 58.0,
+        BarSystemItem::Bluetooth => 40.0,
+        BarSystemItem::Microphone => 58.0,
+        BarSystemItem::Brightness => 52.0,
+    }
+}
+
+fn system_width(items: &[BarSystemItem]) -> f32 {
+    if items.is_empty() {
+        return 0.0;
+    }
+    SYSTEM_PADDING * 2.0
+        + items.iter().copied().map(system_item_width).sum::<f32>()
+        + SYSTEM_ITEM_GAP * (items.len() - 1) as f32
+}
+
+fn standalone_text_width(module: BarModule) -> f32 {
+    match module {
+        BarModule::Battery => 58.0,
+        BarModule::Bluetooth => 40.0,
+        BarModule::Microphone => 58.0,
+        BarModule::Brightness => 52.0,
+        _ => 26.0,
+    }
+}
+
+/// Width of modules that never shrink; flexible modules return `None`.
+fn fixed_width(module: BarModule, config: &BarConfig) -> Option<f32> {
+    match module {
+        BarModule::Launcher => Some(LAUNCHER_WIDTH),
+        BarModule::Notifications => Some(BELL_WIDTH),
+        BarModule::System => Some(system_width(&config.system.items)),
+        BarModule::Battery
+        | BarModule::Bluetooth
+        | BarModule::Microphone
+        | BarModule::Brightness
+        | BarModule::Power => Some(standalone_text_width(module) + STANDALONE_PADDING * 2.0),
+        BarModule::Workspaces | BarModule::WindowTitle | BarModule::Clock | BarModule::Tray => None,
+    }
+}
+
+fn tray_width(count: usize) -> f32 {
+    8.0 + count as f32 * APPLET_WIDTH + count.saturating_sub(1) as f32 * WORKSPACE_GAP
+}
+
+fn tray_capacity(room: f32) -> usize {
+    // A tray island of n applets is 25n + 5 px wide.
+    (((room - 5.0) / APPLET_PITCH).floor().max(0.0)) as usize
+}
+
+fn workspace_capacity(room: f32) -> usize {
+    (((room - 8.0 + WORKSPACE_GAP) / (WORKSPACE_WIDTH + WORKSPACE_GAP))
+        .floor()
+        .max(0.0)) as usize
+}
+
+fn workspaces_width(count: usize) -> f32 {
+    8.0 + count as f32 * WORKSPACE_WIDTH + count.saturating_sub(1) as f32 * WORKSPACE_GAP
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TitleLayout {
+    width: f32,
+    text_offset: f32,
+    text_width: f32,
+}
+
+fn title_layout(available: f32, has_icon: bool, has_title: bool) -> Option<TitleLayout> {
+    if available < MIN_TITLE_WIDTH || !(has_icon || has_title) {
+        return None;
+    }
+    let text_offset = 6.0 + if has_icon { 16.0 + 7.0 } else { 0.0 };
+    let max_text = if has_icon { 203.0 } else { 226.0 };
+    let text_width = (available - text_offset - 6.0).clamp(0.0, max_text);
+    let content_right = if has_title && text_width > 0.0 {
+        text_offset + text_width
+    } else if has_icon {
+        6.0 + 16.0
+    } else {
+        6.0
+    };
+    Some(TitleLayout {
+        width: (content_right + 6.0).max(28.0).min(available),
+        text_offset,
+        text_width,
+    })
+}
+
+struct LayoutInput<'a> {
+    width: f32,
+    desktop: Option<&'a DesktopSnapshot>,
+    current: CurrentWorkspace<'a>,
+    notifications_enabled: bool,
+    applet_count: usize,
+    has_focus_content: bool,
+    has_icon: bool,
+    has_title: bool,
+    config: &'a BarConfig,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    module: BarModule,
+    x: f32,
+    width: f32,
+}
+
+struct LayoutPlan<'a> {
+    placed: Vec<Placed>,
+    workspaces: Vec<&'a knave_desktop_api::WorkspaceSummary>,
+    tray_count: usize,
+    clock: Option<ClockText>,
+    title: Option<TitleLayout>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// Allocate widths in priority order so lower-priority modules yield first:
+/// fixed side modules, tray, workspaces, side clock, center group, then the
+/// window title. Side groups pack toward their edge; the center stays centered.
+fn plan_layout<'a>(input: &LayoutInput<'a>) -> LayoutPlan<'a> {
+    let config = input.config;
+    let width = input.width;
+    let mut seen = [false; MODULE_COUNT];
+    let mut take = |list: &[BarModule]| -> Vec<BarModule> {
+        list.iter()
+            .copied()
+            .filter(|module| !std::mem::replace(&mut seen[module_index(*module)], true))
+            .filter(|module| match module {
+                BarModule::Notifications => input.notifications_enabled,
+                BarModule::System => !config.system.items.is_empty(),
+                _ => true,
+            })
+            .collect()
+    };
+    let mut left = take(&config.left);
+    let center = take(&config.center);
+    let mut right = take(&config.right);
+
+    let mut widths = [0.0f32; MODULE_COUNT];
+    // Cursors include one trailing gap so each module consumes `gap + width`.
+    let mut left_cursor = EDGE - GROUP_GAP;
+    let mut right_cursor = width - EDGE + GROUP_GAP;
+
+    let mut keep = left.len();
+    for (index, module) in left.iter().enumerate() {
+        if let Some(w) = fixed_width(*module, config) {
+            if left_cursor + GROUP_GAP + w > width - EDGE {
+                keep = index;
+                break;
+            }
+            left_cursor += GROUP_GAP + w;
+            widths[module_index(*module)] = w;
+        }
+    }
+    left.truncate(keep);
+
+    let mut first_kept = 0;
+    for index in (0..right.len()).rev() {
+        if let Some(w) = fixed_width(right[index], config) {
+            let x = right_cursor - GROUP_GAP - w;
+            if x < left_cursor + GROUP_GAP {
+                first_kept = index + 1;
+                break;
+            }
+            right_cursor = x;
+            widths[module_index(right[index])] = w;
+        }
+    }
+    right.drain(..first_kept);
+
+    let side_of = |module: BarModule, left: &[BarModule], right: &[BarModule]| {
+        if left.contains(&module) {
+            Some(Side::Left)
+        } else if right.contains(&module) {
+            Some(Side::Right)
+        } else {
+            None
+        }
+    };
+    let consume = |side: Side, w: f32, left_cursor: &mut f32, right_cursor: &mut f32| match side {
+        Side::Left => *left_cursor += GROUP_GAP + w,
+        Side::Right => *right_cursor -= GROUP_GAP + w,
+    };
+
+    let workspace_side = side_of(BarModule::Workspaces, &left, &right);
+    let reserve = if workspace_side.is_some() {
+        WORKSPACE_MIN_WIDTH + GROUP_GAP
+    } else {
+        0.0
+    };
+    let wanted_applets = input.applet_count.min(config.tray.max_visible);
+
+    let mut tray_count = 0;
+    if let Some(side) = side_of(BarModule::Tray, &left, &right) {
+        let budget = right_cursor - left_cursor - GROUP_GAP;
+        let count = wanted_applets.min(tray_capacity(budget - reserve - GROUP_GAP));
+        if count > 0 {
+            tray_count = count;
+            widths[module_index(BarModule::Tray)] = tray_width(count);
+            consume(side, tray_width(count), &mut left_cursor, &mut right_cursor);
+        }
+    }
+
+    let mut workspaces = Vec::new();
+    if let Some(side) = workspace_side {
+        let room = (right_cursor - GROUP_GAP) - (left_cursor + GROUP_GAP);
+        workspaces = visible_workspaces(
+            input.desktop,
+            input.current,
+            workspace_capacity(room),
+            config.workspaces.show,
+        );
+        if !workspaces.is_empty() {
+            let w = workspaces_width(workspaces.len());
+            widths[module_index(BarModule::Workspaces)] = w;
+            consume(side, w, &mut left_cursor, &mut right_cursor);
+        }
+    }
+
+    let mut clock = None;
+    if let Some(side) = side_of(BarModule::Clock, &left, &right) {
+        let budget = right_cursor - left_cursor - GROUP_GAP;
+        if let Some(kind) = clock_candidates(config.clock.format)
+            .iter()
+            .copied()
+            .find(|kind| kind.width() + GROUP_GAP <= budget)
+        {
+            clock = Some(kind);
+            widths[module_index(BarModule::Clock)] = kind.width();
+            consume(side, kind.width(), &mut left_cursor, &mut right_cursor);
+        }
+    }
+
+    let mut title = None;
+    let region_left = left_cursor + GROUP_GAP;
+    let region_right = right_cursor - GROUP_GAP;
+    let mut center_span: Option<(f32, f32)> = None;
+    let mut center_placed = Vec::new();
+    if center == [BarModule::Clock] {
+        if let Some((rect, kind)) = clock_slot_for(
+            width,
+            region_left,
+            region_right,
+            clock_candidates(config.clock.format),
+            STATUS_BAR_HEIGHT,
+        ) {
+            clock = Some(kind);
+            center_span = Some((rect.x, rect.width));
+            center_placed.push(Placed {
+                module: BarModule::Clock,
+                x: rect.x,
+                width: rect.width,
+            });
+        }
+    } else if !center.is_empty() {
+        let region_width = (region_right - region_left).max(0.0);
+        let mut chosen: Vec<(BarModule, f32)> = Vec::new();
+        let used = |chosen: &[(BarModule, f32)]| {
+            chosen.iter().map(|(_, w)| *w).sum::<f32>()
+                + GROUP_GAP * chosen.len().saturating_sub(1) as f32
+        };
+        let remaining = |chosen: &[(BarModule, f32)]| {
+            region_width - used(chosen) - if chosen.is_empty() { 0.0 } else { GROUP_GAP }
+        };
+        for module in &center {
+            if let Some(w) = fixed_width(*module, config)
+                && w <= remaining(&chosen)
+            {
+                chosen.push((*module, w));
+            }
+        }
+        for module in [BarModule::Tray, BarModule::Workspaces, BarModule::Clock] {
+            if !center.contains(&module) {
+                continue;
+            }
+            let room = remaining(&chosen);
+            let w = match module {
+                BarModule::Tray => {
+                    tray_count = wanted_applets.min(tray_capacity(room));
+                    (tray_count > 0).then(|| tray_width(tray_count))
+                }
+                BarModule::Workspaces => {
+                    workspaces = visible_workspaces(
+                        input.desktop,
+                        input.current,
+                        workspace_capacity(room),
+                        config.workspaces.show,
+                    );
+                    (!workspaces.is_empty()).then(|| workspaces_width(workspaces.len()))
+                }
+                _ => clock_candidates(config.clock.format)
+                    .iter()
+                    .copied()
+                    .find(|kind| kind.width() <= room)
+                    .map(|kind| {
+                        clock = Some(kind);
+                        kind.width()
+                    }),
+            };
+            if let Some(w) = w {
+                chosen.push((module, w));
+            }
+        }
+        if center.contains(&BarModule::WindowTitle)
+            && input.has_focus_content
+            && let Some(layout) = title_layout(remaining(&chosen), input.has_icon, input.has_title)
+        {
+            title = Some(layout);
+            chosen.push((BarModule::WindowTitle, layout.width));
+        }
+        let total = used(&chosen);
+        if !chosen.is_empty() {
+            let x = ((width - total) / 2.0)
+                .floor()
+                .min(region_right - total)
+                .max(region_left);
+            center_span = Some((x, total));
+            let mut cursor = x;
+            for module in &center {
+                if let Some((_, w)) = chosen.iter().find(|(m, _)| m == module) {
+                    center_placed.push(Placed {
+                        module: *module,
+                        x: cursor,
+                        width: *w,
+                    });
+                    cursor += *w + GROUP_GAP;
+                }
+            }
+        }
+    }
+
+    if let Some(side) = side_of(BarModule::WindowTitle, &left, &right)
+        && input.has_focus_content
+    {
+        let (start, end) = match (side, center_span) {
+            (Side::Left, Some((x, _))) => (region_left, x - GROUP_GAP),
+            (Side::Right, Some((x, w))) => (x + w + GROUP_GAP, region_right),
+            _ => (region_left, region_right),
+        };
+        if let Some(layout) = title_layout(end - start, input.has_icon, input.has_title) {
+            title = Some(layout);
+            widths[module_index(BarModule::WindowTitle)] = layout.width;
+        }
+    }
+
+    let mut placed = Vec::new();
+    let mut x = EDGE;
+    for module in &left {
+        let w = widths[module_index(*module)];
+        if w > 0.0 {
+            placed.push(Placed {
+                module: *module,
+                x,
+                width: w,
+            });
+            x += w + GROUP_GAP;
+        }
+    }
+    placed.extend(center_placed);
+    let right_present: Vec<_> = right
+        .iter()
+        .map(|module| (*module, widths[module_index(*module)]))
+        .filter(|(_, w)| *w > 0.0)
+        .collect();
+    let right_total = right_present.iter().map(|(_, w)| *w).sum::<f32>()
+        + GROUP_GAP * right_present.len().saturating_sub(1) as f32;
+    let mut x = width - EDGE - right_total;
+    for (module, w) in right_present {
+        placed.push(Placed {
+            module,
+            x,
+            width: w,
+        });
+        x += w + GROUP_GAP;
+    }
+    LayoutPlan {
+        placed,
+        workspaces,
+        tray_count,
+        clock,
+        title,
+    }
+}
+
+struct Painter<'s> {
+    scene: &'s mut UiScene,
+    metrics: Metrics,
+    config: &'s BarConfig,
+    status: crate::status_icons::SystemStatus,
+}
+
+impl Painter<'_> {
+    fn island(&mut self, id: u64, x: f32, width: f32) -> Rect {
+        let bounds = Rect::new(x, self.metrics.island_y, width, self.metrics.island_h);
+        self.scene.push(crate::UiNode::Panel {
+            id: crate::NodeId(id),
+            bounds,
+            color: Color::rgba(0, 0, 0, 0),
+        });
+        bounds
+    }
+
+    fn icon(&mut self, id: u64, x: f32, image: knave_ui::UiImage) {
+        self.scene.push(crate::UiNode::Image {
+            id: crate::NodeId(id),
+            bounds: Rect::new(x, self.metrics.icon_y, 16.0, 16.0),
+            image,
+        });
+    }
+
+    fn label(&mut self, id: u64, x: f32, width: f32, text: String) {
+        self.scene.push(crate::UiNode::Label {
+            id: crate::NodeId(id),
+            bounds: Rect::new(x, 0.0, width, self.metrics.bar_h),
+            color: Color::TEXT,
+            text,
+        });
+    }
+
+    fn launcher(&mut self, x: f32) {
+        let bounds = self.island(4_000, x, LAUNCHER_WIDTH);
+        self.scene.target(bounds, crate::UiAction::OpenOverview);
+        // The icon-only Knave mark opens the Overview; no wordmark is painted.
+        if let Some(image) = crate::brand::image() {
+            let size = self.metrics.brand_size;
+            self.scene.push(crate::UiNode::Image {
+                id: crate::NodeId(3),
+                bounds: Rect::new(
+                    x + (LAUNCHER_WIDTH - size) / 2.0,
+                    self.metrics.brand_y,
+                    size,
+                    size,
+                ),
+                image,
+            });
+        }
+    }
+
+    fn workspaces(
+        &mut self,
+        x: f32,
+        width: f32,
+        workspaces: &[&knave_desktop_api::WorkspaceSummary],
+    ) {
+        for (index, workspace) in workspaces.iter().enumerate() {
+            let bounds = Rect::new(
+                x + 4.0 + index as f32 * (WORKSPACE_WIDTH + WORKSPACE_GAP),
+                self.metrics.ws_btn_y,
+                WORKSPACE_WIDTH,
+                self.metrics.ws_btn_h,
+            );
+            self.scene.push(crate::UiNode::Label {
+                id: crate::NodeId(10 + u64::from(workspace.workspace.0)),
+                bounds,
+                color: Color::TEXT,
+                text: if workspace.workspace.0 == 10 {
+                    "0".into()
+                } else {
+                    workspace.workspace.0.to_string()
+                },
+            });
+            self.scene
+                .target(bounds, crate::UiAction::FocusWorkspace(workspace.workspace));
+        }
+        self.island(4_999, x, width);
+    }
+
+    fn window_title(
+        &mut self,
+        x: f32,
+        layout: TitleLayout,
+        icon: Option<&knave_ui::UiImage>,
+        title: Option<&str>,
+    ) {
+        if let Some(image) = icon {
+            self.scene.push(crate::UiNode::Image {
+                id: crate::NodeId(9),
+                bounds: Rect::new(x + 6.0, self.metrics.icon_y, 16.0, 16.0),
+                image: image.clone(),
+            });
+        }
+        if let Some(text) = title
+            && layout.text_width > 0.0
+        {
+            self.scene.push(crate::UiNode::Label {
+                id: crate::NodeId(8),
+                bounds: Rect::new(
+                    x + layout.text_offset,
+                    0.0,
+                    layout.text_width,
+                    self.metrics.bar_h,
+                ),
+                color: Color::TEXT,
+                text: text.to_owned(),
+            });
+        }
+        self.island(7_000, x, layout.width);
+    }
+
+    fn clock(&mut self, x: f32, width: f32, kind: ClockText) {
+        if let Some(text) = format_clock(kind) {
+            self.label(40_014, x, width, text);
+        }
+    }
+
+    fn tray(&mut self, x: f32, width: f32, applets: &[Applet]) {
+        if applets.is_empty() {
+            return;
+        }
+        self.island(6_000, x, width);
+        let metrics = self.metrics;
+        for (index, item) in applets.iter().enumerate() {
+            let bounds = Rect::new(
+                x + 4.0 + index as f32 * APPLET_PITCH,
+                metrics.island_y,
+                APPLET_WIDTH,
+                metrics.island_h,
+            );
+            self.scene.target(bounds, crate::UiAction::Applet(item.id));
+            if let Some(image) = &item.image {
+                self.icon(20_000 + item.id, bounds.x + 3.0, image.clone());
+            } else {
+                self.scene.push(crate::UiNode::Label {
+                    id: crate::NodeId(20_000 + item.id),
+                    bounds: Rect::new(bounds.x + 3.0, metrics.icon_y - 4.0, 16.0, 24.0),
+                    color: Color::TEXT,
+                    text: item.title.chars().next().unwrap_or('?').to_string(),
+                });
+            }
+            if item.attention {
+                self.scene.push(crate::UiNode::Panel {
+                    id: crate::NodeId(30_000 + item.id),
+                    bounds: Rect::new(
+                        bounds.x + 7.0,
+                        metrics.island_y + metrics.island_h - 3.0,
+                        8.0,
+                        2.0,
+                    ),
+                    color: Color::ACCENT,
+                });
+            }
+        }
+    }
+
+    fn notifications(&mut self, x: f32, snapshot: Option<&NotificationSnapshot>) {
+        let bounds = Rect::new(x, self.metrics.island_y, BELL_WIDTH, self.metrics.island_h);
+        self.scene
+            .target(bounds, crate::UiAction::ToggleNotifications);
+        if let Some(image) = crate::status_icons::bell() {
+            self.icon(40_000, x + 6.0, image);
+        }
+        self.island(4_001, x, BELL_WIDTH);
+        append_bell(self.scene, x, self.metrics, snapshot);
+    }
+
+    fn system(&mut self, x: f32, width: f32) {
+        let bounds = Rect::new(x, self.metrics.island_y, width, self.metrics.island_h);
+        self.scene
+            .target(bounds, crate::UiAction::ToggleQuickSettings);
+        let mut cursor = x + SYSTEM_PADDING;
+        for &item in &self.config.system.items {
+            let item_width = system_item_width(item);
+            match item {
+                BarSystemItem::Network => {
+                    if let Some(image) = self.status.network() {
+                        self.icon(40_001, cursor, image);
+                    }
+                }
+                BarSystemItem::Volume => {
+                    if let Some(image) = self.status.audio() {
+                        self.icon(40_002, cursor, image);
+                    }
+                }
+                BarSystemItem::Battery => {
+                    let text = self.status.battery_label();
+                    self.label(40_030, cursor, item_width, text);
+                }
+                BarSystemItem::Bluetooth => {
+                    let text = self.status.bluetooth_label().to_owned();
+                    self.label(40_031, cursor, item_width, text);
+                }
+                BarSystemItem::Microphone => {
+                    let text = self.status.microphone_label();
+                    self.label(40_032, cursor, item_width, text);
+                }
+                BarSystemItem::Brightness => {
+                    let text = self.status.brightness_label();
+                    self.label(40_033, cursor, item_width, text);
+                }
+            }
+            cursor += item_width + SYSTEM_ITEM_GAP;
+        }
+        self.island(8_000, x, width);
+    }
+
+    fn standalone(&mut self, module: BarModule, x: f32, width: f32) {
+        let (island, label, text) = match module {
+            BarModule::Battery => (4_002, 40_020, self.status.battery_label()),
+            BarModule::Bluetooth => (4_003, 40_021, self.status.bluetooth_label().to_owned()),
+            BarModule::Microphone => (4_004, 40_022, self.status.microphone_label()),
+            BarModule::Brightness => (4_005, 40_023, self.status.brightness_label()),
+            _ => (4_006, 40_024, "PWR".to_owned()),
+        };
+        let bounds = self.island(island, x, width);
+        self.scene
+            .target(bounds, crate::UiAction::ToggleQuickSettings);
+        self.label(
+            label,
+            x + STANDALONE_PADDING,
+            width - STANDALONE_PADDING * 2.0,
+            text,
+        );
+    }
+}
+
 fn visible_workspaces<'a>(
     desktop: Option<&'a DesktopSnapshot>,
     current: CurrentWorkspace<'_>,
-    start: f32,
-    limit: f32,
+    capacity: usize,
+    show: BarWorkspacesShow,
 ) -> Vec<&'a knave_desktop_api::WorkspaceSummary> {
     let Some(snapshot) = desktop else {
         return Vec::new();
     };
-    let capacity = (((limit - start - 8.0 + WORKSPACE_GAP) / (WORKSPACE_WIDTH + WORKSPACE_GAP))
-        .floor()
-        .max(0.0)) as usize;
     if capacity == 0 {
         return Vec::new();
     }
-    let mut workspaces: Vec<_> = snapshot.workspaces.iter().collect();
+    let mut workspaces: Vec<_> = snapshot
+        .workspaces
+        .iter()
+        .filter(|workspace| match show {
+            BarWorkspacesShow::All => true,
+            BarWorkspacesShow::Occupied => workspace.window_count > 0 || current.matches(workspace),
+            BarWorkspacesShow::ActiveOnly => current.matches(workspace),
+        })
+        .collect();
     workspaces.sort_by_key(|workspace| workspace.workspace.0);
     let mut visible: Vec<_> = workspaces.into_iter().take(capacity).collect();
     if !visible.iter().any(|workspace| current.matches(workspace))
@@ -591,27 +1101,74 @@ fn visible_workspaces<'a>(
             .iter()
             .find(|workspace| current.matches(workspace))
     {
-        if visible.is_empty() {
-            visible.push(active);
+        if let Some(last) = visible.last_mut() {
+            *last = active;
         } else {
-            *visible.last_mut().unwrap() = active;
+            visible.push(active);
         }
         visible.sort_by_key(|workspace| workspace.workspace.0);
     }
     visible
 }
 
-fn clock_slot(width: f32, left: f32, right: f32) -> Option<(Rect, bool)> {
-    for (size, full) in [(116.0, true), (40.0, false)] {
-        let x = ((width - size) / 2.0).floor();
-        if x >= left && x + size <= right {
-            return Some((Rect::new(x, 0.0, size, STATUS_BAR_HEIGHT), full));
-        }
-    }
-    None
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClockText {
+    Time24,
+    Time12,
+    DateTime24,
+    DateTime12,
 }
 
-fn local_clock(full: bool) -> Option<String> {
+impl ClockText {
+    fn width(self) -> f32 {
+        match self {
+            Self::Time24 => 40.0,
+            Self::Time12 => 60.0,
+            Self::DateTime24 => 116.0,
+            Self::DateTime12 => 136.0,
+        }
+    }
+}
+
+fn clock_candidates(format: BarClockFormat) -> &'static [ClockText] {
+    match format {
+        BarClockFormat::Auto | BarClockFormat::DateTime24 => {
+            &[ClockText::DateTime24, ClockText::Time24]
+        }
+        BarClockFormat::Short24 => &[ClockText::Time24],
+        BarClockFormat::Short12 => &[ClockText::Time12],
+        BarClockFormat::DateTime12 => &[ClockText::DateTime12, ClockText::Time12],
+    }
+}
+
+#[cfg(test)]
+fn clock_slot(width: f32, left: f32, right: f32) -> Option<(Rect, bool)> {
+    clock_slot_for(
+        width,
+        left,
+        right,
+        clock_candidates(BarClockFormat::Auto),
+        STATUS_BAR_HEIGHT,
+    )
+    .map(|(rect, kind)| (rect, kind == ClockText::DateTime24))
+}
+
+/// Center the first candidate that fits wholly between `left` and `right`.
+fn clock_slot_for(
+    width: f32,
+    left: f32,
+    right: f32,
+    candidates: &[ClockText],
+    height: f32,
+) -> Option<(Rect, ClockText)> {
+    candidates.iter().copied().find_map(|kind| {
+        let size = kind.width();
+        let x = ((width - size) / 2.0).floor();
+        (x >= left && x + size <= right).then(|| (Rect::new(x, 0.0, size, height), kind))
+    })
+}
+
+fn local_time() -> Option<libc::tm> {
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
@@ -620,14 +1177,27 @@ fn local_clock(full: bool) -> Option<String> {
         .ok()?;
     let mut out = std::mem::MaybeUninit::uninit();
     // SAFETY: localtime_r fills caller-owned storage on success.
-    let local = unsafe {
+    unsafe {
         if libc::localtime_r(&timestamp, out.as_mut_ptr()).is_null() {
             return None;
         }
-        out.assume_init()
+        Some(out.assume_init())
+    }
+}
+
+fn format_clock_at(local: &libc::tm, kind: ClockText) -> Option<String> {
+    let time = match kind {
+        ClockText::Time24 | ClockText::DateTime24 => {
+            format!("{:02}:{:02}", local.tm_hour, local.tm_min)
+        }
+        ClockText::Time12 | ClockText::DateTime12 => format!(
+            "{}:{:02} {}",
+            (local.tm_hour + 11) % 12 + 1,
+            local.tm_min,
+            if local.tm_hour < 12 { "AM" } else { "PM" }
+        ),
     };
-    let time = format!("{:02}:{:02}", local.tm_hour, local.tm_min);
-    if !full {
+    if matches!(kind, ClockText::Time24 | ClockText::Time12) {
         return Some(time);
     }
     let day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].get(local.tm_wday as usize)?;
@@ -636,6 +1206,19 @@ fn local_clock(full: bool) -> Option<String> {
     ]
     .get(local.tm_mon as usize)?;
     Some(format!("{day} {month} {}  {time}", local.tm_mday))
+}
+
+fn format_clock(kind: ClockText) -> Option<String> {
+    format_clock_at(&local_time()?, kind)
+}
+
+#[cfg(test)]
+fn local_clock(full: bool) -> Option<String> {
+    format_clock(if full {
+        ClockText::DateTime24
+    } else {
+        ClockText::Time24
+    })
 }
 
 #[cfg(test)]
@@ -648,21 +1231,28 @@ fn clock_yields_to_controls_before_overlapping() {
     assert_eq!(local_clock(false).unwrap().len(), 5);
 }
 
-fn append_system_icons(scene: &mut UiScene, x: f32, status: crate::status_icons::SystemStatus) {
-    if let Some(image) = status.network() {
-        scene.push(crate::UiNode::Image {
-            id: crate::NodeId(40_001),
-            bounds: knave_ui::Rect::new(x + 5.0, 10.0, 16.0, 16.0),
-            image,
-        });
+#[cfg(test)]
+#[test]
+fn twelve_hour_clock_formats_midnight_noon_and_afternoon() {
+    // SAFETY: libc::tm is plain data; zeroed fields are valid placeholders.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    tm.tm_min = 5;
+    tm.tm_mday = 13;
+    tm.tm_mon = 11;
+    tm.tm_wday = 0;
+    for (hour, expected) in [(0, "12:05 AM"), (12, "12:05 PM"), (15, "3:05 PM")] {
+        tm.tm_hour = hour;
+        assert_eq!(format_clock_at(&tm, ClockText::Time12).unwrap(), expected);
     }
-    if let Some(image) = status.audio() {
-        scene.push(crate::UiNode::Image {
-            id: crate::NodeId(40_002),
-            bounds: knave_ui::Rect::new(x + 27.0, 10.0, 16.0, 16.0),
-            image,
-        });
-    }
+    tm.tm_hour = 15;
+    assert_eq!(
+        format_clock_at(&tm, ClockText::DateTime12).unwrap(),
+        "Sun Dec 13  3:05 PM"
+    );
+    assert_eq!(
+        format_clock_at(&tm, ClockText::DateTime24).unwrap(),
+        "Sun Dec 13  15:05"
+    );
 }
 
 fn element_at(id: u64, widget: Widget, bounds: Rect, class: &str, style_id: &str) -> Element {
@@ -702,6 +1292,12 @@ fn node_class(node: &crate::UiNode) -> &'static str {
         crate::UiNode::Panel { .. } => "statusbar__applet-attention",
         crate::UiNode::Label { id, .. } => match id.0 {
             40_014 => "statusbar__clock",
+            40_020 => "statusbar__battery-label",
+            40_021 => "statusbar__bluetooth-label",
+            40_022 => "statusbar__microphone-label",
+            40_023 => "statusbar__brightness-label",
+            40_024 => "statusbar__power-label",
+            40_030..=40_033 => "statusbar__system-item",
             8 => "statusbar__focused-title",
             40_011 => "statusbar__unread-count",
             40_012 => "statusbar__dnd-marker",
@@ -726,7 +1322,7 @@ fn is_island_node(node: &crate::UiNode) -> bool {
     matches!(
         node,
         crate::UiNode::Panel { id, .. }
-            if matches!(id.0, 4_000 | 4_001 | 4_999 | 6_000 | 7_000 | 8_000)
+            if matches!(id.0, 4_000..=4_006 | 4_999 | 6_000 | 7_000 | 8_000)
     )
 }
 
@@ -734,6 +1330,7 @@ fn build_toolkit_root(
     scene: &UiScene,
     desktop: Option<&DesktopSnapshot>,
     current: CurrentWorkspace<'_>,
+    position: knave_config::bar::BarPosition,
 ) -> Element {
     let action_elements = scene.targets.iter().enumerate().map(|(index, target)| {
         let element_id = 50_000 + index as u64;
@@ -830,6 +1427,10 @@ fn build_toolkit_root(
         .collect();
     Element::new(1, Widget::Panel)
         .class("statusbar")
+        .class(match position {
+            knave_config::bar::BarPosition::Top => "statusbar--top",
+            knave_config::bar::BarPosition::Bottom => "statusbar--bottom",
+        })
         .style_id("statusbar")
         .layout(Layout {
             width: Length::Fill,
@@ -878,8 +1479,12 @@ impl TextMeasurer for StatusTextMetrics {
 }
 
 /// Notification data remains in the shared scene; widget classes own its presentation.
-fn append_bell(scene: &mut UiScene, midpoint: f32, snapshot: Option<&NotificationSnapshot>) {
-    let x = midpoint - 14.0;
+fn append_bell(
+    scene: &mut UiScene,
+    x: f32,
+    metrics: Metrics,
+    snapshot: Option<&NotificationSnapshot>,
+) {
     let count = snapshot
         .filter(|s| s.owned)
         .map_or(0, NotificationSnapshot::unread);
@@ -892,12 +1497,12 @@ fn append_bell(scene: &mut UiScene, midpoint: f32, snapshot: Option<&Notificatio
         let w = if count > 99 { 16.0 } else { 14.0 };
         scene.push(crate::UiNode::Panel {
             id: crate::NodeId(40_010),
-            bounds: Rect::new(x + 14.0, 4.0, w, 14.0),
+            bounds: Rect::new(x + 14.0, metrics.island_y, w, 14.0),
             color: Color::ACCENT,
         });
         scene.push(crate::UiNode::Label {
             id: crate::NodeId(40_011),
-            bounds: Rect::new(x + 14.0, 4.0, w, 14.0),
+            bounds: Rect::new(x + 14.0, metrics.island_y, w, 14.0),
             color: Color::TEXT,
             text,
         });
@@ -905,14 +1510,14 @@ fn append_bell(scene: &mut UiScene, midpoint: f32, snapshot: Option<&Notificatio
     if snapshot.is_some_and(|s| s.dnd) {
         scene.push(crate::UiNode::Label {
             id: crate::NodeId(40_012),
-            bounds: Rect::new(x + 1.0, 22.0, 5.0, 10.0),
+            bounds: Rect::new(x + 1.0, metrics.bar_h - metrics.island_y - 10.0, 5.0, 10.0),
             color: Color::ACCENT,
             text: "z".into(),
         });
     } else if snapshot.is_none_or(|s| !s.owned) {
         scene.push(crate::UiNode::Label {
             id: crate::NodeId(40_013),
-            bounds: Rect::new(x + 22.0, 22.0, 6.0, 10.0),
+            bounds: Rect::new(x + 22.0, metrics.bar_h - metrics.island_y - 10.0, 6.0, 10.0),
             color: Color::ACCENT,
             text: if snapshot.is_some() { "E" } else { "!" }.into(),
         });
@@ -980,7 +1585,6 @@ mod tests {
                 matches!(action, UiAction::FocusWorkspace(_)).then_some(bounds)
             })
             .unwrap();
-        let tray = applet_targets(1280.0, &applets).next().unwrap().0;
         let applet_action = bar
             .scene
             .hit_targets()
@@ -1000,11 +1604,11 @@ mod tests {
                 (action == UiAction::ToggleQuickSettings).then_some(bounds)
             })
             .unwrap();
+        let tray = applet_action.0;
         assert!(workspace.x < tray.x && tray.x < bell.x && bell.x < system.x);
         assert_eq!(system.x, 1224.0);
         assert_eq!(bell.x, 1190.0);
         assert_eq!(system.width, 48.0);
-        assert_eq!(applet_action.0, tray);
         assert!(bar.scene.nodes().iter().any(|node| matches!(node,
             UiNode::Image { id, bounds, .. } if id.0 == 40_001 && bounds.width == 16.0)));
         assert!(bar.scene.nodes().iter().any(|node| matches!(node,
@@ -1376,12 +1980,60 @@ mod tests {
     }
 
     #[test]
+    fn custom_layout_limits_tray_and_keeps_active_workspace_centered() {
+        let config = BarConfig {
+            left: vec![BarModule::Tray],
+            center: vec![BarModule::Workspaces],
+            right: vec![BarModule::Launcher],
+            tray: knave_config::bar::BarTrayConfig { max_visible: 1 },
+            workspaces: knave_config::bar::BarWorkspacesConfig {
+                show: BarWorkspacesShow::ActiveOnly,
+            },
+            ..Default::default()
+        };
+        for height in [24., 52., 64.] {
+            let bar = StatusBar::with_config(
+                1,
+                800.,
+                height,
+                Some(&desktop()),
+                true,
+                None,
+                &applets(4),
+                None,
+                CurrentWorkspace::Focused,
+                Default::default(),
+                &config,
+            );
+            let targets: Vec<_> = bar.scene.hit_targets().collect();
+            assert_eq!(targets.len(), 3);
+            assert_eq!(
+                bar.scene.hit_test(20., height / 2.),
+                Some(UiAction::Applet(1))
+            );
+            assert!(matches!(
+                bar.scene.hit_test(400., height / 2.),
+                Some(UiAction::FocusWorkspace(_))
+            ));
+            assert!(
+                targets
+                    .iter()
+                    .all(|(r, _)| r.y >= 0. && r.y + r.height <= height)
+            );
+        }
+    }
+
+    #[test]
     fn disabled_notifications_release_the_bell_slot_for_applets() {
         let applets = applets(32);
-        let with_bell: Vec<_> = applet_targets(800.0, &applets).collect();
-        let without_bell: Vec<_> =
-            applet_targets_with_notifications(800.0, &applets, false).collect();
-        assert!(without_bell.len() >= with_bell.len());
+        let count = |enabled| {
+            StatusBar::new(1, 800., 36., None, enabled, None, &applets)
+                .scene
+                .hit_targets()
+                .filter(|(_, action)| matches!(action, UiAction::Applet(_)))
+                .count()
+        };
+        assert!(count(false) > count(true));
         let bar = StatusBar::new(1, 800.0, 36.0, None, false, None, &applets);
         assert!(
             !bar.scene

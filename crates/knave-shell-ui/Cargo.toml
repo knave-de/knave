@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 knave-ui.workspace = true
+knave-config.workspace = true
 knave-desktop-api.workspace = true
 png.workspace = true
 libc = "0.2"
