@@ -1457,16 +1457,55 @@ fn merge_array_of_tables(destination: &mut Item, source: &ArrayOfTables) {
 }
 
 fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
-    atomic_write_mode(path, contents, 0o666)
+    // Resolve before choosing the temporary directory so rename stays on the target filesystem.
+    let failure = |source| ConfigError::Write {
+        path: path.to_owned(),
+        source,
+    };
+    let target = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_symlink() => fs::canonicalize(path).map_err(failure)?,
+        Ok(_) => path.to_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.to_owned(),
+        Err(e) => return Err(failure(e)),
+    };
+    let path = target.as_path();
+    use std::os::unix::fs::PermissionsExt;
+    let permissions = match fs::metadata(path) {
+        Ok(meta) if meta.is_file() => Some(fs::Permissions::from_mode(
+            meta.permissions().mode() & 0o777,
+        )),
+        Ok(_) => {
+            return Err(failure(std::io::Error::other(
+                "configuration target is not a regular file",
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(failure(e)),
+    };
+    let mode = permissions.as_ref().map_or(0o600, |p| p.mode());
+    replace_file(path, contents, mode, permissions)
 }
 
 fn atomic_write_mode(path: &Path, contents: &[u8], mode: u32) -> Result<(), ConfigError> {
+    replace_file(path, contents, mode, None)
+}
+
+fn replace_file(
+    path: &Path,
+    contents: &[u8],
+    mode: u32,
+    permissions: Option<fs::Permissions>,
+) -> Result<(), ConfigError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| ConfigError::Write {
             path: parent.to_path_buf(),
             source,
         })?;
     }
+    let failure = |source| ConfigError::Write {
+        path: path.to_owned(),
+        source,
+    };
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|source| ConfigError::Write {
@@ -1486,6 +1525,9 @@ fn atomic_write_mode(path: &Path, contents: &[u8], mode: u32) -> Result<(), Conf
                 path: temporary.clone(),
                 source,
             })?;
+        if let Some(mode) = permissions {
+            file.set_permissions(mode).map_err(failure)?;
+        }
         file.write_all(contents)
             .map_err(|source| ConfigError::Write {
                 path: temporary.clone(),
@@ -1499,6 +1541,13 @@ fn atomic_write_mode(path: &Path, contents: &[u8], mode: u32) -> Result<(), Conf
             path: path.to_path_buf(),
             source,
         })?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(failure)?;
         Ok(())
     })();
     if result.is_err() {
@@ -2214,3 +2263,62 @@ stay_on_top = true
 
 #[cfg(test)]
 mod appearance_tests;
+
+#[cfg(test)]
+mod atomic_save_tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    #[test]
+    fn settings_save_keeps_relative_symlink_and_target_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("config.toml");
+        let target = dir.path().join("dotfiles/settings.toml");
+        fs::create_dir(target.parent().unwrap()).unwrap();
+        fs::write(&target, "# local settings\n").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+        symlink("dotfiles/settings.toml", &link).unwrap();
+        let mut doc = ConfigDocument::load(&link).unwrap();
+        let mut config = doc.config().clone();
+        config.compositor.modkey = "Alt".into();
+        doc.write(config).unwrap();
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            Path::new("dotfiles/settings.toml")
+        );
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(
+            ConfigDocument::load(&target)
+                .unwrap()
+                .config()
+                .compositor
+                .modkey,
+            "Alt"
+        );
+    }
+    #[test]
+    fn recovery_copy_replaces_links_without_touching_their_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("backup");
+        let target = dir.path().join("existing");
+        fs::write(&target, b"keep").unwrap();
+        symlink(&target, &link).unwrap();
+        atomic_write_mode(&link, b"private", 0o600).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"keep");
+        assert!(!link.is_symlink());
+        assert_eq!(
+            fs::metadata(&link).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    #[test]
+    fn settings_save_refuses_dangling_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("config.toml");
+        symlink("missing", &link).unwrap();
+        assert!(atomic_write(&link, b"").is_err());
+        assert!(link.is_symlink());
+    }
+}
