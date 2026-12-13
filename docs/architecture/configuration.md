@@ -145,6 +145,18 @@ workspace selected by window rules.
 
 ## Input devices
 
+The optional `[compositor.keyboard]` table accepts XKB `layout`, `variant`
+and `options` strings. Empty fields use system defaults. To switch between
+US and German with Alt+Shift, set `layout = "us,de"`, `variant = ",nodeadkeys"`
+and `options = "grp:alt_shift_toggle"`. List up to four layouts. Empty
+variant positions select the corresponding layout's default variant.
+`repeat_delay_ms` defaults to 200 (0–5000 ms) and `repeat_rate` defaults to
+25 (0–200 keys per second). Zero rate disables repeat for compliant clients.
+
+Run `knave reload` to apply changes. A keymap compilation failure keeps the
+previous keyboard on reload and uses the system keyboard at startup.
+Remove the table and reload to restore defaults. No migration is needed.
+
 The additive `[compositor.input]` table sets the global touchpad policy:
 `tap_to_click`, `natural_scroll`, `focus_follows_mouse`, and
 `allow_virtual_keyboard` and `allow_virtual_pointer`, both defaulting to true.
