@@ -1058,6 +1058,9 @@ impl Runtime {
             return;
         }
         self.preferred_scale = scale;
+        if let Some(tray) = &self.tray_client {
+            tray.set_scale(self.render_scale());
+        }
         if !self.configured {
             return;
         }
@@ -2097,12 +2100,17 @@ impl CompositorHandler for Runtime {
         self.layer
             .wl_surface()
             .set_buffer_scale(self.integer_scale as i32);
-        if self.configured && old_scale != self.render_scale() {
-            if let Some(config) = self.configure_surface(self.width, self.height) {
-                self.surface.configure(&self.device, &config);
+        if old_scale != self.render_scale() {
+            if let Some(tray) = &self.tray_client {
+                tray.set_scale(self.render_scale());
             }
-            self.scene_dirty = true;
-            self.request_draw(qh);
+            if self.configured {
+                if let Some(config) = self.configure_surface(self.width, self.height) {
+                    self.surface.configure(&self.device, &config);
+                }
+                self.scene_dirty = true;
+                self.request_draw(qh);
+            }
         }
     }
 
