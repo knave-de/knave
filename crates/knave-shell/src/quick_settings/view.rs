@@ -620,6 +620,7 @@ impl QuickSettings {
                 items: vec![
                     MenuItem::option(4, "Lock"),
                     MenuItem::option(1, "Suspend"),
+                    MenuItem::option(5, "Log out…"),
                     MenuItem::option(2, "Restart…"),
                     MenuItem::option(3, "Shut down…"),
                 ],
@@ -1044,6 +1045,9 @@ impl QuickSettings {
             let (title, body, action) = match command {
                 QuickSettingsCommand::Suspend => {
                     ("Suspend?", "Put the computer to sleep?", "Suspend")
+                }
+                QuickSettingsCommand::Logout => {
+                    ("Log out?", "Unsaved work may be lost.", "Log out")
                 }
                 QuickSettingsCommand::Reboot => {
                     ("Restart?", "Unsaved work may be lost.", "Restart")

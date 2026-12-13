@@ -97,6 +97,13 @@ The current implementation
 supervises direct children; process-group supervision and service-manager
 integration are separate future work.
 
+### Logging out
+
+Quick Settings asks for confirmation before Log out. Cancel or Escape keeps
+the session open. Confirming sends the private Logout command to Knave's
+session service, which dispatches Quit to Villain for normal session shutdown.
+Unsaved application work may be lost.
+
 ## Resource limits
 
 The loop has one supervisor thread and a 50 millisecond state poll only while

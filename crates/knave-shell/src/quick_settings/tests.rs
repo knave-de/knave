@@ -269,6 +269,15 @@ fn power_confirmation_is_modal_survives_updates_and_escape_cancels() {
     app.frame(app.size, &mut Metrics);
     assert!(app.confirmation.is_none());
     assert!(app.surface_visible());
+    app.select_power(5);
+    app.frame(app.size, &mut Metrics);
+    assert!(matches!(
+        app.confirmation,
+        Some(QuickSettingsCommand::Logout)
+    ));
+    click(&mut app, CANCEL_CONFIRMATION);
+    assert!(app.confirmation.is_none());
+    assert!(app.surface_visible());
     app.select_power(3);
     app.frame(app.size, &mut Metrics);
     click(&mut app, CANCEL_CONFIRMATION);
