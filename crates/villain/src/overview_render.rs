@@ -104,107 +104,6 @@ pub fn elements(
     );
     let cursor_len = result.len();
     log_slow_stage("cursor_elements", stage_started, cursor_len);
-    let now = std::time::Instant::now();
-    let scenes = if let Some(transition) = state.gestures.transition {
-        let incoming = transition.offset
-            + f64::from(transition.direction.incoming_offset(state.output_size.w));
-        vec![
-            (transition.source, transition.offset),
-            (transition.target, incoming),
-        ]
-    } else {
-        state.workspace_motion.scenes(now)
-    };
-    if !scenes.is_empty() {
-        use smithay::{
-            backend::renderer::element::AsRenderElements, desktop::layer_map_for_output,
-        };
-        let output_scale = state.config.output_scale;
-        let stage_started = profile.then(Instant::now);
-        // Keep shell UI stationary, above the two clipped workspace scenes.
-        for output in state.space.outputs() {
-            let map = layer_map_for_output(output);
-            for layer in map
-                .layers()
-                .filter(|layer| layer.namespace() != "knave-shell-wallpaper")
-            {
-                if !state.layer_surface_visible(layer.wl_surface()) {
-                    continue;
-                }
-                if let Some(geometry) = map.layer_geometry(layer) {
-                    let elements: Vec<
-                        smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<
-                            GlesRenderer,
-                        >,
-                    > = layer.render_elements(
-                        renderer,
-                        geometry.loc.to_physical_precise_round(output_scale),
-                        Scale::from(output_scale),
-                        1.0,
-                    );
-                    result.splice(
-                        cursor_len..cursor_len,
-                        elements.into_iter().map(OverviewRenderElement::Overlay),
-                    );
-                }
-            }
-        }
-        log_slow_stage("transition_overlays", stage_started, result.len());
-        let width = state.output_size.w;
-        let bounds = Rectangle::from_size((width, state.output_size.h).into());
-        let mut effects = std::mem::take(&mut state.appearance_renderer);
-        let scenes = (|| {
-            for (workspace, x) in scenes {
-                let stage_started = profile.then(Instant::now);
-                let x = x.round() as i32;
-                let clip = Rectangle::new((x, 0).into(), (width, state.output_size.h).into());
-                let Some(clip) = clip.intersection(bounds) else {
-                    continue;
-                };
-                let scene = effects.scene(
-                    state,
-                    renderer,
-                    workspace,
-                    crate::appearance::render::SceneLayers::Wallpaper,
-                    state.config.output_scale,
-                );
-                let scene = match scene {
-                    Ok(scene) => scene,
-                    Err(error) => {
-                        log_slow_stage("transition_background_scene", stage_started, 0);
-                        return Err(error);
-                    }
-                };
-                let before = result.len();
-                result.extend(scene.into_iter().filter_map(|element| {
-                    let physical_origin =
-                        smithay::utils::Point::<i32, smithay::utils::Logical>::from((x, 0))
-                            .to_physical_precise_round(output_scale);
-                    let physical_clip = clip.to_physical_precise_round(output_scale);
-                    let shifted = RelocateRenderElement::from_element(
-                        element,
-                        physical_origin,
-                        Relocate::Relative,
-                    );
-                    CropRenderElement::from_element(shifted, output_scale, physical_clip)
-                        .map(OverviewRenderElement::Swipe)
-                }));
-                log_slow_stage(
-                    "transition_background_scene",
-                    stage_started,
-                    result.len().saturating_sub(before),
-                );
-            }
-            Ok(result)
-        })();
-        state.appearance_renderer = effects;
-        log_slow_total(
-            "transition",
-            total_started,
-            scenes.as_ref().map_or(0, Vec::len),
-        );
-        return scenes;
-    }
     let stage_started = profile.then(Instant::now);
     let overview = overview_elements(state, renderer, Point::from((0, 0)));
     let overview = match overview {
@@ -216,45 +115,202 @@ pub fn elements(
     };
     result.extend(overview);
     log_slow_stage("overview", stage_started, result.len());
-    let mut effects = std::mem::take(&mut state.appearance_renderer);
-    let stage_started = profile.then(Instant::now);
-    let workspace = state
-        .visible_workspaces()
-        .next()
-        .unwrap_or(state.active_workspace);
-    let scene = effects.scene(
-        state,
-        renderer,
-        workspace,
-        crate::appearance::render::SceneLayers::All,
-        state.config.output_scale,
-    );
-    state.appearance_renderer = effects;
-    let scene = match scene {
-        Ok(scene) => scene,
-        Err(error) => {
-            log_slow_stage("active_workspace_scene", stage_started, result.len());
-            return Err(error);
-        }
-    };
-    let scene_len = scene.len();
-    log_slow_stage("active_workspace_scene", stage_started, scene_len);
-    if state.output_pair.is_some() {
-        let scale = state.config.output_scale;
-        let clip = state
-            .workspace_output_geometry(workspace)
-            .to_physical_precise_round(scale);
-        result.extend(scene.into_iter().filter_map(|element| {
-            let positioned =
-                RelocateRenderElement::from_element(element, clip.loc, Relocate::Relative);
-            CropRenderElement::from_element(positioned, scale, clip)
-                .map(OverviewRenderElement::Swipe)
-        }));
+    let primary = state
+        .output_pair
+        .as_ref()
+        .map(|outputs| outputs.primary.clone())
+        .or_else(|| state.space.outputs().next().cloned());
+    if let Some(output) = primary {
+        result.extend(output_scene_elements(
+            state,
+            renderer,
+            &output,
+            Point::from((0, 0)),
+            state.output_pair.is_some(),
+        )?);
     } else {
+        let mut effects = std::mem::take(&mut state.appearance_renderer);
+        let stage_started = profile.then(Instant::now);
+        let workspace = state
+            .visible_workspaces()
+            .next()
+            .unwrap_or(state.active_workspace);
+        let scene = effects.scene(
+            state,
+            renderer,
+            workspace,
+            crate::appearance::render::SceneLayers::All,
+            state.config.output_scale,
+        );
+        state.appearance_renderer = effects;
+        let scene = match scene {
+            Ok(scene) => scene,
+            Err(error) => {
+                log_slow_stage("active_workspace_scene", stage_started, result.len());
+                return Err(error);
+            }
+        };
+        log_slow_stage("active_workspace_scene", stage_started, scene.len());
         result.extend(scene.into_iter().map(OverviewRenderElement::Scene));
     }
     log_slow_total("normal", total_started, result.len());
     Ok(result)
+}
+
+fn output_transition_scenes(
+    state: &Villain,
+    output: &smithay::output::Output,
+    now: Instant,
+) -> Vec<(usize, f64)> {
+    if let Some(transition) = state.gestures.transition.as_ref()
+        && transition.matches_output(output)
+    {
+        let width = state
+            .space
+            .output_geometry(output)
+            .map_or(state.output_size.w, |geometry| geometry.size.w);
+        let incoming = transition.offset + f64::from(transition.direction.incoming_offset(width));
+        vec![
+            (transition.source, transition.offset),
+            (transition.target, incoming),
+        ]
+    } else if state.workspace_motion.matches_output(output) {
+        state.workspace_motion.scenes(now)
+    } else {
+        Vec::new()
+    }
+}
+
+pub(crate) fn output_scene_elements(
+    state: &mut Villain,
+    renderer: &mut GlesRenderer,
+    output: &smithay::output::Output,
+    fb_origin: Point<i32, Logical>,
+    clip_output: bool,
+) -> Result<Vec<OverviewRenderElement>, crate::appearance::render::EffectError> {
+    use smithay::{backend::renderer::element::AsRenderElements, desktop::layer_map_for_output};
+    let profile = tracing::enabled!(target: "villain::perf", tracing::Level::DEBUG);
+    let scale = state.config.output_scale;
+    let geometry = state
+        .space
+        .output_geometry(output)
+        .unwrap_or_else(|| Rectangle::from_size(state.output_size));
+    let offset = geometry.loc - fb_origin;
+    let output_bounds = Rectangle::new(offset, geometry.size);
+    let physical_clip = output_bounds.to_physical_precise_round(scale);
+    let scenes = output_transition_scenes(state, output, Instant::now());
+    if !scenes.is_empty() {
+        let mut result = Vec::new();
+        let stage_started = profile.then(Instant::now);
+        // Keep shell UI stationary, above the two clipped workspace scenes.
+        {
+            let map = layer_map_for_output(output);
+            for layer in map
+                .layers()
+                .filter(|layer| layer.namespace() != "knave-shell-wallpaper")
+            {
+                if !state.layer_surface_visible(layer.wl_surface()) {
+                    continue;
+                }
+                if let Some(layer_geometry) = map.layer_geometry(layer) {
+                    let elements: Vec<
+                        smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<
+                            GlesRenderer,
+                        >,
+                    > = layer.render_elements(
+                        renderer,
+                        (layer_geometry.loc + offset).to_physical_precise_round(scale),
+                        Scale::from(scale),
+                        1.0,
+                    );
+                    if clip_output {
+                        result.splice(
+                            0..0,
+                            elements.into_iter().filter_map(|element| {
+                                CropRenderElement::from_element(element, scale, physical_clip)
+                                    .map(OverviewRenderElement::ClippedOverlay)
+                            }),
+                        );
+                    } else {
+                        result.splice(
+                            0..0,
+                            elements.into_iter().map(OverviewRenderElement::Overlay),
+                        );
+                    }
+                }
+            }
+        }
+        log_slow_stage("transition_overlays", stage_started, result.len());
+        let mut effects = std::mem::take(&mut state.appearance_renderer);
+        let scenes = (|| {
+            for (workspace, x) in scenes {
+                let stage_started = profile.then(Instant::now);
+                let x = x.round() as i32;
+                let clip = Rectangle::new((offset.x + x, offset.y).into(), geometry.size);
+                let Some(clip) = clip.intersection(output_bounds) else {
+                    continue;
+                };
+                let scene = effects.scene(
+                    state,
+                    renderer,
+                    workspace,
+                    crate::appearance::render::SceneLayers::Wallpaper,
+                    scale,
+                );
+                let scene = match scene {
+                    Ok(scene) => scene,
+                    Err(error) => {
+                        log_slow_stage("transition_background_scene", stage_started, 0);
+                        return Err(error);
+                    }
+                };
+                let before = result.len();
+                let physical_origin = Point::<i32, Logical>::from((offset.x + x, offset.y))
+                    .to_physical_precise_round(scale);
+                let physical_scene_clip = clip.to_physical_precise_round(scale);
+                result.extend(scene.into_iter().filter_map(|element| {
+                    let shifted = RelocateRenderElement::from_element(
+                        element,
+                        physical_origin,
+                        Relocate::Relative,
+                    );
+                    CropRenderElement::from_element(shifted, scale, physical_scene_clip)
+                        .map(OverviewRenderElement::Swipe)
+                }));
+                log_slow_stage(
+                    "transition_background_scene",
+                    stage_started,
+                    result.len().saturating_sub(before),
+                );
+            }
+            Ok(result)
+        })();
+        state.appearance_renderer = effects;
+        return scenes;
+    }
+    let stage_started = profile.then(Instant::now);
+    let scene = output_scene(state, renderer, output)?;
+    log_slow_stage("active_workspace_scene", stage_started, scene.len());
+    if clip_output {
+        let physical_offset = offset.to_physical_precise_round(scale);
+        Ok(scene
+            .into_iter()
+            .filter_map(|element| {
+                let positioned = RelocateRenderElement::from_element(
+                    element,
+                    physical_offset,
+                    Relocate::Relative,
+                );
+                CropRenderElement::from_element(positioned, scale, physical_clip)
+                    .map(OverviewRenderElement::Swipe)
+            })
+            .collect())
+    } else {
+        Ok(scene
+            .into_iter()
+            .map(OverviewRenderElement::Scene)
+            .collect())
+    }
 }
 
 /// Overview shell surface, workspace previews, and dimmer for the overview
@@ -385,8 +441,7 @@ pub(crate) fn output_scene(
 
 /// Elements for one output's own framebuffer, in output-local physical
 /// coordinates. Paired DRM outputs scan out separately, unlike the combined
-/// nested framebuffer built by [`elements`]. Workspace transitions are blocked
-/// while outputs are paired, so only the settled scene is drawn.
+/// nested framebuffer built by [`elements`].
 pub(crate) fn output_elements(
     state: &mut Villain,
     renderer: &mut GlesRenderer,
@@ -422,11 +477,9 @@ pub(crate) fn output_elements(
     if state.overview_output() == Some(output) {
         result.extend(overview_elements(state, renderer, origin)?);
     }
-    result.extend(
-        output_scene(state, renderer, output)?
-            .into_iter()
-            .map(OverviewRenderElement::Scene),
-    );
+    result.extend(output_scene_elements(
+        state, renderer, output, origin, false,
+    )?);
     Ok(result)
 }
 

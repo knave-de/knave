@@ -72,7 +72,7 @@ fn sparse_navigation_and_preview_lifecycle() {
             state.switch_workspace(0);
             state.swipe_begin("pad".into(), 3, 1);
             state.swipe_update("pad", -100.0, 0.0, 2);
-            let preview = state.gestures.transition.unwrap();
+            let preview = state.gestures.transition.as_ref().unwrap();
             assert_eq!((preview.target, preview.direction), (3, Direction::Next));
             // Place a real managed window into an intervening inactive slot without
             // explicitly switching workspaces (which intentionally cancels a swipe).
@@ -81,7 +81,7 @@ fn sparse_navigation_and_preview_lifecycle() {
             assert_eq!(state.workspace_target(0, Direction::Next), Some(1));
             state.swipe_update("pad", -10.0, 0.0, 3);
             assert_eq!(
-                state.gestures.transition.unwrap().target,
+                state.gestures.transition.as_ref().unwrap().target,
                 3,
                 "preview does not retarget to a newly occupied slot"
             );
@@ -96,7 +96,7 @@ fn sparse_navigation_and_preview_lifecycle() {
             state.swipe_begin("pad".into(), 3, 5);
             state.swipe_update("pad", -100.0, 0.0, 6);
             state.swipe_update("pad", 210.0, 0.0, 7);
-            let preview = state.gestures.transition.unwrap();
+            let preview = state.gestures.transition.as_ref().unwrap();
             assert_eq!(
                 (preview.target, preview.direction),
                 (6, Direction::Previous)

@@ -1639,6 +1639,7 @@ impl Villain {
         // Start the transition before relayout so pointer focus is selected
         // once with the destination workspace's input policy.
         if source != index
+            && !switching_output
             && let Some(direction) = direction
         {
             self.start_workspace_motion(source, index, direction);
@@ -2549,11 +2550,6 @@ impl Villain {
         &self,
         location: Point<f64, smithay::utils::Logical>,
     ) -> Option<(Window, Point<i32, smithay::utils::Logical>)> {
-        let animating = self.timed_workspace_motion();
-        let fullscreen = self.workspaces[self.active_workspace].fullscreen;
-        if animating && (!self.workspace_motion.active() || fullscreen.is_none()) {
-            return None;
-        }
         // Match rendered bounds while a client retains an old or oversized buffer.
         let pointer_location = location;
         let workspace = if self.output_pair.is_some() {
@@ -2561,6 +2557,16 @@ impl Villain {
         } else {
             self.active_workspace
         };
+        let animating = if self.output_pair.is_some() {
+            self.output_for_workspace(workspace)
+                .is_some_and(|output| self.output_animating(output))
+        } else {
+            self.timed_workspace_motion()
+        };
+        let fullscreen = self.workspaces[workspace].fullscreen;
+        if animating && (!self.workspace_motion.active() || fullscreen.is_none()) {
+            return None;
+        }
         let layout = self.workspace_layout(workspace);
         for window in self.space.elements().rev() {
             // Let XWayland process pointer enter during the slide, before
@@ -2599,14 +2605,20 @@ impl Villain {
     }
 
     fn border_window_at_pointer(&self) -> Option<(Window, Point<i32, smithay::utils::Logical>)> {
-        if self.timed_workspace_motion() {
-            return None;
-        }
         let workspace = if self.output_pair.is_some() {
             self.workspace_at(self.pointer_location)?
         } else {
             self.active_workspace
         };
+        let animating = if self.output_pair.is_some() {
+            self.output_for_workspace(workspace)
+                .is_some_and(|output| self.output_animating(output))
+        } else {
+            self.timed_workspace_motion()
+        };
+        if animating {
+            return None;
+        }
         let layout = self.workspace_layout(workspace);
         for window in self.space.elements().rev() {
             if self.output_pair.is_some() && self.workspace_for_window(window) != Some(workspace) {

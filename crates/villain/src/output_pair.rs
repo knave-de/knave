@@ -62,16 +62,40 @@ impl Villain {
             .unwrap_or(self.active_workspace)
     }
 
+    fn transition_output_for_workspace(&self, workspace: usize) -> Option<&Output> {
+        if let Some(transition) = self.gestures.transition.as_ref()
+            && (transition.source == workspace || transition.target == workspace)
+        {
+            return transition.output.as_ref();
+        }
+        if self.workspace_motion.visible(workspace) {
+            return self.workspace_motion.output();
+        }
+        None
+    }
+
     pub(crate) fn output_for_workspace(&self, workspace: usize) -> Option<&Output> {
         if let Some(outputs) = &self.output_pair {
+            if workspace == outputs.workspaces[0] {
+                return Some(&outputs.primary);
+            }
+            if workspace == outputs.workspaces[1] {
+                return Some(&outputs.secondary);
+            }
+            if let Some(output) = self.transition_output_for_workspace(workspace) {
+                return Some(output);
+            }
             // Hidden workspaces use primary geometry for their previews.
-            return Some(if workspace == outputs.workspaces[1] {
-                &outputs.secondary
-            } else {
-                &outputs.primary
-            });
+            return Some(&outputs.primary);
         }
         self.space.outputs().next()
+    }
+
+    pub(crate) fn output_animating(&self, output: &Output) -> bool {
+        self.workspace_motion.matches_output(output)
+            || self.gestures.transition.as_ref().is_some_and(|transition| {
+                transition.settling() && transition.matches_output(output)
+            })
     }
 
     pub(crate) fn workspace_output_geometry(&self, workspace: usize) -> Rectangle<i32, Logical> {

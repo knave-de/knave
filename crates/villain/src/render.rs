@@ -6,11 +6,7 @@ use smithay::{
             AbsolutePositionEvent, Axis, AxisSource, Event, InputEvent, KeyState, PointerAxisEvent,
             PointerButtonEvent,
         },
-        renderer::{
-            damage::OutputDamageTracker,
-            element::utils::{CropRenderElement, Relocate, RelocateRenderElement},
-            gles::GlesRenderer,
-        },
+        renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
         winit::{self, WinitEvent},
     },
     desktop::{Space, Window},
@@ -369,23 +365,13 @@ fn render_frame(state: &mut Villain) {
             && !state.screenshot.selecting()
         {
             let secondary = outputs.secondary.clone();
-            let scale = state.config.output_scale;
-            if let Some(geometry) = state.space.output_geometry(&secondary) {
-                let clip = geometry.to_physical_precise_round(scale);
-                elements.extend(
-                    crate::overview_render::output_scene(state, renderer, &secondary)?
-                        .into_iter()
-                        .filter_map(|element| {
-                            let shifted = RelocateRenderElement::from_element(
-                                element,
-                                clip.loc,
-                                Relocate::Relative,
-                            );
-                            CropRenderElement::from_element(shifted, scale, clip)
-                                .map(crate::overview_render::OverviewRenderElement::Swipe)
-                        }),
-                );
-            }
+            elements.extend(crate::overview_render::output_scene_elements(
+                state,
+                renderer,
+                &secondary,
+                smithay::utils::Point::from((0, 0)),
+                true,
+            )?);
         }
         if let Some(started) = stage_started {
             overview_us = started.elapsed().as_micros();

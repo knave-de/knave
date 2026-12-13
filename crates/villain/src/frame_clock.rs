@@ -94,8 +94,9 @@ impl Villain {
                         if !state.visible_workspaces().any(|visible| visible == index)
                             && let Some(scene) = state.workspace_preview_scene(index)
                         {
+                            let target = state.output_for_workspace(index).unwrap_or(&output);
                             for (window, _) in scene.windows {
-                                Villain::send_window_frame(&window, &output, now);
+                                Villain::send_window_frame(&window, target, now);
                             }
                         }
                     }
