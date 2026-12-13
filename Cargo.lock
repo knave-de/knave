@@ -1453,6 +1453,7 @@ dependencies = [
  "knave-config",
  "knave-desktop-api",
  "libc",
+ "notify",
  "percent-encoding",
  "rusqlite",
  "serde",

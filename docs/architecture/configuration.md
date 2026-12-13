@@ -360,3 +360,17 @@ Run `knave config check` to diagnose the original file. Repair it and run
 to replace the recovery copy. Editors and reloads still reject invalid files.
 A missing file selects defaults. Read permission errors and errors specific
 to runtime resources are outside this fallback. Older builds ignore the copy.
+
+## Automatic reload
+
+The session Quick Settings service watches the parent of the configuration
+file and the parent of its resolved symlink target. After 250 ms without
+another write it requests the same reload as `knave reload`. Temporary
+removal leaves the current settings active. Invalid changes keep the previous
+desktop settings and request a notification. Session-only settings still
+require another login. Changes made while locked require a reload after
+unlocking. Nested sessions without a bar or Overview can use manual reload.
+
+The service owns one filesystem watcher and a single pending wakeup.
+Stopping the service releases both. No file format changes are needed.
+Roll back the executable to restore manual-only reload.
