@@ -109,6 +109,7 @@ struct Transfer {
 
 #[derive(Default)]
 pub(crate) struct ScreenshotState {
+    encoder: Encoder,
     selection: Option<Selection>,
     intercepted_buttons: std::collections::HashSet<u32>,
     pinch_gesture_active: bool,
@@ -121,6 +122,11 @@ pub(crate) struct ScreenshotState {
 }
 
 impl ScreenshotState {
+    // A later copy takes precedence over an unfinished screenshot.
+    pub(crate) fn clipboard_changed(&mut self) {
+        self.encoder.clipboard_changed = true;
+    }
+
     pub(crate) fn selecting(&self) -> bool {
         self.selection.is_some()
     }
@@ -225,6 +231,9 @@ pub(crate) fn begin(
     mode: ScreenshotMode,
     clipboard: bool,
 ) -> Result<(), String> {
+    if state.screenshot.encoder.active.is_some() {
+        return Err("a screenshot is still being encoded".into());
+    }
     if state.screenshot.selecting() || !state.screenshot.intercepted_buttons.is_empty() {
         return Err("a screenshot selection is already active".into());
     }
@@ -501,54 +510,100 @@ fn focused_window_area(state: &Villain) -> Result<Rectangle<i32, Logical>, Strin
         .ok_or_else(|| "the focused window is not visible".to_owned())
 }
 
+#[derive(Default)]
+struct Encoder {
+    active: Option<std::thread::JoinHandle<()>>,
+    clipboard_changed: bool,
+}
+
+impl Encoder {
+    fn reap(&mut self) {
+        if let Some(worker) = self.active.take()
+            && worker.join().is_err()
+        {
+            tracing::error!("screenshot encoder panicked");
+        }
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        self.reap();
+    }
+}
+
+struct Completed {
+    notice: ScreenshotNotice,
+    clipboard: Option<Arc<[u8]>>,
+}
+
 fn finish(
     state: &mut Villain,
     size: Size<i32, Buffer>,
     pixels: Vec<u8>,
     destination: Destination,
 ) -> Result<(), String> {
-    let encoded = encode_png(size.w as u32, size.h as u32, &pixels)?;
-    match destination {
-        Destination::Save => {
-            let path = save_png(&encoded)?;
-            tracing::info!(path = %path.display(), width = size.w, height = size.h, "screenshot saved");
-            state
-                .screenshot
-                .notifications
-                .submit(ScreenshotNotice::saved(
-                    path,
-                    size.w as u32,
-                    size.h as u32,
-                    &pixels,
-                    state.application_environment(),
-                ));
-        }
-        Destination::Clipboard => {
-            let payload = SelectionPayload::Png(Arc::from(encoded));
-            set_data_device_selection::<Villain>(
-                &state.display_handle,
-                &state.seat,
-                vec![IMAGE_MIME.into()],
-                payload,
-            );
-            if let Err(error) = announce_screenshot_clipboard_to_xwayland(state) {
-                tracing::warn!(%error, "could not export screenshot clipboard to XWayland");
+    use smithay::reexports::calloop::channel::{self, Event};
+
+    let environment = state.application_environment();
+    let (sender, receiver) = channel::channel::<Result<Completed, String>>();
+    let token = state
+        .loop_handle
+        .insert_source(receiver, |event, _, state| match event {
+            Event::Closed => state.screenshot.encoder.reap(),
+            Event::Msg(Err(error)) => tracing::error!(%error, "screenshot failed"),
+            Event::Msg(Ok(done)) => {
+                if state.session_lock.active {
+                    return;
+                }
+                if let Some(png) = done.clipboard {
+                    if state.screenshot.encoder.clipboard_changed {
+                        return;
+                    }
+                    set_data_device_selection::<Villain>(
+                        &state.display_handle,
+                        &state.seat,
+                        vec![IMAGE_MIME.into()],
+                        SelectionPayload::Png(png),
+                    );
+                    if let Err(error) = announce_screenshot_clipboard_to_xwayland(state) {
+                        tracing::warn!(%error, "could not export screenshot clipboard to XWayland");
+                    }
+                    tracing::info!("screenshot copied to clipboard");
+                }
+                state.screenshot.notifications.submit(done.notice);
             }
-            tracing::info!(
-                width = size.w,
-                height = size.h,
-                "screenshot copied to clipboard"
-            );
-            state
-                .screenshot
-                .notifications
-                .submit(ScreenshotNotice::copied(
-                    size.w as u32,
-                    size.h as u32,
-                    &pixels,
-                ));
-        }
-    }
+        })
+        .map_err(|err| err.error.to_string())?;
+
+    let worker = std::thread::Builder::new()
+        .name("villain-png".into())
+        .spawn(move || {
+            let (width, height) = (size.w as u32, size.h as u32);
+            let result = encode_png(width, height, &pixels).and_then(|encoded| match destination {
+                Destination::Save => {
+                    let path = save_png(&encoded)?;
+                    tracing::info!(path = %path.display(), width, height, "screenshot saved");
+                    Ok(Completed {
+                        notice: ScreenshotNotice::saved(path, width, height, &pixels, environment),
+                        clipboard: None,
+                    })
+                }
+                Destination::Clipboard => Ok(Completed {
+                    notice: ScreenshotNotice::copied(width, height, &pixels),
+                    clipboard: Some(encoded.into()),
+                }),
+            });
+            if let Err(Err(error)) = sender.send(result).map_err(|e| e.0) {
+                tracing::error!(%error, "screenshot failed during shutdown");
+            }
+        })
+        .map_err(|error| {
+            state.loop_handle.remove(token);
+            error.to_string()
+        })?;
+    state.screenshot.encoder.active = Some(worker);
+    state.screenshot.encoder.clipboard_changed = false;
     Ok(())
 }
 
@@ -767,6 +822,40 @@ pub(crate) fn send_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated XDG_RUNTIME_DIR"]
+    fn newer_clipboard_wins_while_png_is_in_flight() {
+        use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
+        use smithay::wayland::selection::data_device::current_data_device_selection_userdata;
+        let mut events = EventLoop::try_new().unwrap();
+        let mut state = Villain::new(
+            &mut events,
+            Display::new().unwrap(),
+            crate::config::RuntimeConfig::load().unwrap(),
+        );
+        finish(
+            &mut state,
+            (1, 1).into(),
+            vec![255; 4],
+            Destination::Clipboard,
+        )
+        .unwrap();
+        assert!(
+            begin(&mut state, ScreenshotMode::Output, false)
+                .unwrap_err()
+                .contains("encoded")
+        );
+        state.screenshot.clipboard_changed();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while state.screenshot.encoder.active.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            events
+                .dispatch(Duration::from_millis(20), &mut state)
+                .unwrap();
+        }
+        assert!(current_data_device_selection_userdata(&state.seat).is_none());
+    }
 
     fn frozen(origin: (i32, i32), size: (i32, i32), color: [u8; 4]) -> FrozenOutput {
         FrozenOutput {

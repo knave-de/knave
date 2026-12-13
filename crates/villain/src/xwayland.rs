@@ -531,6 +531,12 @@ impl XwmHandler for Villain {
     }
 
     fn new_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
+        if matches!(
+            selection,
+            smithay::wayland::selection::SelectionTarget::Clipboard
+        ) {
+            self.screenshot.clipboard_changed();
+        }
         match selection {
             SelectionTarget::Clipboard => set_data_device_selection(
                 &self.display_handle,
@@ -548,6 +554,12 @@ impl XwmHandler for Villain {
     }
 
     fn cleared_selection(&mut self, _xwm: XwmId, selection: SelectionTarget) {
+        if matches!(
+            selection,
+            smithay::wayland::selection::SelectionTarget::Clipboard
+        ) {
+            self.screenshot.clipboard_changed();
+        }
         match selection {
             SelectionTarget::Clipboard => {
                 clear_data_device_selection(&self.display_handle, &self.seat)
