@@ -269,8 +269,11 @@ impl Villain {
                 self.cancel_workspace_motion();
                 self.release_pointer_buttons();
                 self.appearance_renderer.clear();
+                let timeout_changed = self.config.idle_lock_seconds != config.idle_lock_seconds;
                 self.config = config;
-                self.arm_idle();
+                if timeout_changed {
+                    self.arm_idle();
+                }
                 self.trim_dynamic_workspaces();
                 if output_scale_changed {
                     self.apply_output_scale(self.config.output_scale);

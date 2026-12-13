@@ -199,7 +199,7 @@ keys = "MOD+CTRL+R"
 dispatch = "reset-master"
 ```
 
-Run `knave reload` after editing. Resizing is per workspace and lasts
+Saving the configuration triggers a reload automatically. Use `knave reload` to retry. Resizing is per workspace and lasts
 until reset or restart; reload preserves manual overrides. The percentage is
 clamped to 10–90%. Resize actions do nothing with fewer than two tiled windows
 or while a maximized/fullscreen window covers the layout. Floating windows and

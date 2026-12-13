@@ -1,4 +1,5 @@
 //! One session process owns controls. Queries run off the compositor/shell frame threads.
+mod config_watch;
 mod levels;
 mod sleep;
 mod status;
@@ -494,6 +495,7 @@ pub fn run() -> Result<(), String> {
     if std::env::var_os("KNAVE_LOGIND_LOCK").as_deref()==Some(std::ffi::OsStr::new("1")){
         tokio::spawn(sleep::monitor());
     }
+    let _watch=tokio::spawn(config_watch::run(connection.clone()));
     let network=status::Source::Network.listen(&s,&connection);
     let audio=status::Source::Audio.listen(&s,&connection);
     tokio::pin!(network,audio);
