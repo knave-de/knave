@@ -2,6 +2,7 @@
 
 pub mod quick_settings;
 mod recovery;
+mod writers;
 
 use std::{
     fs,
@@ -979,23 +980,32 @@ impl ConfigDocument {
                 "repair the original configuration before saving".into(),
             ));
         }
-        apply_config(&mut self.document, &config, &self.config);
-        let source = self.document.to_string();
-        atomic_write(&self.path, source.as_bytes())?;
-        self.config = config;
+        let _lock = writers::lock(&self.path)?;
+        self.write_locked(config)
+    }
+
+    fn write_locked(&mut self, config: Config) -> Result<(), ConfigError> {
+        let mut current = Self::load(&self.path)?;
+        let merged = writers::merge(&self.config, config, &current.config)?;
+        merged.validate()?;
+        apply_config(&mut current.document, &merged, &current.config);
+        atomic_write(&self.path, current.source().as_bytes())?;
+        current.config = merged;
+        *self = current;
         Ok(())
     }
 
     pub fn write_default_at(path: impl Into<PathBuf>) -> Result<Self, ConfigError> {
         let path = path.into();
-        if path.exists() {
+        let _lock = writers::lock(&path)?;
+        if path.exists() || path.is_symlink() {
             return Err(ConfigError::Invalid(format!(
                 "configuration already exists at {}",
                 path.display()
             )));
         }
         let mut document = Self::load(path.clone())?;
-        document.write(Config::default())?;
+        document.write_locked(Config::default())?;
         Ok(document)
     }
 }
