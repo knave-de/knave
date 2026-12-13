@@ -44,6 +44,7 @@ struct DrmOutput {
     damage: OutputDamageTracker,
     /// A queued flip has not completed yet.
     pending: bool,
+    lock_flip: bool,
     /// Damage arrived while this output could not render.
     dirty: bool,
 }
@@ -51,6 +52,7 @@ struct DrmOutput {
 impl DrmOutput {
     fn reset(&mut self) {
         self.pending = false;
+        self.lock_flip = false;
         self.surface.reset_buffers();
     }
 }
@@ -279,6 +281,7 @@ pub fn init(
             output,
             damage,
             pending: false,
+            lock_flip: false,
             dirty: true,
         });
     }
@@ -334,7 +337,10 @@ pub fn init(
                         };
                         if let Err(error) = output.surface.frame_submitted() {
                             tracing::error!(?crtc, %error, "page flip completion failed");
+                        } else if output.lock_flip {
+                            state.session_lock.presented(&output.output);
                         }
+                        output.lock_flip = false;
                         output.pending = false;
                     }
                     DrmEvent::Error(error) => {
@@ -443,7 +449,11 @@ impl Tty {
             now,
             scale,
         );
-        let elements = if paired {
+        let elements = if state.session_lock.active {
+            state
+                .session_lock
+                .elements(&mut self.renderer, &drm.output, (0, 0), scale)
+        } else if paired {
             crate::overview_render::output_elements(
                 state,
                 &mut self.renderer,
@@ -459,7 +469,11 @@ impl Tty {
         let result = drm.damage.render_output(
             &mut self.renderer,
             &mut framebuffer,
-            usize::from(age),
+            if state.session_lock.active {
+                0
+            } else {
+                usize::from(age)
+            },
             &elements,
             [0.0, 0.0, 0.0, 1.0],
         )?;
@@ -469,6 +483,7 @@ impl Tty {
         if let Some(damage) = damage {
             drm.surface.queue_buffer(Some(sync), Some(damage), ())?;
             drm.pending = true;
+            drm.lock_flip = state.session_lock.active;
         }
         state.schedule_frame_callbacks(&drm.output);
         Ok(())
@@ -528,6 +543,12 @@ pub fn render_if_needed(state: &mut Villain) {
 }
 
 fn process_input(event: InputEvent<LibinputInputBackend>, state: &mut Villain) {
+    if !matches!(
+        event,
+        InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
+    ) {
+        state.activity();
+    }
     match event {
         InputEvent::DeviceAdded { mut device } => {
             configure_input_device(&mut device, state.config.input, &state.config.devices);
@@ -549,6 +570,7 @@ fn process_input(event: InputEvent<LibinputInputBackend>, state: &mut Villain) {
             }
         }
         InputEvent::Keyboard { event } => crate::keybinds::handle_keyboard_event(state, event),
+        _ if state.session_lock.active => {}
         InputEvent::PointerMotion { event } => {
             state.handle_relative_pointer_motion(smithay::input::pointer::RelativeMotionEvent {
                 delta: event.delta(),
@@ -725,9 +747,10 @@ impl smithay::wayland::virtual_pointer::VirtualPointerHandler for Villain {
         &mut self,
         event: InputEvent<smithay::wayland::virtual_pointer::VirtualPointerBackend>,
     ) {
-        if !self
-            .virtual_pointer_allowed
-            .load(std::sync::atomic::Ordering::Relaxed)
+        if self.session_lock.active
+            || !self
+                .virtual_pointer_allowed
+                .load(std::sync::atomic::Ordering::Relaxed)
         {
             return;
         }
@@ -816,7 +839,9 @@ impl smithay::wayland::virtual_keyboard::VirtualKeyboardHandler for Villain {
         &mut self,
         event: InputEvent<smithay::wayland::virtual_keyboard::VirtualKeyboardBackend>,
     ) {
-        // Removal still runs while disabled so an active keymap is restored.
+        if self.session_lock.active {
+            return;
+        } // Removal still runs while disabled so an active keymap is restored.
         if !matches!(event, InputEvent::DeviceRemoved { .. })
             && !self
                 .virtual_keyboard_allowed

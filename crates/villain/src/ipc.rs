@@ -48,6 +48,7 @@ struct Envelope {
 }
 
 enum Reply {
+    Lock(mpsc::Receiver<()>),
     Response(DesktopResponse),
     Subscribed(Arc<[u8]>),
 }
@@ -141,6 +142,19 @@ pub fn init(
             }
             {
                 let reply = match envelope.request {
+                    DesktopRequest::Dispatch(knave_desktop_api::DesktopCommand::Lock) => {
+                        match state.launch_locker() {
+                            Err(error) => {
+                                Reply::Response(dispatch_error(DispatchError::Spawn(error)))
+                            }
+                            Ok(()) => match state.session_lock.wait_for_frame() {
+                                Some(ready) => Reply::Lock(ready),
+                                None => Reply::Response(dispatch_error(
+                                    DispatchError::Interaction("too many pending lock requests"),
+                                )),
+                            },
+                        }
+                    }
                     DesktopRequest::Subscribe => {
                         if let Some(subscriber) = envelope.subscriber {
                             state.publish_desktop_state();
@@ -308,6 +322,17 @@ fn serve_connection(
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         };
         match reply {
+            Reply::Lock(ready) => {
+                let response = match ready.recv_timeout(IO_TIMEOUT) {
+                    Ok(()) => DesktopResponse::Ok,
+                    Err(_) => {
+                        dispatch_error(DispatchError::Interaction("session lock not confirmed"))
+                    }
+                };
+                if write_response(&mut stream, &response).is_err() {
+                    return;
+                }
+            }
             Reply::Response(response) => {
                 if write_response(&mut stream, &response).is_err() {
                     return;

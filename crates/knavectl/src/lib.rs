@@ -21,6 +21,7 @@ fn usage() -> &'static str {
   knave dispatch focus-window <id>
   knave dispatch restore-window <id>
   knave dispatch exec <program> [args...]
+  knave dispatch lock
   knave dispatch quit
   knave windows
   knave workspaces
@@ -174,6 +175,10 @@ fn parse_request(mut args: impl Iterator<Item = String>) -> Result<DesktopReques
                 } else {
                     Ok(DesktopRequest::Dispatch(DesktopCommand::Spawn { argv }))
                 }
+            }
+            Some("lock") => {
+                ensure_no_args(&mut args, "dispatch lock")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::Lock))
             }
             Some("quit") => {
                 ensure_no_args(&mut args, "dispatch quit")?;

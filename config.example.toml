@@ -10,6 +10,8 @@ modkey = "Super"
 scale = 1.0
 # Master width in percent; stack receives the remainder (10..90).
 master_percent = 50
+# Seconds of inactivity before locking. Set to 0 to disable automatic locking.
+idle_lock_seconds = 600
 # Order focus-switching shortcuts cycle a workspace's windows in:
 # "layout" walks master then stack top to bottom, "mru" walks
 # most-recently-focused windows first.

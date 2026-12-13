@@ -1,4 +1,5 @@
 //! One session process owns controls. Queries run off the compositor/shell frame threads.
+mod sleep;
 mod status;
 mod system;
 mod upower;
@@ -378,7 +379,15 @@ impl Service {
                     return Err(error);
                 }
             }
+            Lock => {
+                desktop(DesktopCommand::Lock).await?;
+                self.model.lock().await.snapshot.open = false;
+            }
             Suspend | Reboot | PowerOff => {
+                if matches!(command, Suspend) {
+                    desktop(DesktopCommand::Lock).await?;
+                    self.model.lock().await.snapshot.open = false;
+                }
                 let verb = match command {
                     Suspend => "suspend",
                     Reboot => "reboot",
@@ -472,6 +481,9 @@ pub fn run() -> Result<(), String> {
     connection.request_name_with_flags(BUS_NAME,zbus::fdo::RequestNameFlags::DoNotQueue.into()).await.map_err(|e|e.to_string())?;
     let interface=connection.object_server().interface::<_,Service>(OBJECT_PATH).await.map_err(|e|e.to_string())?;
     let s=interface.get().await;
+    if std::env::var_os("KNAVE_LOGIND_LOCK").as_deref()==Some(std::ffi::OsStr::new("1")){
+        tokio::spawn(sleep::monitor());
+    }
     let network=status::Source::Network.listen(&s,&connection);
     let audio=status::Source::Audio.listen(&s,&connection);
     tokio::pin!(network,audio);

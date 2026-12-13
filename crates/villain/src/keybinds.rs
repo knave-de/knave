@@ -197,6 +197,7 @@ impl KeybindRegistry {
     fn default_specs() -> Vec<BindSpec> {
         let mut specs = vec![
             spec("MOD", "toggle-overview", &[]),
+            spec("CTRL+ALT+L", "lock", &[]),
             spec("MOD+BUTTON_LEFT", "move-window", &["pointer"]),
             spec("MOD+BUTTON_RIGHT", "resize-window", &["pointer"]),
             spec("MOD+RETURN", "exec", &["kitty"]),
@@ -546,6 +547,7 @@ fn parse_dispatch(spec: &BindSpec) -> Result<Dispatch, String> {
                 _ => FocusDirection::Down,
             }))
         }
+        "lock" if spec.args.is_empty() => Ok(Dispatch::Lock),
         "quit" if spec.args.is_empty() => Ok(Dispatch::Quit),
         "toggle-overview" if spec.args.is_empty() => Ok(Dispatch::ToggleOverview),
         // Keep user configurations that copied the former default from creating
@@ -567,9 +569,11 @@ fn parse_dispatch(spec: &BindSpec) -> Result<Dispatch, String> {
         }
         "toggle-floating" | "maximize" | "unmaximize" | "toggle-maximize" | "close"
         | "minimize" | "restore-minimized" | "previous-workspace" | "last-workspace"
-        | "next-workspace" | "quit" | "toggle-overview" | "focus-next" | "focus-previous"
-        | "focus-left" | "focus-right" | "focus-up" | "focus-down" | "move-left" | "move-right"
-        | "move-up" | "move-down" => Err("dispatch does not accept arguments".into()),
+        | "next-workspace" | "lock" | "quit" | "toggle-overview" | "focus-next"
+        | "focus-previous" | "focus-left" | "focus-right" | "focus-up" | "focus-down"
+        | "move-left" | "move-right" | "move-up" | "move-down" => {
+            Err("dispatch does not accept arguments".into())
+        }
         "exec" => Err("exec requires a program in args".into()),
         "workspace" | "move-to-workspace" => {
             Err(format!("{} requires exactly one argument", spec.dispatch))
@@ -638,6 +642,12 @@ pub(crate) fn handle_keyboard_key_from_source(
     let serial = SERIAL_COUNTER.next_serial();
     let (result, mods_changed) = keyboard
         .input_intercept(source, state, code, key_state, |state, mods, key| {
+            if state.session_lock.active {
+                if pressed && state.session_lock.pid.is_none() {
+                    return FilterResult::Intercept(Some(KeyboardAction::Dispatch(Dispatch::Lock)));
+                }
+                return FilterResult::Forward;
+            }
             let inhibited = shortcuts_inhibited(state);
             if !pressed
                 && let Some((app_id, session_handle, shortcut_id)) =

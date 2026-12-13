@@ -1,0 +1,306 @@
+//! The locker gets a private Wayland connection. Losing it never unlocks the session.
+use crate::{
+    focus::KeyboardFocus,
+    overview_render::OverviewRenderElement,
+    state::{ClientState, Villain},
+};
+use smithay::{
+    backend::{
+        input::{InputTime, KeyState},
+        renderer::{
+            element::{Kind, surface::render_elements_from_surface_tree},
+            gles::GlesRenderer,
+        },
+    },
+    input::keyboard::{GrabStartData, KeyboardGrab, KeyboardInnerHandle, Keycode, ModifiersState},
+    output::Output,
+    reexports::wayland_server::{DisplayHandle, protocol::wl_output::WlOutput},
+    utils::{SERIAL_COUNTER, Serial},
+    wayland::session_lock::{
+        LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
+    },
+};
+use std::{
+    os::unix::net::UnixStream,
+    process::{Command, Stdio},
+    sync::Arc,
+};
+
+pub(crate) struct Lock {
+    manager: SessionLockManagerState,
+    pub active: bool,
+    pub pid: Option<u32>,
+    pending: Option<SessionLocker>,
+    confirmed: bool,
+    waiters: Vec<std::sync::mpsc::Sender<()>>,
+    waiting: Vec<Output>,
+    pub surfaces: Vec<(Output, LockSurface)>,
+}
+impl Lock {
+    pub fn wait_for_frame(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
+        if self.waiters.len() >= 16 {
+            return None;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        if self.confirmed {
+            let _ = tx.send(());
+        } else {
+            self.waiters.push(tx)
+        }
+        Some(rx)
+    }
+    pub fn locker_exited(&mut self) {
+        self.waiters.clear();
+        self.confirmed = false;
+        self.pending = None;
+        self.waiting.clear();
+        self.surfaces.clear();
+    }
+    pub fn new(handle: &DisplayHandle) -> Self {
+        Self {
+            manager: SessionLockManagerState::new::<Villain, _>(handle, |client| {
+                client.get_data::<ClientState>().is_some_and(|c| c.locker)
+            }),
+            active: false,
+            pid: None,
+            pending: None,
+            confirmed: false,
+            waiters: vec![],
+            waiting: vec![],
+            surfaces: vec![],
+        }
+    }
+    pub fn presented(&mut self, output: &Output) {
+        self.waiting.retain(|o| o != output);
+        if self.waiting.is_empty()
+            && let Some(lock) = self.pending.take()
+        {
+            lock.lock();
+            self.confirmed = true;
+            for tx in self.waiters.drain(..) {
+                let _ = tx.send(());
+            }
+        }
+    }
+    pub fn elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        location: (i32, i32),
+        scale: f64,
+    ) -> Vec<OverviewRenderElement> {
+        let Some((_, surface)) = self.surfaces.iter().find(|(o, s)| o == output && s.alive())
+        else {
+            return vec![];
+        };
+        render_elements_from_surface_tree(
+            renderer,
+            surface.wl_surface(),
+            location,
+            scale,
+            1.0,
+            Kind::Unspecified,
+        )
+    }
+}
+fn marker() -> std::io::Result<std::path::PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .ok_or_else(|| std::io::Error::other("missing runtime directory"))?;
+    Ok(std::path::PathBuf::from(runtime)
+        .join("knave")
+        .join(format!("locked-{}", std::process::id())))
+}
+impl Villain {
+    pub(crate) fn launch_locker(&mut self) -> std::io::Result<()> {
+        self.reap_children();
+        if self.session_lock.pid.is_some() {
+            return Ok(());
+        }
+        let (server, client) = UnixStream::pair()?;
+        self.display_handle.insert_client(
+            server,
+            Arc::new(ClientState {
+                locker: true,
+                ..Default::default()
+            }),
+        )?;
+        let mut command = Command::new("swaylock");
+        if let Some(image) = knave_config::DataDirectories::from_environment()
+            .0
+            .into_iter()
+            .map(|root| root.join("knave/themes/knave/wallpapers/dark-monochrome.png"))
+            .find(|path| path.is_file())
+        {
+            command.arg("--image").arg(image);
+        }
+        let child = command
+            .args([
+                "--config",
+                "/dev/null",
+                "--color",
+                "132938",
+                "--show-failed-attempts",
+                "--indicator-idle-visible",
+                "--indicator-radius",
+                "68",
+                "--indicator-thickness",
+                "5",
+                "--inside-color",
+                "102432ee",
+                "--ring-color",
+                "65c8ea",
+                "--key-hl-color",
+                "ffffff",
+                "--line-color",
+                "102432",
+                "--text-color",
+                "ffffff",
+            ])
+            .envs(self.application_environment())
+            .env("WAYLAND_SOCKET", "0")
+            .stdin(Stdio::from(std::os::fd::OwnedFd::from(client)))
+            .spawn()?;
+        self.session_lock.pid = Some(child.id());
+        self.children.push((self.active_workspace, child));
+        if !self.session_lock.active {
+            self.shield_desktop();
+        }
+        Ok(())
+    }
+
+    fn shield_desktop(&mut self) {
+        // Never restart into an unlocked desktop if the compositor dies.
+        if let Err(error) = marker()
+            .and_then(|path| std::fs::File::create_new(path).map(|_| ()))
+            .or_else(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            })
+        {
+            tracing::error!(%error,"could not protect locked session restart");
+            self.loop_signal.stop();
+            return;
+        }
+        self.session_lock.active = true;
+        self.arm_idle();
+        self.session_lock.surfaces.clear();
+        self.pending_modifier = None;
+        self.cancel_swipe(0);
+        self.cancel_workspace_motion();
+        crate::screenshot::cancel(self, false);
+        self.release_pointer_buttons();
+        crate::virtual_keyboard::restore_seat_keymap(self);
+        let kb = self.keyboard.clone();
+        let serial = SERIAL_COUNTER.next_serial();
+        kb.unset_grab(self);
+        kb.set_focus(self, None, serial);
+        kb.set_grab(self, LockGrab(GrabStartData { focus: None }), serial);
+        self.request_repaint();
+    }
+}
+impl SessionLockHandler for Villain {
+    fn lock_state(&mut self) -> &mut SessionLockManagerState {
+        &mut self.session_lock.manager
+    }
+    fn lock(&mut self, confirmation: SessionLocker) {
+        if self.session_lock.pending.is_some()
+            || self.session_lock.surfaces.iter().any(|(_, s)| s.alive())
+        {
+            return;
+        }
+        self.session_lock.pending = Some(confirmation);
+        self.session_lock.waiting = self.space.outputs().cloned().collect();
+        self.request_repaint();
+    }
+    fn unlock(&mut self) {
+        self.session_lock.confirmed = false;
+        self.session_lock.active = false;
+        self.arm_idle();
+        if let Err(error) = marker().and_then(std::fs::remove_file) {
+            tracing::warn!(%error,"could not clear lock marker");
+        }
+        self.session_lock.surfaces.clear();
+        self.keyboard.clone().unset_grab(self);
+        self.restore_active_workspace_focus();
+        self.refresh_pointer(0);
+        self.request_repaint();
+    }
+    fn new_surface(&mut self, surface: LockSurface, resource: WlOutput) {
+        let Some(output) = Output::from_resource(&resource) else {
+            return;
+        };
+        let Some(geometry) = self.space.output_geometry(&output) else {
+            return;
+        };
+        surface.with_pending_state(|s| {
+            s.size = Some((geometry.size.w as u32, geometry.size.h as u32).into())
+        });
+        let focus = KeyboardFocus::Wayland(surface.wl_surface().clone());
+        self.session_lock.surfaces.push((output, surface));
+        self.keyboard
+            .clone()
+            .set_focus(self, Some(focus), SERIAL_COUNTER.next_serial());
+        self.request_repaint();
+    }
+}
+struct LockGrab(GrabStartData<Villain>);
+impl KeyboardGrab<Villain> for LockGrab {
+    fn input(
+        &mut self,
+        data: &mut Villain,
+        handle: &mut KeyboardInnerHandle<'_, Villain>,
+        code: Keycode,
+        state: KeyState,
+        mods: Option<ModifiersState>,
+        serial: Serial,
+        time: InputTime,
+    ) {
+        handle.input(data, code, state, mods, serial, time);
+    }
+    fn set_focus(
+        &mut self,
+        data: &mut Villain,
+        handle: &mut KeyboardInnerHandle<'_, Villain>,
+        focus: Option<KeyboardFocus>,
+        serial: Serial,
+    ) {
+        if data.session_lock.surfaces.iter().any(|(_, s)| {
+            s.alive() && focus == Some(KeyboardFocus::Wayland(s.wl_surface().clone()))
+        }) {
+            handle.set_focus(data, focus, serial)
+        }
+    }
+    fn start_data(&self) -> &GrabStartData<Villain> {
+        &self.0
+    }
+    fn unset(&mut self, _: &mut Villain) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::reexports::wayland_server::Display;
+
+    #[test]
+    fn locker_failure_cancels_waiters_without_unlocking() {
+        let display = Display::<Villain>::new().unwrap();
+        let mut lock = Lock::new(&display.handle());
+        lock.active = true;
+        let pending = lock.wait_for_frame().unwrap();
+        assert!(matches!(
+            pending.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        lock.locker_exited();
+        assert!(lock.active);
+        assert!(matches!(
+            pending.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
+        lock.confirmed = true;
+        assert_eq!(lock.wait_for_frame().unwrap().try_recv(), Ok(()));
+    }
+}

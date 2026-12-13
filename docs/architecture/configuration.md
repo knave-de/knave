@@ -46,6 +46,15 @@ are additions. Omitting the list uses Villain's defaults. Overriding
 `keys = "MOD"` replaces the default modifier-release Overview toggle. Settings
 writes preserve custom bindings.
 
+## Idle locking
+
+`[compositor] idle_lock_seconds` accepts an integer from 0 through 86400.
+The default is 600 seconds. Zero disables automatic locking. Run `knave reload`
+to apply changes. A visible surface that inhibits idle prevents automatic
+locking. Manual locking and suspend protection remain available. The
+`lock` binding action takes no arguments and defaults to Ctrl+Alt+L.
+See [session locking](decisions/0022-session-lock.md).
+
 ## Output scaling
 
 `[compositor] scale` sets the global logical-to-buffer scale from 1.0 through

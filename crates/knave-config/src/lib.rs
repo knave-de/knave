@@ -365,6 +365,8 @@ pub struct CompositorConfig {
     #[serde(default)]
     pub appearance: WindowAppearance,
     /// Default master width as a percentage of usable workspace width (10..=90).
+    #[serde(default = "default_idle_lock_seconds")]
+    pub idle_lock_seconds: u32,
     #[serde(default = "default_master_percent")]
     pub master_percent: u8,
     #[serde(default = "default_modkey")]
@@ -386,6 +388,9 @@ pub struct CompositorConfig {
     pub bind: Vec<CompositorBinding>,
 }
 
+fn default_idle_lock_seconds() -> u32 {
+    600
+}
 fn default_master_percent() -> u8 {
     50
 }
@@ -414,6 +419,7 @@ impl Default for CompositorConfig {
             window_rules: WindowRulesConfig::default(),
             gesture: gesture::GestureConfig::default(),
             appearance: WindowAppearance::default(),
+            idle_lock_seconds: default_idle_lock_seconds(),
             master_percent: default_master_percent(),
             modkey: default_modkey(),
             focus_cycle_order: default_focus_cycle_order(),
@@ -669,6 +675,11 @@ impl Config {
                     "session.startup[{index}].command must have a non-empty executable and contain no NUL characters"
                 )));
             }
+        }
+        if self.compositor.idle_lock_seconds > 86400 {
+            return Err(ConfigError::Invalid(
+                "compositor.idle_lock_seconds must be 0–86400".into(),
+            ));
         }
         if !(10..=90).contains(&self.compositor.master_percent) {
             return Err(ConfigError::Invalid(
@@ -1044,6 +1055,12 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
         "compositor",
         "scale",
         value(config.compositor.scale),
+    );
+    set_table_value(
+        document,
+        "compositor",
+        "idle_lock_seconds",
+        value(i64::from(config.compositor.idle_lock_seconds)),
     );
     set_table_value(
         document,
@@ -1479,6 +1496,33 @@ mod tests {
         assert!(document.source().contains("unknown_option = 7"));
         assert!(document.source().contains("focus_follows_mouse = false"));
         assert!(document.source().contains("allow_virtual_keyboard = false"));
+    }
+
+    #[test]
+    fn idle_timeout_defaults_validates_and_round_trips() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[compositor]\nunknown_layout_option = 42\n").unwrap();
+        let mut document = ConfigDocument::load(&path).unwrap();
+        assert_eq!(document.config().compositor.idle_lock_seconds, 600);
+        let mut config = document.config().clone();
+        for invalid in [86401, u32::MAX] {
+            config.compositor.idle_lock_seconds = invalid;
+            assert!(document.write(config.clone()).is_err());
+        }
+        for valid in [0, 600, 86400] {
+            config.compositor.idle_lock_seconds = valid;
+            document.write(config.clone()).unwrap();
+            assert_eq!(
+                ConfigDocument::load(&path)
+                    .unwrap()
+                    .config()
+                    .compositor
+                    .idle_lock_seconds,
+                valid
+            );
+            assert!(document.source().contains("unknown_layout_option = 42"));
+        }
     }
 
     #[test]

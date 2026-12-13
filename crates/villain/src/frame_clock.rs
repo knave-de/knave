@@ -55,6 +55,20 @@ impl Villain {
                     }
                     let now = state.start_time.elapsed();
                     state.frame_clock.finish(now);
+                    if state.session_lock.active {
+                        for (output, s) in &state.session_lock.surfaces {
+                            if s.alive() {
+                                smithay::desktop::utils::send_frames_surface_tree(
+                                    s.wl_surface(),
+                                    output,
+                                    now,
+                                    None,
+                                    |_, _| Some(output.clone()),
+                                );
+                            }
+                        }
+                        return TimeoutAction::Drop;
+                    }
                     // Resolve visibility when the timer fires: a workspace may have
                     // changed since the render that scheduled this callback.
                     for window in state.space.elements() {

@@ -17,6 +17,7 @@ mod frame_clock;
 mod gesture_test;
 mod gestures;
 mod handlers;
+mod idle;
 mod input_devices;
 mod ipc;
 mod keybinds;
@@ -31,6 +32,7 @@ mod render;
 mod screenshot;
 mod screenshot_notification;
 mod session;
+mod session_lock;
 mod shutdown;
 mod split_grab;
 mod state;
@@ -73,6 +75,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Result<(), Box<dyn std::er
     let mut state = Villain::new(&mut event_loop, display, config);
     let _socket_cleanup = session::SocketCleanup::new(&state.socket_name);
     state.owns_session = direct;
+    state.arm_idle();
     session::prepare_environment(&mut state);
     xwayland::init(&mut event_loop, &mut state);
     if direct {
@@ -101,6 +104,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Result<(), Box<dyn std::er
         state.maintain_swipe();
         state.reap_children();
         state.space.refresh();
+        state.update_inhibition();
         state.popups.cleanup();
         state.publish_desktop_state();
         let _ = state.display_handle.flush_clients();

@@ -59,6 +59,8 @@ use knave_desktop_api::XWaylandStatus;
 /// mutable reference to it into callbacks, so the first version does not need
 /// `Arc<Mutex<_>>` for its own state.
 pub struct Villain {
+    pub(crate) idle: crate::idle::Idle,
+    pub(crate) session_lock: crate::session_lock::Lock,
     pub(crate) night_light: crate::night_light::NightLight,
     pub(crate) appearance_renderer: crate::appearance::render::EffectsRenderer,
 
@@ -225,6 +227,8 @@ impl Villain {
             &display_handle,
         );
         Self {
+            idle: crate::idle::Idle::new(&display_handle, event_loop.handle()),
+            session_lock: crate::session_lock::Lock::new(&display_handle),
             toplevel_managers: Vec::new(),
             foreign_toplevel_state:
                 smithay::wayland::foreign_toplevel_list::ForeignToplevelListState::new::<Self>(
@@ -492,6 +496,7 @@ impl smithay::input::tablet::TabletSeatHandler for Villain {
 /// not only with the global compositor state.
 #[derive(Default)]
 pub struct ClientState {
+    pub(crate) locker: bool,
     pub compositor_state: CompositorClientState,
 }
 

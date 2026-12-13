@@ -231,6 +231,7 @@ pub enum DesktopCommand {
     Spawn {
         argv: Vec<String>,
     },
+    Lock,
     Quit,
     SetOverviewVisible {
         visible: bool,

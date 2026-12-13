@@ -176,9 +176,12 @@ pub fn init_winit(
                 state.request_repaint();
             }
             WinitEvent::Input(InputEvent::Keyboard { event }) => {
+                state.activity();
                 crate::keybinds::handle_keyboard_event(state, event);
             }
+            WinitEvent::Input(_) if state.session_lock.active => {}
             WinitEvent::Input(InputEvent::PointerMotionAbsolute { event }) => {
+                state.activity();
                 state.handle_absolute_pointer_motion(
                     (
                         event.x() / state.config.output_scale,
@@ -189,6 +192,7 @@ pub fn init_winit(
                 );
             }
             WinitEvent::Input(InputEvent::PointerButton { event }) => {
+                state.activity();
                 if crate::screenshot::pointer_button(
                     state,
                     event.button_code(),
@@ -222,6 +226,7 @@ pub fn init_winit(
                 state.update_interaction_cursor();
             }
             WinitEvent::Input(InputEvent::PointerAxis { event }) => {
+                state.activity();
                 state.finish_workspace_motion();
                 if state.screenshot.intercepting_pointer() {
                     return;
@@ -311,6 +316,38 @@ fn render_frame(state: &mut Villain) {
         let age = winit.backend.buffer_age().unwrap_or(0);
         let host_size = output_logical_size(winit.backend.window_size(), state.config.output_scale);
         let (renderer, mut framebuffer) = winit.backend.bind()?;
+        if state.session_lock.active {
+            let scale = state.config.output_scale;
+            let mut elements = Vec::new();
+            for output in state.space.outputs() {
+                if let Some(rect) = state.space.output_geometry(output) {
+                    let loc = rect.to_physical_precise_round(scale).loc;
+                    elements.extend(state.session_lock.elements(
+                        renderer,
+                        output,
+                        (loc.x, loc.y),
+                        scale,
+                    ));
+                }
+            }
+            let result = winit.damage.render_output(
+                renderer,
+                &mut framebuffer,
+                0,
+                &elements,
+                [0., 0., 0., 1.],
+            )?;
+            let damage = result.damage.cloned();
+            drop(framebuffer);
+            if let Some(damage) = damage {
+                winit.backend.submit(Some(&damage))?;
+                for output in state.space.outputs() {
+                    state.session_lock.presented(output);
+                }
+            }
+            state.schedule_frame_callbacks(&winit.output);
+            return Ok(());
+        }
         if let Some(started) = stage_started {
             bind_us = started.elapsed().as_micros();
         }

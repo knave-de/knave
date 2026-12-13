@@ -35,6 +35,7 @@ impl Default for InputConfig {
 pub struct RuntimeConfig {
     /// Output scale normalized to Wayland's 1/120 fractional-scale units.
     pub output_scale: f64,
+    pub idle_lock_seconds: u32,
     pub master_percent: u8,
     pub focus_cycle_order: knave_config::FocusCycleOrder,
     pub switch_to_new_window_workspace: bool,
@@ -225,6 +226,7 @@ impl RuntimeConfig {
 
         Ok(Self {
             output_scale,
+            idle_lock_seconds: compositor.idle_lock_seconds,
             master_percent: compositor.master_percent,
             focus_cycle_order: compositor.focus_cycle_order,
             switch_to_new_window_workspace: compositor.switch_to_new_window_workspace,

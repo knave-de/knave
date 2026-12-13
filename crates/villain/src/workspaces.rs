@@ -1130,6 +1130,12 @@ impl Villain {
         self.children
             .retain_mut(|(_, child)| match child.try_wait() {
                 Ok(Some(status)) => {
+                    if self.session_lock.pid == Some(child.id()) {
+                        self.session_lock.pid = None;
+                        self.session_lock.locker_exited();
+                        self.repaint_needed = true;
+                        if self.session_lock.active {tracing::warn!(%status,"locker exited while locked; press a key to restart it");}
+                    }
                     tracing::info!(pid = child.id(), %status, "launched app exited");
                     false
                 }

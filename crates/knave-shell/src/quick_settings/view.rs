@@ -618,6 +618,7 @@ impl QuickSettings {
             power.widget = Widget::Menu {
                 label: String::new(),
                 items: vec![
+                    MenuItem::option(4, "Lock"),
                     MenuItem::option(1, "Suspend"),
                     MenuItem::option(2, "Restart…"),
                     MenuItem::option(3, "Shut down…"),

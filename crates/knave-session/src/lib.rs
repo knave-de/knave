@@ -153,9 +153,22 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
         if let Some(status) = status {
             // A clean compositor exit is the session's logout path, including
             // `knavectl dispatch quit`; only failures consume the restart budget.
-            if status.success() {
+            let marker = runtime
+                .join("knave")
+                .join(format!("locked-{}", compositor.id()));
+            let locked = match fs::remove_file(marker) {
+                Ok(()) => true,
+                Err(e) => e.kind() != io::ErrorKind::NotFound,
+            };
+            if status.success() || locked {
                 shells.extend(slot.take_for_shutdown());
                 stop_components(shells, startup_commands, None);
+                if !status.success() {
+                    return Err(SessionError::EarlyExit {
+                        component: "locked compositor".into(),
+                        status,
+                    });
+                }
                 return Ok(());
             }
             // The wallpaper surface belongs to the dead compositor; hand it
@@ -493,8 +506,12 @@ fn spawn_shells(
             Err(error) => return Err(cleanup_shell_startup(shells, error)),
         }
     }
-    if config.shell.start_bar || config.shell.start_overview_service {
+    let panel = config.shell.start_bar || config.shell.start_overview_service;
+    if panel || start_polkit {
         for role in ["quick-settings-service", "quick-settings"] {
+            if !panel && role == "quick-settings" {
+                continue;
+            }
             match spawn_shell(config, role, display, executable, profile, gtk_config_dirs) {
                 Ok(shell) => shells.push(shell),
                 Err(error) => return Err(cleanup_shell_startup(shells, error)),
@@ -593,6 +610,20 @@ fn shell_command(
     let mut command = Command::new(executable);
     gtk_settings::configure(&mut command, profile, gtk_config_dirs);
     command.arg("--internal");
+    if role == "quick-settings-service" {
+        let nested = ["DISPLAY", "WAYLAND_DISPLAY"]
+            .iter()
+            .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()));
+        command.env(
+            "KNAVE_LOGIND_LOCK",
+            if polkit_session(&config.session.backend, nested) {
+                "1"
+            } else {
+                "0"
+            },
+        );
+        command.env_remove("KNAVE_SOCKET");
+    }
     if role != "quick-settings-service" {
         command.arg("shell");
     }

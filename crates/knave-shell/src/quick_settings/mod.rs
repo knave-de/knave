@@ -176,6 +176,10 @@ impl QuickSettings {
         self.dirty = true;
     }
     fn select_power(&mut self, action: u64) {
+        if action == 4 {
+            self.send(QuickSettingsCommand::Lock);
+            return;
+        }
         self.confirmation = match action {
             1 => Some(QuickSettingsCommand::Suspend),
             2 => Some(QuickSettingsCommand::Reboot),

@@ -273,3 +273,18 @@ it before switching workspaces, or press a workspace's number shortcut to focus
 its output if already visible. Relative workspace shortcuts skip the workspace
 visible on the other output. Press Super by itself to open Overview on the
 focused monitor. Each bar marks the workspace its own output displays.
+
+## Session lock
+
+Build the debug workspace. Install the normal harness dependencies, ImageMagick,
+Swaylock and pam_wrapper (including pam_matrix). Run with a fresh directory.
+
+```sh
+python scripts/desktop-lock-smoke.py /tmp/knave-lock-test --display 131
+```
+
+Use `--locker`, `--wrapper` and `--matrix` for nonstandard absolute paths.
+Only the nested locker loads the disposable PAM fixture. The script exercises
+two outputs, rejected and accepted test credentials, locker crash and recovery,
+blocked quit, shortcut, CLI, power menu and idle reload. Inspect the screenshots
+and session-lock.mp4. Never enter real credentials into a recorded desktop.

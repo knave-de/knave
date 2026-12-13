@@ -385,6 +385,10 @@ unsafe fn write_row(source: &[u8], destination: *mut u8, format: wl_shm::Format)
 }
 
 fn finish_pending(state: &mut Villain) {
+    if state.session_lock.active {
+        fail_pending(state);
+        return;
+    }
     state.capture.scheduled = false;
     for frame in std::mem::take(&mut state.capture.pending) {
         if !frame.is_alive() {
@@ -545,6 +549,9 @@ pub(crate) fn render(
     size: Size<i32, Buffer>,
     target: &CaptureSource,
 ) -> Result<Vec<u8>, String> {
+    if state.session_lock.active {
+        return Err("session locked".into());
+    }
     if let Some(mut tty) = state.tty.take() {
         let result = if tty.is_active() {
             render_with(state, &mut tty.renderer, output, cursor, size, target)
