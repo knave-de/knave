@@ -280,8 +280,39 @@ pub struct NotificationService {
     stop: Option<oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
+async fn recovery_notice(service: &Service, connection: &Connection) -> Result<(), String> {
+    let notice = Incoming {
+        sender: connection
+            .unique_name()
+            .ok_or("missing session bus name")?
+            .to_string(),
+        replaces: 0,
+        app: "Knave".into(),
+        app_id: "knave".into(),
+        icon: String::new(),
+        image: None,
+        summary: "Knave started in recovery mode".into(),
+        body: "Run knave config check, repair the configuration and run knave reload.".into(),
+        actions: Vec::new(),
+        urgency: 2,
+        transient: false,
+        resident: false,
+        progress: None,
+        timeout: 0,
+    };
+    let (_, signals) = service
+        .engine
+        .lock()
+        .await
+        .change(|m| m.notify(notice, now_ms()))?;
+    emit(connection, signals).await.map_err(|e| e.to_string())
+}
+
 impl NotificationService {
     pub fn start(config: Config) -> Result<Self, String> {
+        Self::start_session(config, false)
+    }
+    pub(super) fn start_session(config: Config, recovered: bool) -> Result<Self, String> {
         let (stop, receive) = oneshot::channel();
         let (ready, result) = std::sync::mpsc::sync_channel(1);
         let thread=std::thread::Builder::new().name("knave-notifications".into()).spawn(move||{
@@ -292,6 +323,9 @@ impl NotificationService {
                     Ok((service,connection))=>{
                         let proxy = match zbus::fdo::DBusProxy::new(&connection).await { Ok(p)=>p,Err(e)=>{let _=ready.send(Err(e.to_string()));return} };
                         let mut owners = match proxy.receive_name_owner_changed().await { Ok(s)=>s,Err(e)=>{let _=ready.send(Err(e.to_string()));return} };
+                        if recovered && let Err(error)=recovery_notice(&service,&connection).await {
+                            eprintln!("knave-session: recovery notification failed: {error}");
+                        }
                         let _=ready.send(Ok(()));
                         tokio::pin!(receive);
                         loop {

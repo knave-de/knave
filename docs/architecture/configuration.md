@@ -319,3 +319,18 @@ See [the decision](decisions/0011-skip-empty-workspaces.md).
 Session components always use the running `knave` executable. Component binary
 paths are not configuration settings. Unknown source data remains preserved by
 settings writes; it cannot select a different component build.
+
+## Login recovery
+
+After starting the desktop, the session saves a private copy of the accepted
+TOML under `$XDG_STATE_HOME/knave/last-good-*.toml` (normally in
+`~/.local/state/knave`), keyed by configuration path. This copy can include
+sensitive settings. If the TOML cannot be parsed or fails typed validation,
+startup readers use that copy or built-in defaults and skip saved autostart
+commands. The notification service reports recovery when enabled.
+
+Run `knave config check` to diagnose the original file. Repair it and run
+`knave reload` for live settings. Log in again for session settings and
+to replace the recovery copy. Editors and reloads still reject invalid files.
+A missing file selects defaults. Read permission errors and errors specific
+to runtime resources are outside this fallback. Older builds ignore the copy.

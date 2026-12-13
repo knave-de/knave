@@ -70,9 +70,11 @@ pub enum SessionError {
 
 /// Load the canonical configuration and run the desktop session.
 pub fn run_default() -> Result<(), SessionError> {
-    let document = ConfigDocument::at_default_path()
-        .map_err(|error| SessionError::Process(error.to_string()))?;
-    run(document.config().clone())
+    let document =
+        ConfigDocument::for_startup().map_err(|error| SessionError::Process(error.to_string()))?;
+    let executable =
+        env::current_exe().map_err(|error| SessionError::Process(error.to_string()))?;
+    supervise(document.config().clone(), &executable, Some(document))
 }
 
 /// Start, supervise, and cleanly stop the compositor and shell processes.
@@ -86,6 +88,14 @@ pub fn run(config: Config) -> Result<(), SessionError> {
 /// isolated lifecycle fixtures). Production always uses `current_exe`.
 #[doc(hidden)]
 pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), SessionError> {
+    supervise(config, executable, None)
+}
+
+fn supervise(
+    config: Config,
+    executable: &Path,
+    startup: Option<ConfigDocument>,
+) -> Result<(), SessionError> {
     SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
     install_signal_handlers();
     let runtime = runtime_directory()?;
@@ -93,7 +103,10 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
     let profile = Some(settings.profile());
     let gtk_config_dirs = Some(settings.gtk_config_dirs());
     let _notifications = if config.notifications.enabled {
-        match notifications::NotificationService::start(config.clone()) {
+        match notifications::NotificationService::start_session(
+            config.clone(),
+            startup.as_ref().is_some_and(ConfigDocument::recovered),
+        ) {
             Ok(service) => Some(service),
             Err(error) => {
                 eprintln!("knave-session: notifications unavailable: {error}");
@@ -133,6 +146,11 @@ pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), Sess
         gtk_config_dirs,
     );
 
+    if let Some(document) = startup
+        && let Err(error) = document.remember_startup()
+    {
+        eprintln!("knave-session: could not save recovery copy: {error}");
+    }
     loop {
         if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
             shells.extend(slot.take_for_shutdown());

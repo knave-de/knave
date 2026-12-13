@@ -456,7 +456,7 @@ impl Service {
     async fn changed_signal(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
 pub fn run() -> Result<(), String> {
-    let doc = ConfigDocument::at_default_path().map_err(|e| e.to_string())?;
+    let doc = ConfigDocument::for_startup().map_err(|e| e.to_string())?;
     let config = doc.config();
     let settings = config.quick_settings.clone();
     let snapshot = QuickSettingsSnapshot {

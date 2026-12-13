@@ -17,6 +17,11 @@ impl Selection {
         }
     }
 
+    pub fn startup() -> Result<Self, String> {
+        let document = ConfigDocument::for_startup().map_err(|e| e.to_string())?;
+        let data = theme_file::data_home().map_err(|e| e.to_string())?;
+        Self::from_document(&document, &data)
+    }
     pub fn load() -> Result<Self, String> {
         let config = config_path()?;
         let data = theme_file::data_home().map_err(|error| error.to_string())?;
@@ -25,6 +30,9 @@ impl Selection {
 
     fn at(config: &Path, data: &Path) -> Result<Self, String> {
         let document = ConfigDocument::load(config).map_err(|error| error.to_string())?;
+        Self::from_document(&document, data)
+    }
+    fn from_document(document: &ConfigDocument, data: &Path) -> Result<Self, String> {
         let appearance = &document.config().appearance;
         let theme = match appearance.theme {
             Preference::Light => Theme::Light,

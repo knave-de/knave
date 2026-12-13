@@ -1,6 +1,7 @@
 //! Canonical Knave configuration loading, validation, and atomic writing.
 
 pub mod quick_settings;
+mod recovery;
 
 use std::{
     fs,
@@ -848,6 +849,7 @@ pub enum ConfigError {
     },
 }
 pub struct ConfigDocument {
+    recovered: bool,
     path: PathBuf,
     document: DocumentMut,
     config: Config,
@@ -887,6 +889,7 @@ impl ConfigDocument {
         Ok(Self {
             path,
             document,
+            recovered: false,
             config,
         })
     }
@@ -913,6 +916,11 @@ impl ConfigDocument {
 
     pub fn write(&mut self, config: Config) -> Result<(), ConfigError> {
         config.validate()?;
+        if self.recovered {
+            return Err(ConfigError::Invalid(
+                "repair the original configuration before saving".into(),
+            ));
+        }
         apply_config(&mut self.document, &config, &self.config);
         let source = self.document.to_string();
         atomic_write(&self.path, source.as_bytes())?;
@@ -1374,6 +1382,10 @@ fn merge_array_of_tables(destination: &mut Item, source: &ArrayOfTables) {
 }
 
 fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
+    atomic_write_mode(path, contents, 0o666)
+}
+
+fn atomic_write_mode(path: &Path, contents: &[u8], mode: u32) -> Result<(), ConfigError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| ConfigError::Write {
             path: parent.to_path_buf(),
@@ -1387,11 +1399,13 @@ fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
             source: std::io::Error::other(source),
         })?
         .as_nanos();
+    use std::os::unix::fs::OpenOptionsExt;
     let temporary = path.with_extension(format!("tmp.{}.{}", std::process::id(), stamp));
     let result = (|| {
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(mode)
             .open(&temporary)
             .map_err(|source| ConfigError::Write {
                 path: temporary.clone(),

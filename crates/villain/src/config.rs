@@ -156,8 +156,8 @@ impl std::error::Error for ConfigError {}
 
 impl RuntimeConfig {
     pub fn load() -> Result<Self, ConfigError> {
-        Self::load_from(
-            ConfigDocument::default_path().map_err(|error| ConfigError(error.to_string()))?,
+        Self::from_document(
+            ConfigDocument::for_startup().map_err(|error| ConfigError(error.to_string()))?,
         )
     }
 
@@ -168,6 +168,11 @@ impl RuntimeConfig {
     fn load_from(path: PathBuf) -> Result<Self, ConfigError> {
         let document =
             ConfigDocument::load(&path).map_err(|error| ConfigError(error.to_string()))?;
+        Self::from_document(document)
+    }
+
+    fn from_document(document: ConfigDocument) -> Result<Self, ConfigError> {
+        let path = document.path().to_owned();
         let compositor = &document.config().compositor;
         let source = document.source();
         let source_value =
