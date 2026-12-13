@@ -22,10 +22,11 @@ switch_to_new_window_workspace = true
 # MOD+SHIFT+0 sends it to workspace 10; focus stays on the source workspace.
 # Override with dispatch = "move-to-workspace" and args = ["2"].
 
-# Workspace switches slide windows and wallpaper for 160 ms with cubic ease-out.
-# Focus changes immediately; panels stay stationary. A click or scroll finishes
-# the transition before input is delivered. Duration, easing and style are fixed;
-# there are currently no compositor animation settings. Overview browsing is separate.
+# Workspace switches slide windows and wallpaper for 160 ms with cubic ease-out
+# unless [portal] reduced_motion = true is set, in which case switches and swipes
+# complete without slide animations or swipe previews. Focus changes immediately;
+# panels stay stationary. A click or scroll finishes the transition before input
+# is delivered. Overview browsing is separate.
 
 # Opt in to skipping empty slots for next/previous shortcuts and workspace swipes.
 # Number shortcuts and bar clicks select predefined slots and the existing

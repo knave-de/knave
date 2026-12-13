@@ -108,7 +108,8 @@ impl Villain {
         self.gestures.visible(workspace) || self.workspace_motion.visible(workspace)
     }
     pub(crate) fn workspace_motion_blocked(&self) -> bool {
-        self.screenshot.intercepting_pointer()
+        self.config.reduced_motion
+            || self.screenshot.intercepting_pointer()
             || self.pointer.is_grabbed()
             || self.overview_visible
             || self.overview_mapped()
@@ -455,5 +456,26 @@ mod lifecycle_tests {
         assert!(state.workspace_motion.output().is_none());
         assert_eq!(state.workspace_on_output(&primary), 0);
         assert_eq!(state.workspace_on_output(&secondary), 2);
+    }
+
+    #[test]
+    #[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
+    fn reduced_motion_blocks_workspace_slide_and_leaves_no_timer() {
+        use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
+
+        let mut event_loop = EventLoop::try_new().unwrap();
+        let mut config = crate::config::RuntimeConfig::load().unwrap();
+        config.reduced_motion = true;
+        let mut state = Villain::new(&mut event_loop, Display::new().unwrap(), config);
+        state.output_size = (1280, 800).into();
+        assert!(state.workspace_motion_blocked());
+
+        state.switch_workspace_direction(1, Direction::Next);
+        state.begin_workspace_motion(0, 1, Direction::Next);
+        assert_eq!(state.active_workspace, 1);
+        assert!(!state.timed_workspace_motion());
+        assert!(state.workspace_motion.scenes(Instant::now()).is_empty());
+        assert!(state.workspace_motion.output().is_none());
+        assert!(state.workspace_motion.timer.is_none());
     }
 }
