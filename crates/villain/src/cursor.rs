@@ -161,6 +161,11 @@ impl CursorState {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn image(&self) -> &CursorImageStatus {
+        &self.image
+    }
+
     pub fn render_elements(
         &mut self,
         renderer: &mut GlesRenderer,

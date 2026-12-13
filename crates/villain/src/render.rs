@@ -4,7 +4,7 @@ use smithay::{
     backend::{
         input::{
             AbsolutePositionEvent, Axis, AxisSource, Event, InputEvent, KeyState, PointerAxisEvent,
-            PointerButtonEvent,
+            PointerButtonEvent, TouchEvent,
         },
         renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
         winit::{self, WinitEvent},
@@ -153,6 +153,7 @@ pub fn init_winit(
     };
     state.output_size = winit.set_scale(output_scale, state.output_pair.as_ref(), &mut state.space);
     state.winit = Some(winit);
+    state.ensure_touch();
     event_loop
         .handle()
         .insert_source(winit_source, move |event, _, state| match event {
@@ -246,11 +247,42 @@ pub fn init_winit(
                 pointer.axis(state, frame);
                 pointer.frame(state);
             }
+            WinitEvent::Input(InputEvent::TouchDown { event }) => {
+                state.activity();
+                let location = (
+                    event.x() / state.config.output_scale,
+                    event.y() / state.config.output_scale,
+                )
+                    .into();
+                state.handle_touch_down(event.slot(), location, event.time());
+                state.handle_touch_frame();
+            }
+            WinitEvent::Input(InputEvent::TouchMotion { event }) => {
+                state.activity();
+                let location = (
+                    event.x() / state.config.output_scale,
+                    event.y() / state.config.output_scale,
+                )
+                    .into();
+                state.handle_touch_motion(event.slot(), location, event.time());
+                state.handle_touch_frame();
+            }
+            WinitEvent::Input(InputEvent::TouchUp { event }) => {
+                state.activity();
+                state.handle_touch_up(event.slot(), event.time());
+                state.handle_touch_frame();
+            }
+            WinitEvent::Input(InputEvent::TouchCancel { .. }) => {
+                state.activity();
+                state.handle_touch_cancel();
+            }
             WinitEvent::Focus(focused) => {
                 state.host_focused = focused;
                 if !focused {
                     state.cancel_swipe(0);
                     state.cancel_workspace_motion();
+                    state.cancel_touch();
+                    state.cancel_tablet_tools();
                     crate::screenshot::cancel(state, false);
                     state.screenshot.clear_intercepted_buttons();
                     state.release_pointer_buttons();

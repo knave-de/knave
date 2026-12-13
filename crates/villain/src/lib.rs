@@ -36,6 +36,7 @@ mod session_lock;
 mod shutdown;
 mod split_grab;
 mod state;
+mod tablet_touch;
 mod tty;
 mod virtual_keyboard;
 mod window_grab;

@@ -190,6 +190,8 @@ impl Villain {
         self.pending_modifier = None;
         self.cancel_swipe(0);
         self.cancel_workspace_motion();
+        self.cancel_touch();
+        self.cancel_tablet_tools();
         crate::screenshot::cancel(self, false);
         self.release_pointer_buttons();
         crate::virtual_keyboard::restore_seat_keymap(self);

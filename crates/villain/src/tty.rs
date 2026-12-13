@@ -12,14 +12,18 @@ use smithay::{
         egl::{EGLContext, EGLDisplay},
         input::{
             AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputEvent, KeyState,
-            PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+            PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, Switch, SwitchState,
+            TabletToolEvent, TabletToolTipState, TouchEvent,
         },
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{Bind, damage::OutputDamageTracker, gles::GlesRenderer},
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{all_gpus, primary_gpu},
     },
-    input::pointer::{AxisFrame, ButtonEvent},
+    input::{
+        pointer::{AxisFrame, ButtonEvent},
+        tablet::TabletDescriptor,
+    },
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
         calloop::EventLoop,
@@ -47,12 +51,15 @@ struct DrmOutput {
     lock_flip: bool,
     /// Damage arrived while this output could not render.
     dirty: bool,
+    is_internal: bool,
+    lid_powered_down: bool,
 }
 
 impl DrmOutput {
     fn reset(&mut self) {
         self.pending = false;
         self.lock_flip = false;
+        self.lid_powered_down = false;
         self.surface.reset_buffers();
     }
 }
@@ -252,8 +259,13 @@ pub fn init(
             Err(error) => return Err(error.into()),
         };
         let size = (i32::from(mode.size().0), i32::from(mode.size().1));
+        let is_internal = crate::tablet_touch::is_internal_connector(connector.interface());
+        let output_name = format!("{:?}-{}", connector.interface(), connector.interface_id());
+        if is_internal {
+            state.mark_internal_output(output_name.clone());
+        }
         let output = Output::new(
-            format!("{:?}-{}", connector.interface(), connector.interface_id()),
+            output_name,
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
@@ -284,6 +296,8 @@ pub fn init(
             pending: false,
             lock_flip: false,
             dirty: true,
+            is_internal,
+            lid_powered_down: false,
         });
     }
     let primary = &outputs[0].output;
@@ -365,6 +379,8 @@ pub fn init(
             SessionEvent::PauseSession => {
                 state.cancel_swipe(0);
                 state.cancel_workspace_motion();
+                state.cancel_touch();
+                state.cancel_tablet_tools();
                 input.suspend();
                 state.release_pointer_buttons();
                 let keyboard = state.keyboard.clone();
@@ -541,6 +557,32 @@ pub fn render_if_needed(state: &mut Villain) {
     let mut rendered = false;
     for index in 0..tty.outputs.len() {
         let output = &mut tty.outputs[index];
+        if output.is_internal && state.input_ext.lid_closed {
+            if output.lid_powered_down {
+                if state.session_lock.active {
+                    state.session_lock.presented(&output.output);
+                    state.ipc_server.poll_lock_waiters();
+                }
+                continue;
+            }
+            if (!state.session_lock.active || state.session_lock.confirmed) && !output.pending {
+                if let Err(error) = output.surface.surface().clear() {
+                    tracing::warn!(%error, "could not disable internal scanout on lid close");
+                } else {
+                    output.reset();
+                    output.damage = OutputDamageTracker::from_output(&output.output);
+                    output.lid_powered_down = true;
+                    output.dirty = false;
+                }
+                continue;
+            }
+            if output.pending {
+                continue;
+            }
+        } else if output.lid_powered_down {
+            output.lid_powered_down = false;
+            output.dirty = true;
+        }
         if !output.dirty || output.pending {
             continue;
         }
@@ -567,10 +609,16 @@ pub fn render_if_needed(state: &mut Villain) {
 }
 
 fn process_input(event: InputEvent<LibinputInputBackend>, state: &mut Villain) {
-    if !matches!(
-        event,
+    let suppress_activity = matches!(
+        &event,
         InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
-    ) {
+    ) || matches!(
+        &event,
+        InputEvent::SwitchToggle { event }
+            if smithay::backend::input::SwitchToggleEvent::switch(event) == Some(Switch::Lid)
+                && smithay::backend::input::SwitchToggleEvent::state(event) == SwitchState::On
+    );
+    if !suppress_activity {
         state.activity();
     }
     match event {
@@ -580,6 +628,12 @@ fn process_input(event: InputEvent<LibinputInputBackend>, state: &mut Villain) {
                 device.led_update(smithay::reexports::input::Led::from(
                     state.keyboard.led_state(),
                 ));
+            }
+            if device.has_capability(smithay::reexports::input::DeviceCapability::Touch) {
+                state.ensure_touch();
+            }
+            if device.has_capability(smithay::reexports::input::DeviceCapability::TabletTool) {
+                state.add_tablet_device(&TabletDescriptor::from(&device));
             }
             if let Some(tty) = state.tty.as_mut() {
                 tty.input_devices.push(device);
@@ -592,8 +646,25 @@ fn process_input(event: InputEvent<LibinputInputBackend>, state: &mut Villain) {
             if let Some(tty) = state.tty.as_mut() {
                 tty.input_devices.retain(|candidate| candidate != &device);
             }
+            if device.has_capability(smithay::reexports::input::DeviceCapability::Touch) {
+                let has_touch = state.tty.as_ref().is_some_and(|tty| {
+                    tty.input_devices.iter().any(|candidate| {
+                        candidate.has_capability(smithay::reexports::input::DeviceCapability::Touch)
+                    })
+                });
+                state.sync_touch_capability(has_touch);
+            }
+            if device.has_capability(smithay::reexports::input::DeviceCapability::TabletTool) {
+                state.remove_tablet_device(&TabletDescriptor::from(&device));
+            }
         }
         InputEvent::Keyboard { event } => crate::keybinds::handle_keyboard_event(state, event),
+        InputEvent::SwitchToggle { event } => {
+            if let Some(switch) = smithay::backend::input::SwitchToggleEvent::switch(&event) {
+                let switch_state = smithay::backend::input::SwitchToggleEvent::state(&event);
+                state.handle_switch_toggle(switch, switch_state);
+            }
+        }
         _ if state.session_lock.active => {}
         InputEvent::PointerMotion { event } => {
             state.handle_relative_pointer_motion(smithay::input::pointer::RelativeMotionEvent {
@@ -760,6 +831,81 @@ fn process_input(event: InputEvent<LibinputInputBackend>, state: &mut Villain) {
                     time: event.time(),
                     cancelled: event.cancelled(),
                 },
+            );
+        }
+        InputEvent::TouchDown { event } => {
+            let location =
+                state.map_absolute_input(|w| event.x_transformed(w), |h| event.y_transformed(h));
+            state.handle_touch_down(event.slot(), location, event.time());
+        }
+        InputEvent::TouchMotion { event } => {
+            let location =
+                state.map_absolute_input(|w| event.x_transformed(w), |h| event.y_transformed(h));
+            state.handle_touch_motion(event.slot(), location, event.time());
+        }
+        InputEvent::TouchUp { event } => {
+            state.handle_touch_up(event.slot(), event.time());
+        }
+        InputEvent::TouchCancel { .. } => {
+            state.handle_touch_cancel();
+        }
+        InputEvent::TouchFrame { .. } => {
+            state.handle_touch_frame();
+        }
+        InputEvent::TabletToolProximity { event } => {
+            let tablet_desc = TabletDescriptor::from(&event.device());
+            let tool_desc = event.tool();
+            let location =
+                state.map_absolute_input(|w| event.x_transformed(w), |h| event.y_transformed(h));
+            let axis = crate::tablet_touch::extract_tablet_axis_frame(&event, true);
+            let proximity_state = smithay::backend::input::TabletToolProximityEvent::state(&event);
+            state.handle_tablet_proximity(
+                &tablet_desc,
+                &tool_desc,
+                proximity_state,
+                location,
+                axis,
+                event.time(),
+            );
+        }
+        InputEvent::TabletToolAxis { event } => {
+            let tablet_desc = TabletDescriptor::from(&event.device());
+            let tool_desc = event.tool();
+            let location =
+                state.map_absolute_input(|w| event.x_transformed(w), |h| event.y_transformed(h));
+            let axis = crate::tablet_touch::extract_tablet_axis_frame(&event, true);
+            state.handle_tablet_axis(&tablet_desc, &tool_desc, location, axis, event.time());
+        }
+        InputEvent::TabletToolTip { event } => {
+            let tablet_desc = TabletDescriptor::from(&event.device());
+            let tool_desc = event.tool();
+            let location =
+                state.map_absolute_input(|w| event.x_transformed(w), |h| event.y_transformed(h));
+            let tip_state = smithay::backend::input::TabletToolTipEvent::tip_state(&event);
+            let include_pressure = tip_state == TabletToolTipState::Down;
+            let axis = crate::tablet_touch::extract_tablet_axis_frame(&event, include_pressure);
+            state.handle_tablet_tip(
+                &tablet_desc,
+                &tool_desc,
+                tip_state,
+                location,
+                axis,
+                event.time(),
+            );
+        }
+        InputEvent::TabletToolButton { event } => {
+            let tablet_desc = TabletDescriptor::from(&event.device());
+            let tool_desc = event.tool();
+            let location =
+                state.map_absolute_input(|w| event.x_transformed(w), |h| event.y_transformed(h));
+            let button_state = smithay::backend::input::TabletToolButtonEvent::button_state(&event);
+            state.handle_tablet_button(
+                &tablet_desc,
+                &tool_desc,
+                event.button(),
+                button_state,
+                location,
+                event.time(),
             );
         }
         _ => {}
