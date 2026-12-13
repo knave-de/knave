@@ -46,6 +46,11 @@ are additions. Omitting the list uses Villain's defaults. Overriding
 `keys = "MOD"` replaces the default modifier-release Overview toggle. Settings
 writes preserve custom bindings.
 
+Install `playerctl` to control MPRIS players with the unmodified playback keys.
+`XF86AudioPlay` toggles playback. `XF86AudioPause`, `XF86AudioStop`,
+`XF86AudioNext` and `XF86AudioPrev` pause, stop or change tracks.
+Override individual keys with ordinary `[[compositor.bind]]` entries.
+
 ## Idle locking
 
 `[compositor] idle_lock_seconds` accepts an integer from 0 through 86400.

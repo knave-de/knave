@@ -207,6 +207,11 @@ impl KeybindRegistry {
             spec("MOD+CTRL+LEFT", "resize-master", &["-5"]),
             spec("MOD+CTRL+RIGHT", "resize-master", &["5"]),
             spec("MOD+CTRL+R", "reset-master", &[]),
+            spec("XF86AudioPlay", "exec", &["playerctl", "play-pause"]),
+            spec("XF86AudioPause", "exec", &["playerctl", "pause"]),
+            spec("XF86AudioNext", "exec", &["playerctl", "next"]),
+            spec("XF86AudioPrev", "exec", &["playerctl", "previous"]),
+            spec("XF86AudioStop", "exec", &["playerctl", "stop"]),
             spec("PRINT", "screenshot", &["region", "save"]),
             spec("SHIFT+PRINT", "screenshot", &["output", "save"]),
             spec("MOD+PRINT", "screenshot", &["window", "save"]),
@@ -848,6 +853,40 @@ pub(crate) fn handle_keyboard_key_from_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_keys_dispatch_once_per_binding_and_allow_overrides() {
+        let registry = KeybindRegistry::defaults("Super").unwrap();
+        for (key, command) in [
+            (keysyms::KEY_XF86AudioPlay, "play-pause"),
+            (keysyms::KEY_XF86AudioPause, "pause"),
+            (keysyms::KEY_XF86AudioNext, "next"),
+            (keysyms::KEY_XF86AudioPrev, "previous"),
+            (keysyms::KEY_XF86AudioStop, "stop"),
+        ] {
+            let symbols = [Keysym::new(key)];
+            assert_eq!(
+                registry.find(&symbols, false, false, false, false),
+                Some(Dispatch::Spawn(vec!["playerctl".into(), command.into()]))
+            );
+            assert!(registry.find(&symbols, true, false, false, false).is_none());
+        }
+        let custom = KeybindRegistry::with_overrides(
+            "Super",
+            &[spec("XF86AudioPlay", "exec", &["custom-player"])],
+        )
+        .unwrap();
+        assert_eq!(
+            custom.find(
+                &[Keysym::new(keysyms::KEY_XF86AudioPlay)],
+                false,
+                false,
+                false,
+                false
+            ),
+            Some(Dispatch::Spawn(vec!["custom-player".into()]))
+        );
+    }
 
     #[test]
     fn logout_requires_an_explicit_binding() {
