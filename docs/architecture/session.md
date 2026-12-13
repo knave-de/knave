@@ -136,3 +136,11 @@ D-Bus receives empty values and systemd removes the variables. If ownership
 cannot be checked, cleanup preserves the profile and leaves shared variables
 alone. Nested sessions never start or stop the target. No configuration
 migration is needed. Roll back the binary and remove the template after logout.
+
+### XWayland recovery
+
+If a running XWayland disconnects, Villain drops its windows and forwarded
+selections. Native Wayland applications stay open. X11 applications must be
+relaunched after the replacement server becomes ready. Villain retries after
+0.5, 1 and 2 seconds, resetting the budget after a minute of stable operation.
+A missing server at login or exhausted retries leaves a Wayland-only session.

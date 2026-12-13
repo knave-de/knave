@@ -82,7 +82,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Result<(), Box<dyn std::er
     }
     state.arm_idle();
     session::prepare_environment(&mut state);
-    xwayland::init(&mut event_loop, &mut state);
+    xwayland::init(&mut state);
     if direct {
         tty::init(&mut event_loop, &mut state)?;
     } else {
