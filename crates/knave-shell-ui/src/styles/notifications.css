@@ -2,3 +2,9 @@
 .notifications-page-button {
     text-align: center;
 }
+.level-track {
+    background-color: var(--surface);
+}
+.level-fill {
+    background-color: var(--accent);
+}

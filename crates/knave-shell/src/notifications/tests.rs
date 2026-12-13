@@ -574,3 +574,20 @@ fn panel_header_and_footer_paint_the_shared_raised_surface() {
         );
     }
 }
+
+#[test]
+fn transient_level_banner_omits_inbox_controls() {
+    let mut app = app(1);
+    app.state.center_open = false;
+    let n = &mut app.state.notifications[0];
+    n.banner = true;
+    n.transient = true;
+    n.app_id = "Knave Controls".into();
+    n.progress = Some(65);
+    app.frame([1280., 800.], &mut Metrics);
+    let id = view::card_id(1);
+    assert!(app.scene.widget(ElementId(id + 4)).is_none());
+    let track = app.scene.bounds(ElementId(id + 9)).unwrap();
+    let fill = app.scene.bounds(ElementId(id + 10)).unwrap();
+    assert!((fill.width / track.width - 0.65).abs() < 0.01);
+}
