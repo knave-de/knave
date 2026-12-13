@@ -30,7 +30,7 @@ impl PinsReload {
         let thread = thread::Builder::new()
             .name("knave-pins-reload".into())
             .spawn(move || {
-                match knave_config::ConfigDocument::at_default_path() {
+                match knave_config::ConfigDocument::for_startup() {
                     Ok(document) => {
                         worker_state.lock().unwrap().pins =
                             Some(document.config().shell.pinned_apps.clone());

@@ -748,7 +748,7 @@ fn run_internal(
 
     let uses_theme = app.as_ref().is_none_or(|app| app.uses_theme());
     let selected_theme = match if uses_theme {
-        theme::Selection::load()
+        theme::Selection::startup()
     } else {
         Ok(theme::Selection::fallback(theme))
     } {

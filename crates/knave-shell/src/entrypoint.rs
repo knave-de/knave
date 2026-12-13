@@ -8,7 +8,7 @@ use knave_shell_ui::UiScene;
 use knave_wayland::{OutputTarget, ShellRole};
 
 fn configured_settings() -> Result<knave_config::Config, String> {
-    let config = knave_config::ConfigDocument::at_default_path()
+    let config = knave_config::ConfigDocument::for_startup()
         .map_err(|error| format!("could not load Knave settings: {error}"))?;
     Ok(config.config().clone())
 }
