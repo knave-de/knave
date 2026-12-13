@@ -1127,12 +1127,14 @@ impl Villain {
     }
 
     pub fn reap_children(&mut self) {
+        let mut lock_exited = false;
         self.children
             .retain_mut(|(_, child)| match child.try_wait() {
                 Ok(Some(status)) => {
                     if self.session_lock.pid == Some(child.id()) {
                         self.session_lock.pid = None;
                         self.session_lock.locker_exited();
+                        lock_exited = true;
                         self.repaint_needed = true;
                         if self.session_lock.active {tracing::warn!(%status,"locker exited while locked; press a key to restart it");}
                     }
@@ -1145,6 +1147,9 @@ impl Villain {
                     true
                 }
             });
+        if lock_exited {
+            self.ipc_server.poll_lock_waiters();
+        }
     }
     fn configure_window(
         window: &Window,

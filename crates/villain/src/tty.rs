@@ -341,6 +341,7 @@ pub fn init(
                             tracing::error!(?crtc, %error, "page flip completion failed");
                         } else if output.lock_flip {
                             state.session_lock.presented(&output.output);
+                            state.ipc_server.poll_lock_waiters();
                         }
                         output.lock_flip = false;
                         output.pending = false;
