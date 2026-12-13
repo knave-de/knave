@@ -2853,23 +2853,46 @@ impl Villain {
         }
     }
 
+    pub(crate) fn remove_x11_windows(&mut self) {
+        // Dead X11 surfaces no longer compare equal, even to themselves.
+        let stale: Vec<_> = self
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.windows)
+            .map(|e| &e.window)
+            .chain(self.unmanaged_x11_windows.iter().map(|e| &e.window))
+            .filter(|window| window.x11_surface().is_some())
+            .cloned()
+            .collect();
+        for window in stale {
+            self.forget_x11_window(window);
+        }
+    }
+
     pub fn remove_x11_window(&mut self, surface: &X11Surface) {
-        self.desktop_state_dirty = true;
         if let Some(window) = self.window_for_x11_surface(surface) {
-            if surface.is_override_redirect() {
-                if self.pointer.current_focus() == Self::window_surface(&window) {
-                    self.release_pointer_buttons();
-                }
-                self.space.unmap_elem(&window);
-                self.unmanaged_x11_windows
-                    .retain(|entry| entry.window != window);
-                self.trim_dynamic_workspaces();
-                self.refresh_unmanaged_x11_windows();
-                self.sync_x11_stacking();
-                self.refresh_pointer(0);
-            } else {
-                self.remove_managed_window(&window);
+            self.forget_x11_window(window);
+        }
+    }
+
+    fn forget_x11_window(&mut self, window: Window) {
+        self.desktop_state_dirty = true;
+        if window
+            .x11_surface()
+            .is_some_and(X11Surface::is_override_redirect)
+        {
+            if self.pointer.current_focus() == Self::window_surface(&window) {
+                self.release_pointer_buttons();
             }
+            self.space.unmap_elem(&window);
+            self.unmanaged_x11_windows
+                .retain(|entry| entry.window != window);
+            self.trim_dynamic_workspaces();
+            self.refresh_unmanaged_x11_windows();
+            self.sync_x11_stacking();
+            self.refresh_pointer(0);
+        } else {
+            self.remove_managed_window(&window);
         }
     }
 

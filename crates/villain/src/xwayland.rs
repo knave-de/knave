@@ -1,11 +1,18 @@
 //! XWayland server and X11 window-manager integration.
 
-use std::{os::fd::OwnedFd, process::Stdio};
+use std::{
+    os::fd::OwnedFd,
+    process::Stdio,
+    time::{Duration, Instant},
+};
 
 use knave_desktop_api::XWaylandStatus;
 use smithay::{
     desktop::Window,
-    reexports::calloop::EventLoop,
+    reexports::calloop::{
+        RegistrationToken,
+        timer::{TimeoutAction, Timer},
+    },
     utils::{Logical, Rectangle},
     wayland::{
         selection::{
@@ -74,8 +81,58 @@ impl Villain {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Recovery {
+    source: Option<RegistrationToken>,
+    ready: Option<Instant>,
+    attempts: u32,
+}
+impl Recovery {
+    fn delay(&mut self) -> Option<Duration> {
+        if self
+            .ready
+            .take()
+            .is_some_and(|t| t.elapsed() >= Duration::from_secs(60))
+        {
+            self.attempts = 0;
+        }
+        if self.attempts >= 3 {
+            return None;
+        }
+        let delay = Duration::from_millis(500 << self.attempts);
+        self.attempts += 1;
+        Some(delay)
+    }
+}
+fn failed(state: &mut Villain) {
+    if let Some(token) = state.x_recovery.source.take() {
+        state.loop_handle.remove(token);
+    }
+    state.xwayland_status = XWaylandStatus::Unavailable;
+    // Missing XWayland at login remains optional. Only retry a previously live server.
+    if state.x_recovery.ready.is_none() && state.x_recovery.attempts == 0 {
+        return;
+    }
+    let Some(delay) = state.x_recovery.delay() else {
+        tracing::warn!("XWayland restart budget exhausted");
+        return;
+    };
+    if let Err(error) =
+        state
+            .loop_handle
+            .insert_source(Timer::from_duration(delay), |_, _, state| {
+                init(state);
+                TimeoutAction::Drop
+            })
+    {
+        tracing::warn!(%error, "could not schedule XWayland restart");
+    } else {
+        state.xwayland_status = XWaylandStatus::Starting;
+    }
+}
+
 /// Start XWayland without making it a prerequisite for native Wayland clients.
-pub fn init(event_loop: &mut EventLoop<'static, Villain>, state: &mut Villain) {
+pub fn init(state: &mut Villain) {
     let environment = state.config.environment.clone();
     let Ok((xwayland, client)) = XWayland::spawn(
         &state.display_handle,
@@ -87,19 +144,20 @@ pub fn init(event_loop: &mut EventLoop<'static, Villain>, state: &mut Villain) {
         Stdio::null(),
         |_| (),
     ) else {
-        state.xwayland_status = XWaylandStatus::Unavailable;
+        failed(state);
         tracing::warn!("XWayland is unavailable; continuing as a Wayland-only compositor");
         return;
     };
 
-    let loop_handle = event_loop.handle();
+    let loop_handle = state.loop_handle.clone();
     let xwm_handle = loop_handle.clone();
-    if let Err(error) = loop_handle.insert_source(xwayland, move |event, _, state| match event {
+    match loop_handle.insert_source(xwayland, move |event, _, state| match event {
         XWaylandEvent::Ready {
             x11_socket,
             display_number,
         } => match X11Wm::start_wm(xwm_handle.clone(), &state.display_handle, x11_socket, client.clone()) {
             Ok(xwm) => {
+                state.x_recovery.ready = Some(Instant::now());
                 state.xwm = Some(xwm);
                 state.xwayland_display = Some(display_number);
                 state.xwayland_status = XWaylandStatus::Available {
@@ -124,17 +182,20 @@ pub fn init(event_loop: &mut EventLoop<'static, Villain>, state: &mut Villain) {
                 tracing::info!(display = %format_args!(":{display_number}"), "XWayland is ready");
             }
             Err(error) => {
-                state.xwayland_status = XWaylandStatus::Unavailable;
+                failed(state);
                 tracing::error!(%error, "could not start the XWayland window manager");
             }
         },
         XWaylandEvent::Error => {
-            state.xwayland_status = XWaylandStatus::Unavailable;
+            failed(state);
             tracing::error!("XWayland exited before it became ready");
         }
     }) {
-        state.xwayland_status = XWaylandStatus::Unavailable;
-        tracing::error!(%error, "could not register XWayland with the event loop");
+        Ok(token) => state.x_recovery.source = Some(token),
+        Err(error) => {
+            failed(state);
+            tracing::error!(%error, "could not register XWayland with the event loop");
+        }
     }
 }
 
@@ -166,6 +227,30 @@ impl XWaylandShellHandler for Villain {
 }
 
 impl XwmHandler for Villain {
+    fn disconnected(&mut self, id: XwmId) {
+        if self.xwm.as_ref().is_none_or(|wm| wm.id() != id) {
+            return;
+        }
+        self.xwm = None;
+        self.xwayland_display = None;
+        self.config.environment.remove("DISPLAY");
+        self.remove_x11_windows();
+        use crate::screenshot::SelectionPayload::ForwardToXwayland;
+        if current_data_device_selection_userdata(&self.seat)
+            .is_some_and(|p| matches!(&*p, ForwardToXwayland))
+        {
+            clear_data_device_selection(&self.display_handle, &self.seat);
+        }
+        if current_primary_selection_userdata(&self.seat)
+            .is_some_and(|p| matches!(&*p, ForwardToXwayland))
+        {
+            clear_primary_selection(&self.display_handle, &self.seat);
+        }
+        self.request_repaint();
+        tracing::warn!("XWayland disconnected");
+        failed(self);
+    }
+
     fn xwm_state(&mut self, xwm: XwmId) -> &mut X11Wm {
         let state = self.xwm.as_mut().expect("XWM callback without an XWM");
         assert_eq!(state.id(), xwm);
@@ -476,11 +561,22 @@ impl XwmHandler for Villain {
 mod tests {
     use super::*;
     use smithay::reexports::{
+        calloop::EventLoop,
         wayland_server::Display,
         x11rb::{connection::Connection, protocol::xproto::*, wrapper::ConnectionExt as _},
     };
     use std::time::{Duration, Instant};
 
+    #[test]
+    fn restart_budget_recovers_after_stability() {
+        let mut r = Recovery::default();
+        for ms in [500, 1000, 2000] {
+            assert_eq!(r.delay(), Some(Duration::from_millis(ms)));
+        }
+        assert_eq!(r.delay(), None);
+        r.ready = Some(Instant::now() - Duration::from_secs(61));
+        assert_eq!(r.delay(), Some(Duration::from_millis(500)));
+    }
     fn pump_until(
         event_loop: &mut EventLoop<'static, Villain>,
         state: &mut Villain,
@@ -538,7 +634,7 @@ mod tests {
             crate::screenshot::SelectionPayload::Png(std::sync::Arc::from([1, 2, 3])),
         );
 
-        init(&mut event_loop, &mut state);
+        init(&mut state);
         pump_until(&mut event_loop, &mut state, |state| {
             state.xwayland_display.is_some()
         });
@@ -604,7 +700,7 @@ mod tests {
         output.change_current_state(Some(mode), None, None, Some((0, 0).into()));
         output.set_preferred(mode);
         state.space.map_output(&output, (0, 0));
-        init(&mut event_loop, &mut state);
+        init(&mut state);
         pump_until(&mut event_loop, &mut state, |state| {
             state.xwayland_display.is_some()
         });
@@ -1343,7 +1439,7 @@ mod tests {
         output.change_current_state(Some(mode), None, None, Some((0, 0).into()));
         output.set_preferred(mode);
         state.space.map_output(&output, (0, 0));
-        init(&mut event_loop, &mut state);
+        init(&mut state);
         pump_until(&mut event_loop, &mut state, |state| {
             state.xwayland_display.is_some()
         });
@@ -1613,7 +1709,7 @@ mod tests {
         output.change_current_state(Some(mode), None, None, Some((0, 0).into()));
         output.set_preferred(mode);
         state.space.map_output(&output, (0, 0));
-        init(&mut event_loop, &mut state);
+        init(&mut state);
         pump_until(&mut event_loop, &mut state, |state| {
             state.xwayland_display.is_some()
         });
