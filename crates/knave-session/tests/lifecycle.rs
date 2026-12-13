@@ -34,13 +34,28 @@ impl Drop for Session {
     }
 }
 
-fn exercise(status: &str, restart: bool, launches: usize, success: bool, secondary: bool) {
+struct Fixture {
+    directory: tempfile::TempDir,
+    user_gtk_settings: std::path::PathBuf,
+    user_settings: &'static str,
+    _bus: Session,
+    session: Session,
+}
+
+impl Fixture {
+    fn root(&self) -> &Path {
+        self.directory.path()
+    }
+}
+
+fn start_fixture(status: &str, restart: bool, secondary: bool) -> Fixture {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let user_gtk = root.join("gtk-4.0");
     fs::create_dir(&user_gtk).unwrap();
     let user_settings = "[Settings]\ngtk-font-name=Sans 13\n";
-    fs::write(user_gtk.join("settings.ini"), user_settings).unwrap();
+    let user_gtk_settings = user_gtk.join("settings.ini");
+    fs::write(&user_gtk_settings, user_settings).unwrap();
     let inherited_dirs = env::join_paths([root.join("system-a"), root.join("system-b")]).unwrap();
     let wrapper = root.join("component");
     // Shell quoting preserves paths containing spaces or apostrophes.
@@ -75,7 +90,7 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool, seconda
         &mut address,
     )
     .unwrap();
-    let mut session = Session(
+    let session = Session(
         Command::new(env::current_exe().unwrap())
             .args(["--ignored", "--exact", "supervisor", "--nocapture"])
             .env("KNAVE_LIFECYCLE_TEST_EXECUTABLE", &wrapper)
@@ -101,6 +116,46 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool, seconda
     if secondary {
         wait_until(|| root.join("bar-secondary-started").exists());
     }
+    Fixture {
+        directory,
+        user_gtk_settings,
+        user_settings,
+        _bus: bus,
+        session,
+    }
+}
+
+fn recorded_pids(root: &Path, log: &str) -> Vec<String> {
+    fs::read_to_string(root.join(log))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn assert_policy_cleaned(fixture: &Fixture) {
+    let policy = fs::read_to_string(fixture.root().join("settings-profile")).unwrap();
+    assert!(
+        !Path::new(&policy).exists(),
+        "session settings policy survived shutdown"
+    );
+    assert!(
+        !Path::new(&policy)
+            .parent()
+            .unwrap()
+            .join("gtk-config")
+            .exists(),
+        "session GTK fallback survived shutdown"
+    );
+    assert_eq!(
+        fs::read_to_string(&fixture.user_gtk_settings).unwrap(),
+        fixture.user_settings
+    );
+}
+
+fn exercise(status: &str, restart: bool, launches: usize, success: bool, secondary: bool) {
+    let mut fixture = start_fixture(status, restart, secondary);
+    let root = fixture.root().to_path_buf();
     if status == "bar-crash" {
         let pid = |role: &str| {
             fs::read_to_string(root.join(format!("{role}-started")))
@@ -121,33 +176,16 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool, seconda
                 assert_eq!(pid("bar"), Some(bar));
             }
         }
-        assert!(session.0.try_wait().unwrap().is_none());
+        assert!(fixture.session.0.try_wait().unwrap().is_none());
         assert_eq!(pid("polkit-agent"), Some(agent));
         assert_eq!(pid("bar-secondary"), Some(secondary_bar));
     }
     fs::write(root.join("quit"), "").unwrap();
-    assert_eq!(session.wait().success(), success);
-    let policy = fs::read_to_string(root.join("settings-profile")).unwrap();
-    assert!(
-        !Path::new(&policy).exists(),
-        "session settings policy survived shutdown"
-    );
-    assert!(
-        !Path::new(&policy)
-            .parent()
-            .unwrap()
-            .join("gtk-config")
-            .exists(),
-        "session GTK fallback survived shutdown"
-    );
-    assert_eq!(
-        fs::read_to_string(user_gtk.join("settings.ini")).unwrap(),
-        user_settings
-    );
-    let compositors = fs::read_to_string(root.join("compositors")).unwrap();
-    assert_eq!(compositors.lines().count(), launches);
+    assert_eq!(fixture.session.wait().success(), success);
+    assert_policy_cleaned(&fixture);
+    assert_eq!(recorded_pids(&root, "compositors").len(), launches);
     assert_eq!(root.join("bar-secondary-started").exists(), secondary);
-    for pid in fs::read_to_string(root.join("shells")).unwrap().lines() {
+    for pid in recorded_pids(&root, "shells") {
         assert!(
             !Path::new(&format!("/proc/{pid}")).exists(),
             "unreaped shell {pid}"
@@ -193,6 +231,49 @@ fn compositor_signal_restarts_on_the_same_stale_socket() {
 #[test]
 fn two_displays_start_two_bars_and_reap_them_on_exit() {
     exercise("0", true, 1, true, true);
+}
+
+#[test]
+fn sighup_stops_session_and_reaps_children() {
+    let mut fixture = start_fixture("0", true, false);
+    let root = fixture.root().to_path_buf();
+    let pids: Vec<_> = recorded_pids(&root, "compositors")
+        .into_iter()
+        .chain(recorded_pids(&root, "shells"))
+        .collect();
+    assert!(!pids.is_empty());
+    assert_eq!(
+        unsafe { libc::kill(fixture.session.0.id() as libc::pid_t, libc::SIGHUP) },
+        0
+    );
+    assert!(fixture.session.wait().success());
+    assert_policy_cleaned(&fixture);
+    for pid in pids {
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "unreaped child {pid} after SIGHUP"
+        );
+    }
+}
+
+#[test]
+fn killed_supervisor_terminates_managed_children_via_pdeathsig() {
+    let mut fixture = start_fixture("0", true, false);
+    let root = fixture.root().to_path_buf();
+    let pids: Vec<_> = recorded_pids(&root, "compositors")
+        .into_iter()
+        .chain(recorded_pids(&root, "shells"))
+        .collect();
+    assert!(!pids.is_empty());
+    assert_eq!(
+        unsafe { libc::kill(fixture.session.0.id() as libc::pid_t, libc::SIGKILL) },
+        0
+    );
+    assert!(!fixture.session.wait().success());
+    wait_until(|| {
+        pids.iter()
+            .all(|pid| !Path::new(&format!("/proc/{pid}")).exists())
+    });
 }
 
 #[test]

@@ -123,6 +123,7 @@ fn supervise(
         Some(settings.profile().to_owned()),
         Some(settings.gtk_config_dirs().to_owned()),
     ));
+    let _slot_guard = SlotGuard(Arc::clone(&slot));
     let (mut compositor, mut display, mut shells) =
         start_components(&config, &runtime, executable, profile, gtk_config_dirs)?;
     let mut started = Instant::now();
@@ -201,7 +202,10 @@ fn supervise(
                     status,
                 });
             };
-            thread::sleep(delay);
+            if wait_restart_delay(delay) {
+                slot.shutdown();
+                return Ok(());
+            }
             let (new_compositor, new_display, new_shells) =
                 start_components(&config, &runtime, executable, profile, gtk_config_dirs)
                     .inspect_err(|_| slot.shutdown())?;
@@ -238,6 +242,14 @@ fn supervise(
         }
         slot.poll(restart);
         thread::sleep(POLL_INTERVAL);
+    }
+}
+
+struct SlotGuard(Arc<AssignmentSlot>);
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        self.0.shutdown();
     }
 }
 
@@ -491,6 +503,7 @@ fn spawn_compositor(
             if config.portal.enabled { "1" } else { "0" },
         )
         .env("XDP_KNAVE_SHELL_BINARY", executable);
+    bind_to_parent_lifetime(&mut command);
     spawn_with_brief_retry(&mut command).map_err(|source| SessionError::Spawn {
         component: "villain".into(),
         source,
@@ -674,6 +687,7 @@ fn shell_command(
     if role == "overview" {
         command.env("KNAVE_OVERVIEW_SERVICE", "1");
     }
+    bind_to_parent_lifetime(&mut command);
     command
 }
 
@@ -740,6 +754,11 @@ fn wait_for_display(
     let deadline = Instant::now() + SOCKET_WAIT;
     let mut discovery_error = None;
     loop {
+        if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+            return Err(SessionError::Process(
+                "shutdown requested during startup".into(),
+            ));
+        }
         if let Some(status) = compositor
             .try_wait()
             .map_err(|error| SessionError::Process(format!("villain wait failed: {error}")))?
@@ -843,6 +862,44 @@ fn restart_delay(count: u32) -> Duration {
     Duration::from_millis(100 * (1_u64 << count.saturating_sub(1).min(4)))
 }
 
+fn wait_restart_delay(delay: Duration) -> bool {
+    let deadline = Instant::now() + delay;
+    loop {
+        if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+            return true;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        thread::sleep(POLL_INTERVAL.min(remaining));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn bind_to_parent_lifetime(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+
+    let parent_pid = unsafe { libc::getpid() };
+    // SAFETY: pre_exec runs between fork and exec; prctl, getppid, and
+    // raise are async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // Close the race where the supervisor exited between fork and prctl.
+            if libc::getppid() != parent_pid {
+                libc::raise(libc::SIGTERM);
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bind_to_parent_lifetime(_command: &mut Command) {}
+
 extern "C" fn request_shutdown(_: i32) {
     SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
 }
@@ -856,6 +913,10 @@ fn install_signal_handlers() {
         );
         libc::signal(
             libc::SIGTERM,
+            request_shutdown as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGHUP,
             request_shutdown as *const () as libc::sighandler_t,
         );
     }
