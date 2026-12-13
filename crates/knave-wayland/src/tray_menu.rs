@@ -274,18 +274,21 @@ pub(super) fn rows(layout: WireLayout) -> zbus::Result<Vec<MenuRow>> {
                     return Ok(None);
                 }
                 let toggle = text(&props, "toggle-type");
-                let checked = props
+                let state = props
                     .get("toggle-state")
                     .and_then(|v| i32::try_from(v).ok())
-                    == Some(1);
+                    .unwrap_or(-1);
                 let label = text(&props, "label")
                     .replace("__", "\0")
                     .replace('_', "")
                     .replace('\0', "_");
-                let label = if toggle.is_empty() {
-                    label
-                } else {
-                    format!("{}  {label}", if checked { "✓" } else { "○" })
+                let label = match (toggle.as_str(), state) {
+                    ("checkmark", 1) => format!("☑  {label}"),
+                    ("checkmark", 0) => format!("☐  {label}"),
+                    ("radio", 1) => format!("◉  {label}"),
+                    ("radio", 0) => format!("○  {label}"),
+                    ("checkmark" | "radio", _) => format!("−  {label}"),
+                    _ => label,
                 };
                 Ok(Some(Row {
                     id,
@@ -913,6 +916,27 @@ mod tests {
             .unwrap()
     }
     #[test]
+    fn menu_distinguishes_toggle_kinds_and_indeterminate_states() {
+        for (kind, state, expected) in [
+            ("radio", 1, "◉  Option"),
+            ("radio", 0, "○  Option"),
+            ("checkmark", 1, "☑  Option"),
+            ("checkmark", 0, "☐  Option"),
+            ("checkmark", -1, "−  Option"),
+            ("unknown", 1, "Option"),
+        ] {
+            let props = HashMap::from([
+                ("label".into(), Value::from("Option").try_into().unwrap()),
+                ("toggle-type".into(), Value::from(kind).try_into().unwrap()),
+                ("toggle-state".into(), OwnedValue::from(state)),
+            ]);
+            let parsed = rows((0, HashMap::new(), vec![child(42, props)])).unwrap();
+            assert_eq!(parsed[0].label, expected);
+            assert_eq!(parsed[0].id, 42);
+        }
+    }
+
+    #[test]
     fn menu_preserves_disabled_checked_and_nested_actions_and_hides_invisible_rows() {
         let mut checked = HashMap::new();
         checked.insert(
@@ -940,7 +964,7 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].id, 7);
-        assert_eq!(parsed[0].label, "✓  Keep _open");
+        assert_eq!(parsed[0].label, "☑  Keep _open");
         assert!(!parsed[0].enabled);
         assert!(parsed[1].submenu);
     }
