@@ -382,6 +382,10 @@ impl Service {
                     return Err(error);
                 }
             }
+            Logout => {
+                desktop(DesktopCommand::Quit).await?;
+                self.model.lock().await.snapshot.open = false;
+            }
             Lock => {
                 desktop(DesktopCommand::Lock).await?;
                 self.model.lock().await.snapshot.open = false;

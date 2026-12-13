@@ -184,6 +184,7 @@ impl QuickSettings {
             1 => Some(QuickSettingsCommand::Suspend),
             2 => Some(QuickSettingsCommand::Reboot),
             3 => Some(QuickSettingsCommand::PowerOff),
+            5 => Some(QuickSettingsCommand::Logout),
             _ => None,
         };
         self.dirty = true;
