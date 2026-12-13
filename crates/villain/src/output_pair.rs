@@ -155,6 +155,7 @@ impl Villain {
                 location,
                 [&outputs.primary, &outputs.secondary]
                     .into_iter()
+                    .filter(|output| !self.is_output_disabled_by_lid(output))
                     .filter_map(|output| self.space.output_geometry(output)),
             ),
             None => None,
@@ -162,20 +163,26 @@ impl Villain {
         clamped.unwrap_or_else(|| clamp_into(location, single))
     }
 
-    pub(crate) fn focus_output_at_pointer(&mut self) {
+    pub(crate) fn focus_output_at(&mut self, location: Point<f64, Logical>) {
         if self.output_pair.is_none()
             || !self.host_focused
-            || self.pointer.is_grabbed()
             || self.keyboard.is_grabbed()
             || self.exclusive_layer_focus().is_some()
         {
             return;
         }
-        if let Some(workspace) = self.workspace_at(self.pointer_location)
+        if let Some(workspace) = self.workspace_at(location)
             && workspace != self.active_workspace
         {
             self.switch_workspace_immediate(workspace);
         }
+    }
+
+    pub(crate) fn focus_output_at_pointer(&mut self) {
+        if self.pointer.is_grabbed() {
+            return;
+        }
+        self.focus_output_at(self.pointer_location);
     }
 }
 

@@ -2609,9 +2609,12 @@ impl Villain {
         None
     }
 
-    fn border_window_at_pointer(&self) -> Option<(Window, Point<i32, smithay::utils::Logical>)> {
+    fn border_window_at(
+        &self,
+        location: Point<f64, smithay::utils::Logical>,
+    ) -> Option<(Window, Point<i32, smithay::utils::Logical>)> {
         let workspace = if self.output_pair.is_some() {
-            self.workspace_at(self.pointer_location)?
+            self.workspace_at(location)?
         } else {
             self.active_workspace
         };
@@ -2629,37 +2632,37 @@ impl Villain {
             if self.output_pair.is_some() && self.workspace_for_window(window) != Some(workspace) {
                 continue;
             }
-            let location = self.space.element_location(window)?;
+            let win_location = self.space.element_location(window)?;
             let rect = layout
                 .iter()
                 .find(|entry| entry.0 == *window && (entry.2 || entry.3 || entry.4))
                 .map(|entry| entry.1)
-                .unwrap_or_else(|| Geometry::new(location, window.geometry().size));
+                .unwrap_or_else(|| Geometry::new(win_location, window.geometry().size));
             let (outer, radii, _, _) = self.input_shape(window, rect);
-            if !rect.to_f64().contains(self.pointer_location)
-                && crate::appearance::rounded_contains(outer, radii, self.pointer_location)
+            if !rect.to_f64().contains(location)
+                && crate::appearance::rounded_contains(outer, radii, location)
             {
-                return Some((window.clone(), location - window.geometry().loc));
+                return Some((window.clone(), win_location - window.geometry().loc));
             }
         }
         None
     }
 
-    fn focus_layer_at_pointer(&mut self) -> bool {
+    fn focus_layer_at(&mut self, location: Point<f64, smithay::utils::Logical>) -> bool {
         if let Some(focus) = self.exclusive_layer_focus() {
             self.focus_layer(focus);
             return true;
         }
         if self.host_focused
-            && let Some((_, _, Some(focus))) = self.layer_under_pointer(true)
+            && let Some((_, _, Some(focus))) = self.layer_at(location, true)
         {
             self.focus_layer(focus);
             return true;
         }
         if self.host_focused
-            && self.input_window_at_pointer().is_none()
-            && self.border_window_at_pointer().is_none()
-            && let Some((_, _, Some(focus))) = self.layer_under_pointer(false)
+            && self.input_window_at(location).is_none()
+            && self.border_window_at(location).is_none()
+            && let Some((_, _, Some(focus))) = self.layer_at(location, false)
         {
             self.focus_layer(focus);
             return true;
@@ -2667,19 +2670,23 @@ impl Villain {
         false
     }
 
-    pub fn focus_window_at_pointer(&mut self) {
-        self.focus_output_at_pointer();
-        if self.focus_layer_at_pointer() {
+    fn focus_layer_at_pointer(&mut self) -> bool {
+        self.focus_layer_at(self.pointer_location)
+    }
+
+    pub(crate) fn focus_window_at(&mut self, location: Point<f64, smithay::utils::Logical>) {
+        self.focus_output_at(location);
+        if self.focus_layer_at(location) {
             return;
         }
-        if self.host_focused && matches!(self.layer_under_pointer(true), Some((_, _, None))) {
+        if self.host_focused && matches!(self.layer_at(location, true), Some((_, _, None))) {
             // A noninteractive panel receives the click, not the obscured window.
             self.restore_active_workspace_focus();
             return;
         }
         let hit = self
-            .input_window_at_pointer()
-            .or_else(|| self.border_window_at_pointer());
+            .input_window_at(location)
+            .or_else(|| self.border_window_at(location));
         let keyboard_surface =
             hit.as_ref()
                 .filter(|_| self.host_focused)
@@ -2730,6 +2737,10 @@ impl Villain {
             let keyboard = self.keyboard.clone();
             keyboard.set_focus(self, keyboard_surface, SERIAL_COUNTER.next_serial());
         }
+    }
+
+    pub fn focus_window_at_pointer(&mut self) {
+        self.focus_window_at(self.pointer_location);
     }
     /// End any drag before focus moves away from its application.
     pub fn release_pointer_buttons(&mut self) {

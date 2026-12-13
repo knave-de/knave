@@ -53,7 +53,78 @@ pub(crate) fn install(
     )?;
     Ok(Some(cleanup))
 }
+fn synthetic_tablet(request: &serde_json::Value) -> smithay::input::tablet::TabletDescriptor {
+    let name = request
+        .get("name")
+        .and_then(|value| value.as_str())
+        .unwrap_or("Harness Tablet");
+    smithay::input::tablet::TabletDescriptor {
+        name: name.into(),
+        usb_id: Some((0x056a, 0x0357)),
+        syspath: None,
+    }
+}
+
+fn synthetic_tool() -> smithay::backend::input::TabletToolDescriptor {
+    smithay::backend::input::TabletToolDescriptor {
+        tool_type: smithay::backend::input::TabletToolType::Pen,
+        hardware_serial: 0x1001,
+        hardware_id_wacom: 0x802,
+        capabilities: smithay::backend::input::TabletToolCapabilities::PRESSURE
+            | smithay::backend::input::TabletToolCapabilities::TILT,
+    }
+}
+
+fn synthetic_axis(request: &serde_json::Value) -> Option<smithay::input::tablet::tool::AxisFrame> {
+    let mut frame = smithay::input::tablet::tool::AxisFrame::new();
+    let mut changed = false;
+    if let Some(pressure) = request.get("pressure").and_then(|value| value.as_f64()) {
+        frame = frame.pressure(pressure.clamp(0.0, 1.0));
+        changed = true;
+    }
+    if let (Some(tx), Some(ty)) = (
+        request.get("tilt_x").and_then(|value| value.as_f64()),
+        request.get("tilt_y").and_then(|value| value.as_f64()),
+    ) {
+        frame = frame.tilt(tx, ty);
+        changed = true;
+    }
+    changed.then_some(frame)
+}
+
+fn required_point(
+    request: &serde_json::Value,
+) -> Result<smithay::utils::Point<f64, smithay::utils::Logical>, String> {
+    let x = request
+        .get("x")
+        .and_then(|value| value.as_f64())
+        .filter(|value| value.is_finite())
+        .ok_or("invalid x")?;
+    let y = request
+        .get("y")
+        .and_then(|value| value.as_f64())
+        .filter(|value| value.is_finite())
+        .ok_or("invalid y")?;
+    Ok((x, y).into())
+}
+
+fn touch_slot(request: &serde_json::Value) -> Result<smithay::backend::input::TouchSlot, String> {
+    let slot = request
+        .get("slot")
+        .and_then(|value| value.as_u64())
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or("invalid touch slot")?;
+    Ok(smithay::backend::input::TouchSlot::from(Some(slot)))
+}
+
 fn apply(state: &mut Villain, request: &serde_json::Value) -> Result<serde_json::Value, String> {
+    use smithay::{
+        backend::input::{
+            ButtonState, InputTime, ProximityState, Switch, SwitchState, TabletToolTipState,
+        },
+        input::tablet::TabletSeatTrait,
+    };
+
     let device = request
         .get("device")
         .and_then(|value| value.as_str())
@@ -61,6 +132,7 @@ fn apply(state: &mut Villain, request: &serde_json::Value) -> Result<serde_json:
     if device.len() > 64 {
         return Err("device ID too long".into());
     }
+    let now = InputTime::from_millis(state.start_time.elapsed().as_millis() as u32);
     match request.get("op").and_then(|value| value.as_str()) {
         Some("begin") => {
             let fingers = request
@@ -72,17 +144,8 @@ fn apply(state: &mut Villain, request: &serde_json::Value) -> Result<serde_json:
             state.swipe_begin(device.into(), fingers, 0);
         }
         Some("update") => {
-            let x = request
-                .get("x")
-                .and_then(|value| value.as_f64())
-                .filter(|value| value.is_finite())
-                .ok_or("invalid x")?;
-            let y = request
-                .get("y")
-                .and_then(|value| value.as_f64())
-                .filter(|value| value.is_finite())
-                .ok_or("invalid y")?;
-            state.swipe_update(device, x, y, 0);
+            let point = required_point(request)?;
+            state.swipe_update(device, point.x, point.y, 0);
         }
         Some("end") => state.swipe_end(
             device,
@@ -93,8 +156,158 @@ fn apply(state: &mut Villain, request: &serde_json::Value) -> Result<serde_json:
             0,
         ),
         Some("remove") => state.swipe_device_removed(device),
+        Some("touch_down") => {
+            if !state.session_lock.active {
+                state.activity();
+                state.handle_touch_down(touch_slot(request)?, required_point(request)?, now);
+            }
+        }
+        Some("touch_motion") => {
+            if !state.session_lock.active {
+                state.activity();
+                state.handle_touch_motion(touch_slot(request)?, required_point(request)?, now);
+            }
+        }
+        Some("touch_up") => {
+            if !state.session_lock.active {
+                state.activity();
+                state.handle_touch_up(touch_slot(request)?, now);
+            }
+        }
+        Some("touch_frame") => {
+            if !state.session_lock.active {
+                state.handle_touch_frame();
+            }
+        }
+        Some("touch_cancel") => {
+            if !state.session_lock.active {
+                state.handle_touch_cancel();
+            }
+        }
+        Some("tablet_add") => state.add_tablet_device(&synthetic_tablet(request)),
+        Some("tablet_remove") => state.remove_tablet_device(&synthetic_tablet(request)),
+        Some("tablet_proximity") => {
+            if !state.session_lock.active {
+                state.activity();
+                let prox = if request
+                    .get("in")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(true)
+                {
+                    ProximityState::In
+                } else {
+                    ProximityState::Out
+                };
+                let location = required_point(request).unwrap_or(state.pointer_location);
+                state.handle_tablet_proximity(
+                    &synthetic_tablet(request),
+                    &synthetic_tool(),
+                    prox,
+                    location,
+                    synthetic_axis(request),
+                    now,
+                );
+            }
+        }
+        Some("tablet_axis") => {
+            if !state.session_lock.active {
+                state.activity();
+                state.handle_tablet_axis(
+                    &synthetic_tablet(request),
+                    &synthetic_tool(),
+                    required_point(request)?,
+                    synthetic_axis(request),
+                    now,
+                );
+            }
+        }
+        Some("tablet_tip") => {
+            if !state.session_lock.active {
+                state.activity();
+                let tip = if request
+                    .get("down")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(true)
+                {
+                    TabletToolTipState::Down
+                } else {
+                    TabletToolTipState::Up
+                };
+                state.handle_tablet_tip(
+                    &synthetic_tablet(request),
+                    &synthetic_tool(),
+                    tip,
+                    required_point(request)?,
+                    synthetic_axis(request),
+                    now,
+                );
+            }
+        }
+        Some("tablet_button") => {
+            if !state.session_lock.active {
+                state.activity();
+                let button = request
+                    .get("button")
+                    .and_then(|value| value.as_u64())
+                    .and_then(|value| u32::try_from(value).ok())
+                    .unwrap_or(0x14b);
+                let bs = if request
+                    .get("pressed")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(true)
+                {
+                    ButtonState::Pressed
+                } else {
+                    ButtonState::Released
+                };
+                let location = required_point(request).unwrap_or(state.pointer_location);
+                state.handle_tablet_button(
+                    &synthetic_tablet(request),
+                    &synthetic_tool(),
+                    button,
+                    bs,
+                    location,
+                    now,
+                );
+            }
+        }
+        Some("mark_internal_output") => {
+            let name = request
+                .get("name")
+                .and_then(|value| value.as_str())
+                .ok_or("missing output name")?;
+            state.mark_internal_output(name);
+        }
+        Some("switch_lid") => {
+            let closed = request
+                .get("closed")
+                .and_then(|value| value.as_bool())
+                .ok_or("missing closed flag")?;
+            state.handle_switch_toggle(
+                Switch::Lid,
+                if closed {
+                    SwitchState::On
+                } else {
+                    SwitchState::Off
+                },
+            );
+        }
+        Some("switch_tablet_mode") => {
+            let enabled = request
+                .get("enabled")
+                .and_then(|value| value.as_bool())
+                .ok_or("missing enabled flag")?;
+            state.handle_switch_toggle(
+                Switch::TabletMode,
+                if enabled {
+                    SwitchState::On
+                } else {
+                    SwitchState::Off
+                },
+            );
+        }
         Some("query") => {}
-        _ => return Err("expected begin/update/end/remove/query".into()),
+        _ => return Err("unsupported gesture test op".into()),
     }
     Ok(serde_json::json!({
         "active_workspace": state.active_workspace + 1,
@@ -111,5 +324,11 @@ fn apply(state: &mut Villain, request: &serde_json::Value) -> Result<serde_json:
             .and_then(|transition| transition.output.as_ref())
             .or_else(|| state.workspace_motion.output())
             .map(smithay::output::Output::name),
+        "lid_closed": state.input_ext.lid_closed,
+        "tablet_mode": state.input_ext.tablet_mode,
+        "session_lock_active": state.session_lock.active,
+        "touch_capability": state.seat.get_touch().is_some(),
+        "tablet_count": state.seat.tablet_seat().count_tablets(),
+        "pointer_location": [state.pointer_location.x, state.pointer_location.y],
     }))
 }

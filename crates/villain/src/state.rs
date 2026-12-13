@@ -139,6 +139,7 @@ pub struct Villain {
     pub keyboard: KeyboardHandle<Self>,
     pub pointer: smithay::input::pointer::PointerHandle<Self>,
     pub(crate) last_pointer_motion_focus: Option<crate::pointer_capture::SurfaceFocus>,
+    pub(crate) input_ext: crate::tablet_touch::InputExtState,
     pub pointer_location: smithay::utils::Point<f64, smithay::utils::Logical>,
     pub cursor: CursorState,
     pub workspaces: Vec<Workspace>,
@@ -227,6 +228,7 @@ impl Villain {
         smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(
             &display_handle,
         );
+        let input_ext = crate::tablet_touch::InputExtState::new(&display_handle);
         Self {
             idle: crate::idle::Idle::new(&display_handle, event_loop.handle()),
             session_lock: crate::session_lock::Lock::new(&display_handle),
@@ -317,6 +319,7 @@ impl Villain {
             keyboard,
             pointer,
             last_pointer_motion_focus: None,
+            input_ext,
             pointer_location: (0.0, 0.0).into(),
             cursor: CursorState::new(),
             workspaces: std::iter::repeat_with(Workspace::default)
@@ -514,6 +517,15 @@ impl SeatHandler for Villain {
 
 impl smithay::input::tablet::TabletSeatHandler for Villain {
     type ToolFocus = smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+
+    fn tablet_tool_image(
+        &mut self,
+        _tool: &smithay::backend::input::TabletToolDescriptor,
+        image: smithay::input::pointer::CursorImageStatus,
+    ) {
+        self.cursor.set_image(image, self.start_time.elapsed());
+        self.request_repaint();
+    }
 }
 
 /// Data attached to each connected client.
