@@ -113,6 +113,7 @@ impl Villain {
             .chain(
                 self.gestures
                     .transition
+                    .as_ref()
                     .map(|transition| transition.source.max(transition.target)),
             )
             .max();

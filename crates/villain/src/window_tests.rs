@@ -558,7 +558,7 @@ border.width = { top = 0, right = 0, bottom = 0, left = 0 }
         inspect(&sender, |s| {
             s.swipe_begin("test".into(), 3, 4);
             s.swipe_update("test", -60.0, 0.0, 5);
-            assert_eq!(s.gestures.transition.unwrap().offset, -240.0);
+            assert_eq!(s.gestures.transition.as_ref().unwrap().offset, -240.0);
             s.swipe_end("test", true, 6);
             assert_eq!(s.active_workspace, 0);
             s.cancel_swipe(7);

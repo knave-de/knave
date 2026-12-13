@@ -15,11 +15,22 @@ struct Track {
 #[derive(Default)]
 pub(crate) struct WorkspaceMotion {
     tracks: Vec<Track>,
+    output: Option<smithay::output::Output>,
     pub(crate) timer: Option<RegistrationToken>,
 }
 impl WorkspaceMotion {
     pub fn active(&self) -> bool {
         !self.tracks.is_empty()
+    }
+    pub(crate) fn clear(&mut self) {
+        self.tracks.clear();
+        self.output = None;
+    }
+    pub(crate) fn output(&self) -> Option<&smithay::output::Output> {
+        self.output.as_ref()
+    }
+    pub(crate) fn matches_output(&self, output: &smithay::output::Output) -> bool {
+        self.active() && self.output.as_ref().is_none_or(|target| target == output)
     }
     pub fn visible(&self, workspace: usize) -> bool {
         self.tracks.iter().any(|track| track.workspace == workspace)
@@ -86,7 +97,7 @@ impl WorkspaceMotion {
             .iter()
             .all(|track| track.offset.sample(now).finished)
         {
-            self.tracks.clear();
+            self.clear();
         }
         changed
     }
@@ -97,8 +108,7 @@ impl Villain {
         self.gestures.visible(workspace) || self.workspace_motion.visible(workspace)
     }
     pub(crate) fn workspace_motion_blocked(&self) -> bool {
-        self.output_pair.is_some()
-            || self.screenshot.intercepting_pointer()
+        self.screenshot.intercepting_pointer()
             || self.pointer.is_grabbed()
             || self.overview_visible
             || self.overview_mapped()
@@ -110,7 +120,7 @@ impl Villain {
     }
     pub(crate) fn cancel_workspace_motion(&mut self) {
         if self.workspace_motion.active() {
-            self.workspace_motion.tracks.clear();
+            self.workspace_motion.clear();
             self.request_repaint();
             self.refresh_pointer_surface(0);
             self.restore_active_workspace_focus();
@@ -138,19 +148,31 @@ impl Villain {
         target: usize,
         direction: Direction,
     ) {
-        if (self.winit.is_none() && self.tty.is_none())
-            || self.workspace_motion_blocked()
-            || self.output_size.w <= 0
-        {
+        if self.winit.is_none() && self.tty.is_none() {
             return;
         }
-        self.workspace_motion.start(
-            source,
-            target,
-            direction,
-            self.output_size.w,
-            Instant::now(),
-        );
+        self.begin_workspace_motion(source, target, direction);
+    }
+    pub(crate) fn begin_workspace_motion(
+        &mut self,
+        source: usize,
+        target: usize,
+        direction: Direction,
+    ) {
+        let output = self.output_for_workspace(target).cloned();
+        let width = output
+            .as_ref()
+            .and_then(|output| self.space.output_geometry(output))
+            .map_or(self.output_size.w, |geometry| geometry.size.w);
+        if self.workspace_motion_blocked() || width <= 0 {
+            return;
+        }
+        if self.workspace_motion.active() && self.workspace_motion.output != output {
+            self.workspace_motion.clear();
+        }
+        self.workspace_motion.output = output;
+        self.workspace_motion
+            .start(source, target, direction, width, Instant::now());
         debug_assert!(self.workspace_motion.tracks.len() <= self.workspaces.len());
         self.refresh_pointer_surface(0);
         self.request_repaint();
@@ -162,9 +184,15 @@ impl Villain {
             return;
         }
         let refresh = self
-            .space
-            .outputs()
-            .next()
+            .workspace_motion
+            .output()
+            .or_else(|| {
+                self.gestures
+                    .transition
+                    .as_ref()
+                    .and_then(|transition| transition.output.as_ref())
+            })
+            .or_else(|| self.space.outputs().next())
             .and_then(|output| output.current_mode())
             .map(|mode| mode.refresh)
             .filter(|refresh| *refresh > 0)
@@ -174,7 +202,13 @@ impl Villain {
             .loop_handle
             .insert_source(Timer::from_duration(interval), move |_, _, state| {
                 let now = Instant::now();
-                let changed = state.workspace_motion.advance(state.active_workspace, now);
+                let active = state
+                    .workspace_motion
+                    .output()
+                    .map_or(state.active_workspace, |output| {
+                        state.workspace_on_output(output)
+                    });
+                let changed = state.workspace_motion.advance(active, now);
                 let swipe_changed = state.advance_swipe_settle(now);
                 if changed || swipe_changed {
                     state.request_repaint();
@@ -192,7 +226,7 @@ impl Villain {
             Ok(timer) => self.workspace_motion.timer = Some(timer),
             Err(error) => {
                 tracing::warn!(%error, "could not schedule workspace motion");
-                self.workspace_motion.tracks.clear();
+                self.workspace_motion.clear();
                 self.stop_swipe_visual();
                 self.refresh_pointer_surface(0);
                 self.restore_active_workspace_focus();
@@ -336,5 +370,90 @@ mod lifecycle_tests {
         assert!(state.workspace_motion.timer.is_none());
         assert_eq!(state.active_workspace, 1);
         state.release_pointer_buttons();
+    }
+
+    #[test]
+    #[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
+    fn two_output_motion_animates_only_switched_output_and_skips_output_focus_switch() {
+        use smithay::{
+            output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+            reexports::{calloop::EventLoop, wayland_server::Display},
+        };
+
+        let mut event_loop = EventLoop::try_new().unwrap();
+        let mut state = Villain::new(
+            &mut event_loop,
+            Display::new().unwrap(),
+            crate::config::RuntimeConfig::load().unwrap(),
+        );
+        let mut make_output = |name: &str, size: (i32, i32), loc: (i32, i32)| {
+            let output = Output::new(
+                name.into(),
+                PhysicalProperties {
+                    size: (0, 0).into(),
+                    subpixel: Subpixel::Unknown,
+                    make: "test".into(),
+                    model: "test".into(),
+                    serial_number: String::new(),
+                },
+            );
+            output.change_current_state(
+                Some(Mode {
+                    size: size.into(),
+                    refresh: 60_000,
+                }),
+                None,
+                Some(Scale::Integer(1)),
+                Some(loc.into()),
+            );
+            state.space.map_output(&output, loc);
+            output
+        };
+        let primary = make_output("left", (1280, 800), (0, 0));
+        let secondary = make_output("right", (960, 600), (1280, 0));
+        state.output_size = (1280, 800).into();
+        state.output_pair = Some(crate::output_pair::OutputPair::new(
+            primary.clone(),
+            secondary.clone(),
+        ));
+
+        state.switch_workspace_immediate(1);
+        assert!(!state.workspace_motion_blocked());
+
+        // Switching secondary from ws2 -> ws3 animates on secondary at 960px width.
+        state.switch_workspace_direction(2, Direction::Next);
+        state.begin_workspace_motion(1, 2, Direction::Next);
+        assert_eq!(state.workspace_motion.output(), Some(&secondary));
+        assert!(state.workspace_motion.matches_output(&secondary));
+        assert!(!state.workspace_motion.matches_output(&primary));
+        assert!(state.output_animating(&secondary));
+        assert!(!state.output_animating(&primary));
+        assert_eq!(state.output_for_workspace(1), Some(&secondary));
+        let scenes = state.workspace_motion.scenes(Instant::now());
+        assert_eq!(scenes[0].0, 2);
+        assert!(
+            (800.0..=960.0).contains(&scenes[0].1),
+            "expected 960px secondary slide, got {scenes:?}"
+        );
+
+        // Focusing primary's already-visible ws1 does not start motion on primary
+        // and keeps secondary's ongoing slide alive until its settle completes.
+        state.switch_workspace(0);
+        assert_eq!(state.active_workspace, 0);
+        assert_eq!(state.workspace_motion.output(), Some(&secondary));
+        assert!(!state.output_animating(&primary));
+        assert!(state.output_animating(&secondary));
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while state.timed_workspace_motion() {
+            assert!(Instant::now() < deadline);
+            event_loop
+                .dispatch(Duration::from_millis(20), &mut state)
+                .unwrap();
+        }
+        assert!(state.workspace_motion.timer.is_none());
+        assert!(state.workspace_motion.output().is_none());
+        assert_eq!(state.workspace_on_output(&primary), 0);
+        assert_eq!(state.workspace_on_output(&secondary), 2);
     }
 }

@@ -89,19 +89,29 @@ enum Owner {
 struct Stream {
     device: String,
     source: usize,
+    output: Option<smithay::output::Output>,
     owner: Owner,
     overview: bool,
     horizontal: bool,
     vertical: bool,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Transition {
     pub source: usize,
     pub target: usize,
+    pub output: Option<smithay::output::Output>,
     pub direction: Direction,
     pub offset: f64,
     target_was_occupied: bool,
     settle: Option<Tween>,
+}
+impl Transition {
+    pub(crate) fn settling(&self) -> bool {
+        self.settle.is_some()
+    }
+    pub(crate) fn matches_output(&self, output: &smithay::output::Output) -> bool {
+        self.output.as_ref().is_none_or(|target| target == output)
+    }
 }
 #[derive(Default)]
 pub(crate) struct Gestures {
@@ -112,11 +122,11 @@ pub(crate) struct Gestures {
 impl Gestures {
     pub fn visible(&self, index: usize) -> bool {
         self.transition
+            .as_ref()
             .is_some_and(|transition| transition.source == index || transition.target == index)
     }
     pub(crate) fn settling(&self) -> bool {
-        self.transition
-            .is_some_and(|transition| transition.settle.is_some())
+        self.transition.as_ref().is_some_and(Transition::settling)
     }
     fn reserved(&self) -> bool {
         self.stream
@@ -127,11 +137,18 @@ impl Gestures {
 
 impl Villain {
     fn swipe_blocked(&self) -> bool {
-        self.output_pair.is_some()
-            || self.screenshot.intercepting_pointer()
+        self.screenshot.intercepting_pointer()
             || self.pointer.is_grabbed()
             || !self.host_focused
             || self.tty.as_ref().is_some_and(|tty| !tty.is_active())
+    }
+    fn swipe_output_size(
+        &self,
+        output: Option<&smithay::output::Output>,
+    ) -> smithay::utils::Size<i32, smithay::utils::Logical> {
+        output
+            .and_then(|output| self.space.output_geometry(output))
+            .map_or(self.output_size, |geometry| geometry.size)
     }
     pub(crate) fn stop_swipe_visual(&mut self) {
         self.gestures.transition_device = None;
@@ -169,14 +186,21 @@ impl Villain {
         }
         let target_disappeared = self.config.workspace.skip_empty
             && self.gestures.reserved()
-            && self.gestures.transition.is_some_and(|transition| {
+            && self.gestures.transition.as_ref().is_some_and(|transition| {
                 transition.target_was_occupied && !self.workspace_occupied(transition.target)
             });
         // Overview can also disappear when the Shell surface is destroyed.
         let mode_changed = self.gestures.stream.as_ref().is_some_and(|stream| {
             matches!(stream.owner, Owner::Reserved(_)) && stream.overview != self.overview_visible
         });
+        let output_changed = self.gestures.stream.as_ref().is_some_and(|stream| {
+            matches!(stream.owner, Owner::Reserved(_))
+                && stream.output.as_ref().is_some_and(|output| {
+                    self.output_for_workspace(self.active_workspace) != Some(output)
+                })
+        });
         if mode_changed
+            || output_changed
             || target_disappeared
             || ((self.gestures.reserved()
                 || self.gestures.transition.is_some()
@@ -237,6 +261,7 @@ impl Villain {
         self.gestures.stream = Some(Stream {
             device,
             source: self.active_workspace,
+            output: self.output_for_workspace(self.active_workspace).cloned(),
             overview: self.overview_visible,
             horizontal,
             vertical,
@@ -248,6 +273,13 @@ impl Villain {
         if !x.is_finite() || !y.is_finite() {
             return;
         }
+        let stream_output = self
+            .gestures
+            .stream
+            .as_ref()
+            .filter(|stream| stream.device == device)
+            .and_then(|stream| stream.output.clone());
+        let width = f64::from(self.swipe_output_size(stream_output.as_ref()).w);
         let Some(stream) = self
             .gestures
             .stream
@@ -265,7 +297,7 @@ impl Villain {
                 },
             ),
             Owner::Reserved(recognizer) => {
-                let offset = recognizer.update(x, y, f64::from(self.output_size.w));
+                let offset = recognizer.update(x, y, width);
                 // The desktop transition replaces the Overview scene. Keep its panes
                 // intact and resolve the destination only on release.
                 if stream.overview || !stream.horizontal {
@@ -273,16 +305,20 @@ impl Villain {
                 }
                 if offset != 0.0 || self.gestures.transition.is_some() {
                     let source = stream.source;
-                    let previous = self.gestures.transition;
+                    let previous = self.gestures.transition.clone();
                     let direction = if offset < 0.0 {
                         Direction::Next
                     } else if offset > 0.0 {
                         Direction::Previous
                     } else {
-                        previous.expect("existing preview at zero offset").direction
+                        previous
+                            .as_ref()
+                            .expect("existing preview at zero offset")
+                            .direction
                     };
                     // Keep the preview stable while windows appear in intervening slots.
                     let target = previous
+                        .as_ref()
                         .filter(|preview| {
                             preview.source == source && preview.direction == direction
                         })
@@ -300,9 +336,11 @@ impl Villain {
                     self.gestures.transition = Some(Transition {
                         source,
                         target,
+                        output: stream_output,
                         direction,
                         offset,
                         target_was_occupied: previous
+                            .as_ref()
                             .filter(|preview| {
                                 preview.source == source && preview.direction == direction
                             })
@@ -339,9 +377,10 @@ impl Villain {
                 },
             ),
             Owner::Reserved(recognizer) => {
+                let size = self.swipe_output_size(stream.output.as_ref());
                 if stream.vertical
                     && let Some(visible) =
-                        recognizer.overview_visibility(f64::from(self.output_size.h), cancelled)
+                        recognizer.overview_visibility(f64::from(size.h), cancelled)
                 {
                     self.set_overview_visible(visible);
                     return;
@@ -349,7 +388,7 @@ impl Villain {
                 if !stream.horizontal {
                     return;
                 }
-                let width = f64::from(self.output_size.w);
+                let width = f64::from(size.w);
                 let commit = recognizer.commits(width, cancelled);
                 if stream.overview {
                     if commit {
@@ -427,7 +466,7 @@ mod tests {
         assert!(state.gestures.transition.is_none());
         state.swipe_update("pad", -100.0, 0.0, 4);
         assert_eq!(state.active_workspace, 0);
-        assert_eq!(state.gestures.transition.unwrap().offset, -400.0);
+        assert_eq!(state.gestures.transition.as_ref().unwrap().offset, -400.0);
         state.swipe_end("pad", false, 5);
         assert_eq!(state.active_workspace, 1);
         assert!(state.workspace_motion.timer.is_some());
@@ -553,5 +592,112 @@ mod tests {
         let mut diagonal = Recognizer::default();
         assert_eq!(diagonal.update(10.0, 10.0, 1000.0), 0.0);
         assert_eq!(diagonal.update(5.0, 0.0, 1000.0), 60.0);
+    }
+
+    #[test]
+    #[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
+    fn two_output_swipes_target_only_the_focused_output() {
+        use smithay::{
+            output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+            reexports::{calloop::EventLoop, wayland_server::Display},
+        };
+
+        let mut event_loop = EventLoop::try_new().unwrap();
+        let mut state = Villain::new(
+            &mut event_loop,
+            Display::new().unwrap(),
+            crate::config::RuntimeConfig::load().unwrap(),
+        );
+        let mut make_output = |name: &str, size: (i32, i32), loc: (i32, i32)| {
+            let output = Output::new(
+                name.into(),
+                PhysicalProperties {
+                    size: (0, 0).into(),
+                    subpixel: Subpixel::Unknown,
+                    make: "test".into(),
+                    model: "test".into(),
+                    serial_number: String::new(),
+                },
+            );
+            output.change_current_state(
+                Some(Mode {
+                    size: size.into(),
+                    refresh: 60_000,
+                }),
+                None,
+                Some(Scale::Integer(1)),
+                Some(loc.into()),
+            );
+            state.space.map_output(&output, loc);
+            output
+        };
+        let primary = make_output("left", (1280, 800), (0, 0));
+        let secondary = make_output("right", (960, 600), (1280, 0));
+        state.output_size = (1280, 800).into();
+        state.output_pair = Some(crate::output_pair::OutputPair::new(
+            primary.clone(),
+            secondary.clone(),
+        ));
+
+        // Focus secondary (workspace index 1 -> ws2); primary displays ws1 (index 0).
+        state.switch_workspace_immediate(1);
+        assert!(!state.swipe_blocked());
+
+        // -60.0 produces -240px = 25% of secondary's 960px width (would fail on 1280px).
+        state.swipe_begin("pad".into(), 3, 1);
+        state.swipe_update("pad", -60.0, 0.0, 2);
+        let preview = state
+            .gestures
+            .transition
+            .as_ref()
+            .expect("secondary swipe transition");
+        assert_eq!(preview.source, 1);
+        assert_eq!(preview.target, 2);
+        assert_eq!(preview.offset, -240.0);
+        assert_eq!(preview.output.as_ref(), Some(&secondary));
+        assert!(preview.matches_output(&secondary));
+        assert!(!preview.matches_output(&primary));
+        assert_eq!(state.output_for_workspace(2), Some(&secondary));
+
+        state.swipe_end("pad", false, 3);
+        assert_eq!(state.active_workspace, 2);
+        assert_eq!(state.workspace_on_output(&primary), 0);
+        assert_eq!(state.workspace_on_output(&secondary), 2);
+        assert!(state.output_animating(&secondary));
+        assert!(!state.output_animating(&primary));
+        assert_eq!(state.output_for_workspace(1), Some(&secondary));
+        assert!(state.workspace_motion.timer.is_some());
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while state.gestures.transition.is_some() {
+            assert!(Instant::now() < deadline);
+            event_loop
+                .dispatch(Duration::from_millis(20), &mut state)
+                .unwrap();
+        }
+        assert!(state.workspace_motion.timer.is_none());
+        assert!(!state.output_animating(&secondary));
+
+        // Vertical swipe up/down opens/closes Overview using secondary's 600px height:
+        // -38.0 -> 152px >= 25% of 600px (150px), whereas 25% of 800px is 200px.
+        state.swipe_begin("pad".into(), 3, 4);
+        state.swipe_update("pad", 0.0, -38.0, 5);
+        state.swipe_end("pad", false, 6);
+        assert!(state.overview_visible);
+
+        // Horizontal swipe while Overview is open on secondary switches on release,
+        // skipping primary's ws1 when swiping Previous from ws3.
+        state.swipe_begin("pad".into(), 3, 7);
+        state.swipe_update("pad", 60.0, 0.0, 8);
+        assert!(state.gestures.transition.is_none());
+        state.swipe_end("pad", false, 9);
+        assert_eq!(state.active_workspace, 1);
+        assert_eq!(state.workspace_on_output(&secondary), 1);
+        assert_eq!(state.workspace_on_output(&primary), 0);
+
+        state.swipe_begin("pad".into(), 3, 10);
+        state.swipe_update("pad", 0.0, 38.0, 11);
+        state.swipe_end("pad", false, 12);
+        assert!(!state.overview_visible);
     }
 }
