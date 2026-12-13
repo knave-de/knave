@@ -260,6 +260,10 @@ impl Villain {
                     .config
                     .reload()
                     .map_err(|error| DispatchError::Config(error.to_string()))?;
+                if config.keyboard != self.config.keyboard {
+                    self.apply_keyboard(&config.keyboard)
+                        .map_err(DispatchError::Config)?;
+                }
                 let output_scale_changed = self.config.output_scale != config.output_scale;
                 self.cancel_swipe(0);
                 self.cancel_workspace_motion();

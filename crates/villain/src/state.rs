@@ -410,6 +410,30 @@ impl Villain {
         }
     }
 
+    pub(crate) fn apply_keyboard(
+        &mut self,
+        next: &knave_config::KeyboardConfig,
+    ) -> Result<(), String> {
+        let old = &self.config.keyboard;
+        let keyboard = self.keyboard.clone();
+        if old.layout != next.layout || old.variant != next.variant || old.options != next.options {
+            crate::virtual_keyboard::restore_seat_keymap(self);
+            keyboard
+                .set_xkb_config(
+                    self,
+                    smithay::input::keyboard::XkbConfig {
+                        layout: &next.layout,
+                        variant: &next.variant,
+                        options: (!next.options.is_empty()).then(|| next.options.clone()),
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| format!("invalid keyboard map: {e}"))?;
+        }
+        keyboard.change_repeat_info(next.repeat_rate.into(), next.repeat_delay_ms.into());
+        Ok(())
+    }
+
     /// Called after each batch of input, Wayland, IPC, DRM, or timer events.
     pub fn render_if_needed(&mut self) {
         // DRM outputs keep per-CRTC damage beyond the shared repaint flag.

@@ -53,6 +53,14 @@ predefined = 1
 # Opt in to skipping empty slots for next/previous shortcuts and workspace swipes.
 skip_empty = false
 
+[compositor.keyboard]
+# Example: layout = "us,de", variant = ",nodeadkeys", options = "grp:alt_shift_toggle"
+layout = ""
+variant = ""
+options = ""
+repeat_delay_ms = 200
+repeat_rate = 25
+
 [compositor.input]
 tap_to_click = true
 natural_scroll = true

@@ -130,6 +130,27 @@ impl FocusCycleOrder {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct KeyboardConfig {
+    pub layout: String,
+    pub variant: String,
+    pub options: String,
+    pub repeat_delay_ms: u16,
+    pub repeat_rate: u16,
+}
+impl Default for KeyboardConfig {
+    fn default() -> Self {
+        Self {
+            layout: String::new(),
+            variant: String::new(),
+            options: String::new(),
+            repeat_delay_ms: 200,
+            repeat_rate: 25,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CompositorInputConfig {
     #[serde(default = "default_true")]
     pub tap_to_click: bool,
@@ -381,6 +402,8 @@ pub struct CompositorConfig {
     #[serde(default)]
     pub environment_file: Option<String>,
     #[serde(default)]
+    pub keyboard: KeyboardConfig,
+    #[serde(default)]
     pub input: CompositorInputConfig,
     /// Per-device overrides, matched by name and applied in order.
     #[serde(default)]
@@ -430,6 +453,7 @@ impl Default for CompositorConfig {
             focus_cycle_order: default_focus_cycle_order(),
             switch_to_new_window_workspace: default_switch_to_new_window_workspace(),
             environment_file: None,
+            keyboard: KeyboardConfig::default(),
             input: CompositorInputConfig::default(),
             device: Vec::new(),
             bind: Vec::new(),
@@ -669,6 +693,29 @@ impl Config {
         if self.session.startup.len() > 64 {
             return Err(ConfigError::Invalid(
                 "session.startup must contain at most 64 commands".into(),
+            ));
+        }
+        let keyboard = &self.compositor.keyboard;
+        if keyboard.repeat_rate > 200 || keyboard.repeat_delay_ms > 5000 {
+            return Err(ConfigError::Invalid(
+                "keyboard repeat_rate must be 0–200 and repeat_delay_ms 0–5000".into(),
+            ));
+        }
+        if [&keyboard.layout, &keyboard.variant, &keyboard.options]
+            .iter()
+            .any(|s| s.len() > 1024 || s.chars().any(char::is_control))
+        {
+            return Err(ConfigError::Invalid(
+                "keyboard XKB fields must be at most 1024 bytes without control characters".into(),
+            ));
+        }
+        if !keyboard.layout.is_empty()
+            && (keyboard.layout.split(',').any(str::is_empty)
+                || keyboard.layout.split(',').count() > 4
+                || keyboard.variant.split(',').count() > keyboard.layout.split(',').count())
+        {
+            return Err(ConfigError::Invalid(
+                "expected one to four keyboard layouts and at most one variant per layout".into(),
             ));
         }
         for (index, startup) in self.session.startup.iter().enumerate() {
@@ -1216,6 +1263,16 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
         "appearance",
         appearance.as_table(),
     );
+    if config.compositor.keyboard != previous.compositor.keyboard {
+        let k = &config.compositor.keyboard;
+        let mut table = Table::new();
+        table["layout"] = value(k.layout.clone());
+        table["variant"] = value(k.variant.clone());
+        table["options"] = value(k.options.clone());
+        table["repeat_rate"] = value(i64::from(k.repeat_rate));
+        table["repeat_delay_ms"] = value(i64::from(k.repeat_delay_ms));
+        merge_known_table(&mut document["compositor"], "keyboard", &table);
+    }
     let mut workspace = Table::new();
     workspace["skip_empty"] = value(config.compositor.workspace.skip_empty);
     workspace["predefined"] = value(i64::from(config.compositor.workspace.predefined));
@@ -1567,6 +1624,38 @@ mod tests {
             );
             assert!(document.source().contains("unknown_layout_option = 42"));
         }
+    }
+
+    #[test]
+    fn keyboard_settings_round_trip_and_keep_unknown_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "[compositor.keyboard]\nextra = 42\n").unwrap();
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        let mut config = doc.config().clone();
+        assert_eq!(config.compositor.keyboard, KeyboardConfig::default());
+        config.compositor.keyboard = KeyboardConfig {
+            layout: "us,de".into(),
+            variant: ",nodeadkeys".into(),
+            options: "grp:alt_shift_toggle".into(),
+            repeat_rate: 0,
+            repeat_delay_ms: 350,
+        };
+        doc.write(config.clone()).unwrap();
+        assert_eq!(
+            ConfigDocument::load(&path)
+                .unwrap()
+                .config()
+                .compositor
+                .keyboard,
+            config.compositor.keyboard
+        );
+        assert!(doc.source().contains("extra = 42"));
+        config.compositor.keyboard.repeat_rate = 201;
+        assert!(doc.write(config.clone()).is_err());
+        config.compositor.keyboard.repeat_rate = 25;
+        config.compositor.keyboard.layout = "us,,de".into();
+        assert!(doc.write(config).is_err());
     }
 
     #[test]

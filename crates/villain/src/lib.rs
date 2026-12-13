@@ -75,6 +75,11 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Result<(), Box<dyn std::er
     let mut state = Villain::new(&mut event_loop, display, config);
     let _socket_cleanup = session::SocketCleanup::new(&state.socket_name);
     state.owns_session = direct;
+    let requested = std::mem::take(&mut state.config.keyboard);
+    match state.apply_keyboard(&requested) {
+        Ok(()) => state.config.keyboard = requested,
+        Err(error) => tracing::warn!(%error,"using default keyboard"),
+    }
     state.arm_idle();
     session::prepare_environment(&mut state);
     xwayland::init(&mut event_loop, &mut state);

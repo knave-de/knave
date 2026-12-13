@@ -45,6 +45,7 @@ pub struct RuntimeConfig {
     pub(crate) theme_focused_shadows: Vec<knave_config::appearance::Shadow>,
     pub(crate) theme_focused_outline: Option<knave_config::appearance::EdgeColors>,
     pub(crate) decoration_palette: crate::appearance::palette::DecorationPalette,
+    pub keyboard: knave_config::KeyboardConfig,
     pub input: InputConfig,
     /// Ordered `[[compositor.device]]` rules; later matches override earlier ones.
     pub devices: Vec<knave_config::CompositorDeviceConfig>,
@@ -240,6 +241,7 @@ impl RuntimeConfig {
                 document.config(),
             )
             .map_err(ConfigError)?,
+            keyboard: compositor.keyboard.clone(),
             input: InputConfig {
                 tap_to_click: compositor.input.tap_to_click,
                 natural_scroll: compositor.input.natural_scroll,
