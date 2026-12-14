@@ -72,21 +72,27 @@ impl Worker {
         let mut catalog: Option<Option<Catalog>> = None;
         let mut lookup = None;
         Self::start_with(waker, move |app_id| {
-            let catalog = catalog.get_or_insert_with(|| Catalog::load().ok());
-            let icon = catalog
-                .as_ref()
-                .and_then(|catalog| catalog.running_icon(app_id).map(str::to_owned));
-            let lookup = lookup.get_or_insert_with(IconLookup::from_process);
-            icon_candidates(icon.as_deref())
-                .iter()
-                .find_map(|name| load(lookup, name))
-                .or_else(|| Some(generic_icon()))
+            if let Some(image) = resolve_specific_icon(&mut catalog, &mut lookup, app_id) {
+                return (Some(image), true);
+            }
+            // Reload desktop entries and icon themes on a miss so newly installed apps
+            // pick up their icon on next focus without restarting the session.
+            catalog = Some(Catalog::load().ok());
+            lookup = Some(IconLookup::from_process());
+            if let Some(image) = resolve_specific_icon(&mut catalog, &mut lookup, app_id) {
+                return (Some(image), true);
+            }
+            let lookup_ref = lookup.get_or_insert_with(IconLookup::from_process);
+            (
+                load(lookup_ref, FALLBACK).or_else(|| Some(generic_icon())),
+                false,
+            )
         })
     }
 
     fn start_with(
         waker: Waker,
-        mut resolve: impl FnMut(&str) -> Option<UiImage> + Send + 'static,
+        mut resolve: impl FnMut(&str) -> (Option<UiImage>, bool) + Send + 'static,
     ) -> Self {
         let (jobs, receiver) = mpsc::sync_channel::<Request>(QUEUE);
         let result = Arc::new(Mutex::new(Completion::default()));
@@ -108,7 +114,7 @@ impl Worker {
                 let image = if let Some(image) = cache.get(&request.app_id) {
                     image.clone()
                 } else {
-                    let image = resolve(&request.app_id);
+                    let (image, cacheable) = resolve(&request.app_id);
                     if active_token.load(Ordering::Acquire) != request.token {
                         let completion = results.lock().unwrap_or_else(PoisonError::into_inner);
                         if completion.closed {
@@ -117,13 +123,15 @@ impl Worker {
                         waker.wake();
                         continue;
                     }
-                    while order.len() >= CACHE {
-                        if let Some(oldest) = order.pop_front() {
-                            cache.remove(&oldest);
+                    if cacheable && image.is_some() {
+                        while order.len() >= CACHE {
+                            if let Some(oldest) = order.pop_front() {
+                                cache.remove(&oldest);
+                            }
                         }
+                        order.push_back(request.app_id.clone());
+                        cache.insert(request.app_id.clone(), image.clone());
                     }
-                    order.push_back(request.app_id.clone());
-                    cache.insert(request.app_id.clone(), image.clone());
                     image
                 };
                 if active_token.load(Ordering::Acquire) != request.token {
@@ -192,6 +200,20 @@ impl Drop for Worker {
     }
 }
 
+fn resolve_specific_icon(
+    catalog: &mut Option<Option<Catalog>>,
+    lookup: &mut Option<IconLookup>,
+    app_id: &str,
+) -> Option<UiImage> {
+    let catalog_ref = catalog.get_or_insert_with(|| Catalog::load().ok());
+    let icon = catalog_ref
+        .as_ref()
+        .and_then(|catalog| catalog.running_icon(app_id).map(str::to_owned))
+        .filter(|name| !name.is_empty() && name != FALLBACK)?;
+    let lookup_ref = lookup.get_or_insert_with(IconLookup::from_process);
+    load(lookup_ref, &icon)
+}
+
 fn load(lookup: &mut IconLookup, name: &str) -> Option<UiImage> {
     match lookup.load(name, ICON_SIZE) {
         Ok(Some(icon)) => UiImage::from_rgba(icon.width, icon.height, icon.rgba),
@@ -203,6 +225,7 @@ fn load(lookup: &mut IconLookup, name: &str) -> Option<UiImage> {
     }
 }
 
+#[cfg(test)]
 fn icon_candidates(name: Option<&str>) -> Vec<String> {
     match name.filter(|name| !name.is_empty()) {
         Some(name) if name != FALLBACK => vec![name.to_owned(), FALLBACK.to_owned()],
@@ -329,7 +352,7 @@ mod tests {
         let mut worker = Worker::start_with(Waker::new(wake), move |app_id| {
             started.send(app_id.to_owned()).unwrap();
             blocked.recv().unwrap();
-            Some(generic_icon())
+            (Some(generic_icon()), false)
         });
         worker.cancel_before(1);
         assert!(worker.submit(Request {
@@ -371,5 +394,56 @@ mod tests {
         assert_eq!(icon_candidates(Some("")), vec![FALLBACK.to_owned()]);
         let fallback = generic_icon();
         assert_eq!((fallback.width(), fallback.height()), (48, 48));
+    }
+
+    #[test]
+    fn fallback_misses_are_not_cached_while_resolved_app_icons_are_cached() {
+        use std::{
+            sync::atomic::{AtomicUsize, Ordering},
+            time::{Duration, Instant},
+        };
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let (wake, wakes) = super::super::channel::sync_channel(8);
+        let worker = Worker::start_with(Waker::new(wake), move |app_id| {
+            let attempt = calls_ref.fetch_add(1, Ordering::AcqRel);
+            if app_id == "de.knave.Welcome" && attempt == 0 {
+                (Some(generic_icon()), false)
+            } else {
+                let mut pixels = vec![0; 16 * 16 * 4];
+                pixels[3] = 255;
+                (UiImage::from_rgba(16, 16, pixels), true)
+            }
+        });
+
+        for token in 1..=3u64 {
+            worker.cancel_before(token);
+            assert!(worker.submit(Request {
+                token,
+                app_id: "de.knave.Welcome".into(),
+            }));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while wakes.try_recv().is_err() {
+                assert!(Instant::now() < deadline, "timed out waiting for wake");
+                thread::sleep(Duration::from_millis(5));
+            }
+            let result = worker.take().expect("result after wake");
+            assert_eq!(result.token, token);
+            if token == 1 {
+                assert_eq!(
+                    result.image.as_ref().map(|img| (img.width(), img.height())),
+                    Some((48, 48))
+                );
+            } else {
+                assert_eq!(
+                    result.image.as_ref().map(|img| (img.width(), img.height())),
+                    Some((16, 16))
+                );
+            }
+        }
+        // Attempt 0 returned uncacheable fallback; attempt 1 resolved & cached 16x16;
+        // token 3 reused the cache without calling the resolver a third time.
+        assert_eq!(calls.load(Ordering::Acquire), 2);
     }
 }
