@@ -1,16 +1,7 @@
 # Desktop test harness
 
 For testing binaries from a feature worktree, invoke `scripts/desktop-harness.py`
-from that worktree so it selects `knave` from that worktree's `target/`. The legacy
-[development workflow](dev-workflow.md) describes the pre-monorepo bundle flow
-and is being replaced in phase 1. `start --bundle /absolute/bundle` selected
-frozen artifacts instead of mutable workspace targets and added a private
-portal activation/Settings check; `portal-check` repeats that assertion. This
-private bus never imports environment into the host user manager. Ordinary
-workspace mode below retains its existing portal-disabled behavior.
-
-Use `scripts/desktop-harness.py` for feature verification and recorded demos.
-It runs the workspace binaries in a private Xvfb/Winit desktop with software
+from that worktree. It selects `knave` from that worktree's `target/` and runs the workspace binaries in a private Xvfb/Winit desktop with software
 rendering, isolated runtime/configuration and D-Bus. It never changes your normal
 desktop configuration. Direct TTY/DRM, physical devices, hardware acceleration,
 and portal activation need separate testing.
@@ -31,9 +22,8 @@ build or select installed copies from PATH:
 cargo build --workspace --release --locked
 ```
 
-Use `start --profile debug` to select the worktree's debug artifacts. Execute
-desktop commands outside the Codex filesystem/network sandbox, with the normal
-escalation mechanism. Python 3.11 or newer is required.
+Use `start --profile debug` to select the worktree's debug artifacts.
+Python 3.11 or newer is required.
 
 ## Agent workflow
 
@@ -147,48 +137,6 @@ The harness removes inherited test flags; ordinary starts never enable it.
 `query` reports active workspace and current visual displacement; `remove`
 simulates device removal. An optional `device` identifies an input stream.
 This is test transport, not a desktop IPC/knavectl action.
-
-After the standard `knave-dev test BUNDLE`, run the frozen feature runner:
-
-```sh
-python3 BUNDLE/tools/desktop-gesture-smoke.py --bundle BUNDLE --run /tmp/swipe-demo-001
-```
-
-It asserts pre-release displacement, both rendered workspace colors, stationary
-panels, commit/snap-back/cancellation, reversal and dynamic-tail navigation, device isolation,
-screenshot interruption, reload/disable/error handling, and bounded resource
-counts. It saves screenshots, JSON assertions and an MP4 and stops its session.
-Protocol tests additionally assert complete client streams and reserved stream
-suppression. Synthetic delivery does not verify touchpad/libinput routing.
-
-Pass `--skip-empty` to the frozen `desktop-gesture-smoke.py` runner to test the
-optional `[compositor.workspace] skip_empty` policy. It populates workspaces
-1, 4 and 7 and asserts shortcut/swipe skipping, forward tail growth, no wrapping,
-translated pixels in both directions, minimized-only occupancy, direct empty selection, reload
-validation, target destruction and the single/all-empty cases. It records
-`workspace-skip-empty-demo.mp4` and restores two occupied slots for idle, normal
-and cancellation-stress resource samples. Run the ordinary mode as well to
-check that the default sequential behavior stays intact.
-
-## Configurable charge-limit controls
-
-After the standard bundle test, run the frozen charge-limit smoke runner:
-
-```sh
-python3 BUNDLE/tools/desktop-charge-limit-smoke.py --bundle BUNDLE --run /tmp/charge-limit-demo
-```
-
-It exercises the native slider and transport against a private Quick Settings
-service, including several custom percentages, delayed replies, cancellation and
-mismatched driver readback. The fixture never writes host battery settings.
-Backend tests separately use a private UPower bus and temporary threshold files to
-verify preset-disable ordering and custom writes. Screenshots, an MP4, assertions
-and process resource samples are retained in the run directory. Firmware
-enforcement and real Polkit authentication require physical-device review.
-
-Workspace runs require only `target/PROFILE/knave`; all desktop process modes
-use that executable. Pre-monorepo bundles require their original tooling and
-are not a validation path for single-executable builds.
 
 ## Native file drag-and-drop
 

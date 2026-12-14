@@ -113,10 +113,7 @@ installed binaries or skip a consumer. Report the identity and evidence of what
 was tested. Use the dedicated-account TTY path for human hardware review; do not
 install development binaries into the contributor's normal desktop implicitly.
 
-The former `knave-dev` bundle workflow is pre-monorepo tooling. Until monorepo
-tooling lands in phase 1, prepare a handoff by building from the worktree and
-reporting the worktree path and commit; do not claim the managed bundle steps
-were used.
+Prepare a handoff by building from the worktree and reporting its path and commit.
 
 The development CLI creates workspaces and builds; it does not choose agent
 providers or spawn agents. When agents are explicitly delegated, use only the
@@ -270,4 +267,4 @@ component ownership separate from executable packaging. Owned children launch
 the same executable, never a separately installed component binary.
 `knave-desktop-api` contains private coordinated-build messages, not a public
 Rust/wire API. External control uses the documented `knave` CLI; standard
-Wayland/D-Bus interfaces remain public. See ADR 0017.
+Wayland/D-Bus interfaces remain public. See [desktop IPC](docs/architecture/component-boundaries.md#desktop-ipc).

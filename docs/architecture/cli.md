@@ -72,6 +72,9 @@ If multiple sessions are live, set `WAYLAND_DISPLAY` or `KNAVE_SOCKET` to select
 | `knave dispatch exec <program> [args...]` | Spawn a compositor-managed process. |
 | `knave dispatch quit` | Ask the compositor to shut down. |
 
+Run `knave dispatch screenshot region clipboard` to select a region and copy
+it. Use `output` for the focused display or `window` for the focused window.
+
 The `dispatch reload` spelling remains accepted as an explicit dispatch form;
 `knave reload` is the short form. Unknown commands, missing arguments, trailing arguments for fixed-arity commands,
 invalid numeric IDs, and workspace IDs outside 1-10 return a non-zero exit status
