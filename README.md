@@ -4,7 +4,7 @@ Knave is a Linux desktop environment with automatic window tiling and a visual
 Overview. Open apps side by side, switch workspaces, and manage windows from
 Overview. Use Knave Settings to make the desktop your own.
 
-[![Knave Overview showing tiled windows and hover controls](docs/media/knave-desktop.png)](docs/media/knave-desktop.mp4)
+[![Notes and Knave Settings tiled in Overview, with window controls visible](docs/media/knave-desktop.png)](docs/media/knave-desktop.mp4)
 
 [Watch the desktop tour](docs/media/knave-desktop.mp4) · [Visit the Knave website](https://knave-de.github.io/)
 
