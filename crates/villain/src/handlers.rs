@@ -961,7 +961,7 @@ impl smithay::wayland::shell::xdg::decoration::XdgDecorationHandler for Villain 
     }
 }
 
-type DecorationMode = smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
+type DecorationMode = crate::workspaces::DecorationMode;
 
 impl Villain {
     fn set_decoration_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {

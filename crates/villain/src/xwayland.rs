@@ -331,7 +331,10 @@ impl XwmHandler for Villain {
             && let Some(managed) = self.window_for_x11_surface(&window)
         {
             if let Some(mut geometry) = self.floating_geometry(&managed) {
-                let titlebar_height = if crate::workspaces::has_compositor_titlebar(&managed) {
+                let titlebar_height = if crate::workspaces::has_compositor_titlebar(
+                    &managed,
+                    self.config.titlebar.enabled,
+                ) {
                     crate::workspaces::TITLEBAR_HEIGHT
                 } else {
                     0
@@ -1417,7 +1420,12 @@ mod tests {
             .unwrap();
         (
             client,
-            crate::workspaces::titlebar_rect(window, client, fullscreen),
+            crate::workspaces::titlebar_rect(
+                window,
+                client,
+                fullscreen,
+                state.config.titlebar.enabled,
+            ),
         )
     }
 

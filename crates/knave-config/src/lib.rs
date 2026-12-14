@@ -23,6 +23,28 @@ pub mod wallpaper;
 pub use appearance::WindowAppearance;
 pub use wallpaper::{DataDirectories, EffectiveWallpaper, WallpaperSource};
 
+pub const GTK_BUTTON_LAYOUT_STANDARD: &str = ":minimize,maximize,close";
+pub const GTK_BUTTON_LAYOUT_NONE: &str = ":";
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WindowControlsPolicy {
+    #[default]
+    Auto,
+    Standard,
+    None,
+}
+
+impl WindowControlsPolicy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Standard => "standard",
+            Self::None => "none",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 #[derive(Default)]
@@ -39,6 +61,8 @@ pub struct SessionConfig {
     pub backend: SessionBackend,
     #[serde(default = "default_true")]
     pub restart_on_failure: bool,
+    #[serde(default)]
+    pub window_controls: WindowControlsPolicy,
     #[serde(default)]
     pub startup: Vec<StartupCommand>,
 }
@@ -59,6 +83,7 @@ impl Default for SessionConfig {
         Self {
             backend: SessionBackend::default(),
             restart_on_failure: true,
+            window_controls: WindowControlsPolicy::default(),
             startup: Vec::new(),
         }
     }
@@ -379,6 +404,18 @@ impl Default for CompositorWorkspaceConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct TitlebarConfig {
+    pub enabled: bool,
+}
+
+impl Default for TitlebarConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct CompositorConfig {
     /// Logical-to-buffer output scale. Villain rounds to the nearest 1/120.
@@ -392,6 +429,8 @@ pub struct CompositorConfig {
     pub gesture: gesture::GestureConfig,
     #[serde(default)]
     pub appearance: WindowAppearance,
+    #[serde(default)]
+    pub titlebar: TitlebarConfig,
     #[serde(default = "default_locked_power_off_seconds")]
     pub locked_power_off_seconds: u32,
     #[serde(default = "default_idle_lock_seconds")]
@@ -453,6 +492,7 @@ impl Default for CompositorConfig {
             window_rules: WindowRulesConfig::default(),
             gesture: gesture::GestureConfig::default(),
             appearance: WindowAppearance::default(),
+            titlebar: TitlebarConfig::default(),
             idle_lock_seconds: default_idle_lock_seconds(),
             locked_power_off_seconds: default_locked_power_off_seconds(),
             master_percent: default_master_percent(),
@@ -667,6 +707,20 @@ pub struct Config {
 }
 
 impl Config {
+    pub fn effective_gtk_button_layout(&self) -> &'static str {
+        match self.session.window_controls {
+            WindowControlsPolicy::Auto => {
+                if self.compositor.titlebar.enabled {
+                    GTK_BUTTON_LAYOUT_STANDARD
+                } else {
+                    GTK_BUTTON_LAYOUT_NONE
+                }
+            }
+            WindowControlsPolicy::Standard => GTK_BUTTON_LAYOUT_STANDARD,
+            WindowControlsPolicy::None => GTK_BUTTON_LAYOUT_NONE,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.appearance.theme_name.is_empty()
             || !self
@@ -1297,6 +1351,9 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
         table["repeat_delay_ms"] = value(i64::from(k.repeat_delay_ms));
         merge_known_table(&mut document["compositor"], "keyboard", &table);
     }
+    let mut titlebar = Table::new();
+    titlebar["enabled"] = value(config.compositor.titlebar.enabled);
+    merge_known_table(&mut document["compositor"], "titlebar", &titlebar);
     let mut workspace = Table::new();
     workspace["skip_empty"] = value(config.compositor.workspace.skip_empty);
     workspace["predefined"] = value(i64::from(config.compositor.workspace.predefined));
@@ -1335,6 +1392,12 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
         "session",
         "restart_on_failure",
         value(config.session.restart_on_failure),
+    );
+    set_table_value(
+        document,
+        "session",
+        "window_controls",
+        value(config.session.window_controls.as_str()),
     );
     let mut startup = ArrayOfTables::new();
     for entry in &config.session.startup {
@@ -2275,6 +2338,84 @@ stay_on_top = true
         let mut document = ConfigDocument::load(&path).unwrap();
         document.write(Config::default()).unwrap();
         assert!(!document.source().contains("device"));
+    }
+
+    #[test]
+    fn titlebar_and_window_controls_defaults_round_trip_and_preserve_unknown_keys() {
+        let defaults = Config::default();
+        assert!(defaults.compositor.titlebar.enabled);
+        assert_eq!(defaults.session.window_controls, WindowControlsPolicy::Auto);
+        assert_eq!(
+            defaults.effective_gtk_button_layout(),
+            GTK_BUTTON_LAYOUT_STANDARD
+        );
+
+        for (titlebar_enabled, policy, expected) in [
+            (true, WindowControlsPolicy::Auto, GTK_BUTTON_LAYOUT_STANDARD),
+            (false, WindowControlsPolicy::Auto, GTK_BUTTON_LAYOUT_NONE),
+            (
+                true,
+                WindowControlsPolicy::Standard,
+                GTK_BUTTON_LAYOUT_STANDARD,
+            ),
+            (
+                false,
+                WindowControlsPolicy::Standard,
+                GTK_BUTTON_LAYOUT_STANDARD,
+            ),
+            (true, WindowControlsPolicy::None, GTK_BUTTON_LAYOUT_NONE),
+            (false, WindowControlsPolicy::None, GTK_BUTTON_LAYOUT_NONE),
+        ] {
+            let mut config = Config::default();
+            config.compositor.titlebar.enabled = titlebar_enabled;
+            config.session.window_controls = policy;
+            assert_eq!(config.effective_gtk_button_layout(), expected);
+        }
+
+        for (name, source) in [
+            (
+                "table",
+                "[compositor.titlebar]\nenabled = false\nfuture_option = 42\n[session]\nwindow_controls = \"standard\"\n",
+            ),
+            (
+                "inline",
+                "compositor = { titlebar = { enabled = false, future_option = 42 } }\n[session]\nwindow_controls = \"standard\"\n",
+            ),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join(format!("{name}.toml"));
+            fs::write(&path, source).unwrap();
+            let mut document = ConfigDocument::load(&path).unwrap();
+            assert!(!document.config().compositor.titlebar.enabled);
+            assert_eq!(
+                document.config().session.window_controls,
+                WindowControlsPolicy::Standard
+            );
+            assert_eq!(
+                document.config().effective_gtk_button_layout(),
+                GTK_BUTTON_LAYOUT_STANDARD
+            );
+
+            let mut config = document.config().clone();
+            config.compositor.titlebar.enabled = true;
+            config.session.window_controls = WindowControlsPolicy::None;
+            document.write(config).unwrap();
+            assert!(document.source().contains("future_option = 42"));
+
+            let reloaded = ConfigDocument::load(&path).unwrap();
+            assert!(reloaded.config().compositor.titlebar.enabled);
+            assert_eq!(
+                reloaded.config().session.window_controls,
+                WindowControlsPolicy::None
+            );
+            assert_eq!(
+                reloaded.config().effective_gtk_button_layout(),
+                GTK_BUTTON_LAYOUT_NONE
+            );
+        }
+
+        assert!(toml::from_str::<Config>("[session]\nwindow_controls = \"invalid\"\n").is_err());
+        assert!(toml::from_str::<Config>("[compositor.titlebar]\nenabled = \"no\"\n").is_err());
     }
 }
 

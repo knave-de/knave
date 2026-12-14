@@ -23,7 +23,7 @@ use knave_desktop_api::{
     socket_path_for_display,
 };
 
-use crate::{ManagedChild, SessionDisplay, SessionError};
+use crate::{ManagedChild, SessionDisplay, SessionError, gtk_settings::PolicyReloader};
 
 const INITIAL_BACKOFF: Duration = Duration::from_millis(250);
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
@@ -205,10 +205,11 @@ pub(super) fn thread(
     config: Config,
     runtime: PathBuf,
     slot: Arc<AssignmentSlot>,
+    gtk_policy: PolicyReloader,
 ) -> JoinHandle<()> {
     thread::Builder::new()
         .name("knave-wallpaper-assignment".into())
-        .spawn(move || serve(config, runtime, slot))
+        .spawn(move || serve(config, runtime, slot, gtk_policy))
         .expect("wallpaper assignment thread spawns")
 }
 
@@ -221,7 +222,7 @@ fn subscription_address(runtime: &Path, display: &str) -> PathBuf {
     socket_path_for_display(runtime.as_os_str(), OsStr::new(display))
 }
 
-fn serve(config: Config, runtime: PathBuf, slot: Arc<AssignmentSlot>) {
+fn serve(config: Config, runtime: PathBuf, slot: Arc<AssignmentSlot>, gtk_policy: PolicyReloader) {
     let mut backoff = INITIAL_BACKOFF;
     let mut last_error: Option<String> = None;
     loop {
@@ -243,8 +244,14 @@ fn serve(config: Config, runtime: PathBuf, slot: Arc<AssignmentSlot>) {
                         .map_err(|error| error.to_string())?,
                     DesktopEvent::ConfigurationReloaded
                 ) {
-                    match read_assignment() {
-                        Ok(desired) => {
+                    match load_reloaded_config() {
+                        Ok(reloaded) => {
+                            let desired = reloaded
+                                .effective_wallpaper(&DataDirectories::from_environment())
+                                .map(|effective| Assignment {
+                                    image: effective.image,
+                                    fit: effective.fit,
+                                });
                             if let Err(error) =
                                 slot.apply(&config, &slot.current_display(), desired.as_ref())
                             {
@@ -252,9 +259,16 @@ fn serve(config: Config, runtime: PathBuf, slot: Arc<AssignmentSlot>) {
                                     "knave-session: wallpaper assignment: {error}; retrying at the next reload"
                                 );
                             }
+                            if let Err(error) =
+                                gtk_policy.update(reloaded.effective_gtk_button_layout())
+                            {
+                                eprintln!(
+                                    "knave-session: GTK window-controls policy reload failed: {error}; keeping the current policy"
+                                );
+                            }
                         }
                         Err(error) => eprintln!(
-                            "knave-session: wallpaper assignment: {error}; keeping the current assignment"
+                            "knave-session: configuration reload: {error}; keeping the current assignment and GTK policy"
                         ),
                     }
                 }
@@ -278,18 +292,12 @@ fn serve(config: Config, runtime: PathBuf, slot: Arc<AssignmentSlot>) {
     }
 }
 
-/// Reads the desired assignment from the canonical configuration. Read or
-/// validation failures keep the current assignment.
-fn read_assignment() -> Result<Option<Assignment>, String> {
+/// Reads the canonical configuration after a reload event. Read or validation
+/// failures keep the current wallpaper assignment and GTK policy.
+fn load_reloaded_config() -> Result<Config, String> {
     let path = ConfigDocument::default_path().map_err(|error| error.to_string())?;
     let document = ConfigDocument::load(path).map_err(|error| error.to_string())?;
-    Ok(document
-        .config()
-        .effective_wallpaper(&DataDirectories::from_environment())
-        .map(|effective| Assignment {
-            image: effective.image,
-            fit: effective.fit,
-        }))
+    Ok(document.config().clone())
 }
 
 #[cfg(test)]

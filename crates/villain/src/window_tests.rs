@@ -2083,7 +2083,15 @@ fn xdg_decoration_negotiation_and_geometry() {
         );
         inspect(&sender, |state| {
             let (window, rect, fullscreen, _, _, _) = &state.workspace_layout(0)[0];
-            assert!(crate::workspaces::titlebar_rect(window, *rect, *fullscreen).is_none());
+            assert!(
+                crate::workspaces::titlebar_rect(
+                    window,
+                    *rect,
+                    *fullscreen,
+                    state.config.titlebar.enabled,
+                )
+                .is_none()
+            );
         });
         decoration.set_mode(zxdg_toplevel_decoration_v1::Mode::ServerSide);
         surface.commit();
@@ -2110,7 +2118,13 @@ fn xdg_decoration_negotiation_and_geometry() {
         inspect(&sender, |state| {
             let layout = state.workspace_layout(0);
             let (window, rect, fullscreen, _, _, _) = &layout[0];
-            let bar = crate::workspaces::titlebar_rect(window, *rect, *fullscreen).unwrap();
+            let bar = crate::workspaces::titlebar_rect(
+                window,
+                *rect,
+                *fullscreen,
+                state.config.titlebar.enabled,
+            )
+            .unwrap();
             assert_eq!(bar.size.h, 34);
             assert_eq!(bar.loc.y + bar.size.h, rect.loc.y);
             state.config.appearance.border.width = knave_config::appearance::Edges {
@@ -2198,7 +2212,15 @@ fn xdg_decoration_negotiation_and_geometry() {
                 })
                 .expect("decorated target remains mapped");
             let (window, rect, fullscreen, _, _, _) = &target;
-            assert!(crate::workspaces::titlebar_rect(window, *rect, *fullscreen).is_none());
+            assert!(
+                crate::workspaces::titlebar_rect(
+                    window,
+                    *rect,
+                    *fullscreen,
+                    state.config.titlebar.enabled,
+                )
+                .is_none()
+            );
         });
 
         // Toplevels without a decoration object keep their own chrome.
@@ -2227,7 +2249,15 @@ fn xdg_decoration_negotiation_and_geometry() {
                 })
             });
             let (window, rect, fullscreen, _, _, _) = bare.expect("bare toplevel mapped");
-            assert!(crate::workspaces::titlebar_rect(&window, rect, fullscreen).is_none());
+            assert!(
+                crate::workspaces::titlebar_rect(
+                    &window,
+                    rect,
+                    fullscreen,
+                    state.config.titlebar.enabled,
+                )
+                .is_none()
+            );
         });
     });
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -2235,6 +2265,209 @@ fn xdg_decoration_negotiation_and_geometry() {
         assert!(
             Instant::now() < deadline,
             "titlebar protocol test timed out"
+        );
+        event_loop
+            .dispatch(Duration::from_millis(2), &mut state)
+            .unwrap();
+        while let Ok(inspect) = requests.try_recv() {
+            inspect(&mut state);
+        }
+        state.space.refresh();
+        state.display_handle.flush_clients().unwrap();
+    }
+    thread.join().unwrap();
+}
+
+#[test]
+#[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
+fn xdg_decoration_titlebar_policy_and_live_reload() {
+    let config_file = ConfigFileGuard::new();
+    config_file.write("[compositor.titlebar]\nenabled = false\n");
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut state = Villain::new(
+        &mut event_loop,
+        Display::new().unwrap(),
+        crate::config::RuntimeConfig::load().unwrap(),
+    );
+    assert!(!state.config.titlebar.enabled);
+    let (server, client) = UnixStream::pair().unwrap();
+    state
+        .display_handle
+        .insert_client(server, Arc::new(crate::state::ClientState::default()))
+        .unwrap();
+    let (sender, requests) = mpsc::channel::<Inspect>();
+    let config_path = knave_config::ConfigDocument::default_path().unwrap();
+    let thread = std::thread::spawn(move || {
+        let conn = Connection::from_socket(client).unwrap();
+        let (globals, mut queue) = registry_queue_init::<Client>(&conn).unwrap();
+        let qh = queue.handle();
+        let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 1..=4, ()).unwrap();
+        let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
+        let manager: zxdg_decoration_manager_v1::ZxdgDecorationManagerV1 =
+            globals.bind(&qh, 1..=1, ()).unwrap();
+        let mut client = Client::default();
+
+        let make_window = |id: usize, app_id: &str| {
+            let surface = compositor.create_surface(&qh, ());
+            let xdg = wm.get_xdg_surface(&surface, &qh, ());
+            let top = xdg.get_toplevel(&qh, id);
+            top.set_app_id(app_id.into());
+            let dec = manager.get_toplevel_decoration(&top, &qh, id);
+            (surface, xdg, top, dec)
+        };
+
+        // 1: default (no set_mode), 2: explicit SSD request, 3: explicit CSD request.
+        let (s1, _x1, _t1, _d1) = make_window(1, "default.dec");
+        s1.commit();
+        let (s2, _x2, _t2, d2) = make_window(2, "ssd.dec");
+        d2.set_mode(zxdg_toplevel_decoration_v1::Mode::ServerSide);
+        s2.commit();
+        let (s3, _x3, _t3, d3) = make_window(3, "csd.dec");
+        d3.set_mode(zxdg_toplevel_decoration_v1::Mode::ClientSide);
+        s3.commit();
+
+        queue.roundtrip(&mut client).unwrap();
+        queue.roundtrip(&mut client).unwrap();
+
+        // With titlebar.enabled = false, default and SSD clients still negotiate ServerSide
+        // (avoiding fallback CSD bars), explicit CSD stays ClientSide, and none get a titlebar.
+        assert_eq!(
+            client.decoration_modes[&1],
+            zxdg_toplevel_decoration_v1::Mode::ServerSide as u32
+        );
+        assert_eq!(
+            client.decoration_modes[&2],
+            zxdg_toplevel_decoration_v1::Mode::ServerSide as u32
+        );
+        assert_eq!(
+            client.decoration_modes[&3],
+            zxdg_toplevel_decoration_v1::Mode::ClientSide as u32
+        );
+        let initial_height_1 = client.configures[&1].height;
+        inspect(&sender, |state| {
+            for (window, rect, fullscreen, ..) in state.workspace_layout(0) {
+                assert!(
+                    crate::workspaces::titlebar_rect(
+                        &window,
+                        rect,
+                        fullscreen,
+                        state.config.titlebar.enabled,
+                    )
+                    .is_none()
+                );
+            }
+            // Float window 1 to verify repeated toggles preserve its floating height without drift.
+            let win1 = state.workspaces[0].windows[0].window.clone();
+            state.toggle_window_floating(&win1).unwrap();
+        });
+        queue.roundtrip(&mut client).unwrap();
+        queue.roundtrip(&mut client).unwrap();
+        let floating_client_height_off = client.configures[&1].height;
+
+        // Reload false -> true: default and SSD clients stay ServerSide and gain Knave's titlebar;
+        // explicit CSD stays ClientSide with no compositor titlebar.
+        std::fs::write(&config_path, "[compositor.titlebar]\nenabled = true\n").unwrap();
+        inspect(&sender, |state| {
+            state
+                .dispatch(crate::dispatch::Dispatch::ReloadConfig)
+                .unwrap();
+            assert!(state.config.titlebar.enabled);
+        });
+        queue.roundtrip(&mut client).unwrap();
+        queue.roundtrip(&mut client).unwrap();
+
+        assert_eq!(
+            client.decoration_modes[&1],
+            zxdg_toplevel_decoration_v1::Mode::ServerSide as u32
+        );
+        assert_eq!(
+            client.decoration_modes[&2],
+            zxdg_toplevel_decoration_v1::Mode::ServerSide as u32
+        );
+        assert_eq!(
+            client.decoration_modes[&3],
+            zxdg_toplevel_decoration_v1::Mode::ClientSide as u32
+        );
+        assert_eq!(
+            client.configures[&1].height, floating_client_height_off,
+            "floating client height stays stable when titlebar is toggled on"
+        );
+        inspect(&sender, |state| {
+            let layout = state.workspace_layout(0);
+            let mut bars = 0;
+            for (window, rect, fullscreen, ..) in layout {
+                if crate::workspaces::titlebar_rect(
+                    &window,
+                    rect,
+                    fullscreen,
+                    state.config.titlebar.enabled,
+                )
+                .is_some()
+                {
+                    bars += 1;
+                }
+            }
+            assert_eq!(bars, 2);
+            // Tile window 1 again to verify tiled height shrinks by TITLEBAR_HEIGHT when on.
+            let win1 = state.workspaces[0].windows[0].window.clone();
+            state.toggle_window_floating(&win1).unwrap();
+        });
+        queue.roundtrip(&mut client).unwrap();
+        queue.roundtrip(&mut client).unwrap();
+        assert_eq!(
+            client.configures[&1].height,
+            initial_height_1 - crate::workspaces::TITLEBAR_HEIGHT
+        );
+
+        // Reload true -> false: default and SSD clients remain ServerSide (never coerced to CSD),
+        // compositor titlebars disappear, and tiled height restores.
+        std::fs::write(&config_path, "[compositor.titlebar]\nenabled = false\n").unwrap();
+        inspect(&sender, |state| {
+            state
+                .dispatch(crate::dispatch::Dispatch::ReloadConfig)
+                .unwrap();
+            assert!(!state.config.titlebar.enabled);
+        });
+        queue.roundtrip(&mut client).unwrap();
+        queue.roundtrip(&mut client).unwrap();
+        assert_eq!(
+            client.decoration_modes[&1],
+            zxdg_toplevel_decoration_v1::Mode::ServerSide as u32
+        );
+        assert_eq!(
+            client.decoration_modes[&2],
+            zxdg_toplevel_decoration_v1::Mode::ServerSide as u32
+        );
+        assert_eq!(
+            client.decoration_modes[&3],
+            zxdg_toplevel_decoration_v1::Mode::ClientSide as u32
+        );
+        assert_eq!(client.configures[&1].height, initial_height_1);
+        inspect(&sender, |state| {
+            for (window, rect, fullscreen, ..) in state.workspace_layout(0) {
+                assert!(
+                    crate::workspaces::titlebar_rect(
+                        &window,
+                        rect,
+                        fullscreen,
+                        state.config.titlebar.enabled,
+                    )
+                    .is_none()
+                );
+            }
+            // Float again and verify saved_floating did not drift across off -> on -> off.
+            let win1 = state.workspaces[0].windows[0].window.clone();
+            state.toggle_window_floating(&win1).unwrap();
+        });
+        queue.roundtrip(&mut client).unwrap();
+        queue.roundtrip(&mut client).unwrap();
+        assert_eq!(client.configures[&1].height, floating_client_height_off);
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !thread.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "titlebar policy live reload test timed out"
         );
         event_loop
             .dispatch(Duration::from_millis(2), &mut state)

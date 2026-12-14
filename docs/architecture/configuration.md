@@ -17,7 +17,10 @@ The top-level sections are owned by Knave:
 The session fields are:
 
 - backend: auto, tty, or winit;
-- restart_on_failure: whether bounded component restart is enabled; and
+- restart_on_failure: whether bounded component restart is enabled;
+- window_controls: `auto` (default), `standard`, or `none`, controlling the
+  session's GTK/GSettings window action buttons policy (`button-layout` and
+  `gtk-decoration-layout`); and
 - `[[session.startup]]` entries: optional commands launched after the shell
   roles have been started.
 
@@ -145,7 +148,7 @@ empty matchers, and out-of-range or unretained workspace targets reject the full
 config and leave the active configuration unchanged. The compositor compiles
 regexes on config load.
 
-Window rules control placement and workspace only. Villain supplies a separate titlebar when Wayland decoration negotiation or XWayland hints call for one; see [the titlebar decision](decisions/0018-server-side-titlebars.md).
+Window rules control placement and workspace only. Villain supplies a separate titlebar when `[compositor.titlebar] enabled = true` (default) and Wayland decoration negotiation or XWayland hints call for one; setting `[compositor.titlebar] enabled = false` disables server-side titlebars live on `knave reload` while continuing to negotiate `ServerSide` mode with SSD-capable `xdg-decoration` clients so they remain borderless instead of drawing fallback client-side titlebars. When `[session] window_controls = "auto"` (default), disabling titlebars also updates the session's GTK/GSettings button layout to `:` (none), while `window_controls = "standard"` or `"none"` decouples GTK window action buttons independently. See [the titlebar decision](decisions/0018-server-side-titlebars.md) and [the window-control policy](decisions/0019-session-window-controls-policy.md).
 
 The configuration is typed by `knave-config` and consumed directly by Villain;
 Settings can read and write these same fields without a second persistence

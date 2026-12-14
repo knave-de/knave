@@ -6,19 +6,59 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::Ordering,
+    sync::{Arc, Mutex, atomic::Ordering},
     thread,
     time::{Duration, Instant},
 };
 
 const PROFILE_LIMIT: u64 = 64 * 1024;
 const COMPILE_TIMEOUT: Duration = Duration::from_secs(5);
-const BUTTON_LAYOUT: &str = ":minimize,maximize,close";
 const LAYOUT_KEY: &str = "/org/gnome/desktop/wm/preferences/button-layout";
+
+struct PolicyState {
+    dir: PathBuf,
+    compiler: PathBuf,
+    current_layout: String,
+    active: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct PolicyReloader(Arc<Mutex<PolicyState>>);
+
+impl PolicyReloader {
+    pub(super) fn update(&self, button_layout: &str) -> Result<(), SessionError> {
+        validate_button_layout(button_layout)?;
+        let mut state = self.0.lock().map_err(|_| {
+            error(
+                "lock policy state",
+                io::Error::other("policy mutex poisoned"),
+            )
+        })?;
+        if !state.active || state.current_layout == button_layout {
+            return Ok(());
+        }
+        let source = state.dir.join("source");
+        write_dconf_source(&source, button_layout)?;
+        let tmp_db = tempfile::Builder::new()
+            .prefix(".policy.db.tmp-")
+            .tempfile_in(&state.dir)
+            .map_err(|source| error("create temporary policy database", source))?
+            .into_temp_path();
+        compile(&state.compiler, &tmp_db, &source)?;
+        // Never truncate or overwrite policy.db in place: existing readers mmap it.
+        tmp_db
+            .persist(state.dir.join("policy.db"))
+            .map_err(|persist| error("replace policy database", persist.error))?;
+        write_gtk_settings(&state.dir.join("gtk-config"), button_layout)?;
+        state.current_layout = button_layout.to_owned();
+        Ok(())
+    }
+}
 
 pub(super) struct Policy {
     profile: PathBuf,
     directory: Option<tempfile::TempDir>,
+    state: Arc<Mutex<PolicyState>>,
     base: String,
     fallback_profile: PathBuf,
     original_backend: String,
@@ -27,7 +67,7 @@ pub(super) struct Policy {
 }
 
 impl Policy {
-    pub(super) fn start(runtime: &Path) -> Result<Self, SessionError> {
+    pub(super) fn start(runtime: &Path, button_layout: &str) -> Result<Self, SessionError> {
         let data_dirs = env::var_os("XDG_DATA_DIRS")
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
@@ -38,10 +78,16 @@ impl Policy {
             &env::split_paths(&data_dirs).collect::<Vec<_>>(),
         )
         .map_err(|source| error("read inherited profile", source))?;
-        Self::create(runtime, &base, Path::new("dconf"))
+        Self::create(runtime, &base, Path::new("dconf"), button_layout)
     }
 
-    fn create(runtime: &Path, base: &str, compiler: &Path) -> Result<Self, SessionError> {
+    fn create(
+        runtime: &Path,
+        base: &str,
+        compiler: &Path,
+        button_layout: &str,
+    ) -> Result<Self, SessionError> {
+        validate_button_layout(button_layout)?;
         if !runtime.is_absolute() {
             return Err(error(
                 "prepare runtime",
@@ -64,11 +110,7 @@ impl Policy {
         let source = directory.path().join("source");
         fs::create_dir(&source).map_err(|source| error("create source", source))?;
         fs::create_dir(source.join("locks")).map_err(|source| error("create locks", source))?;
-        fs::write(
-            source.join("window-controls"),
-            format!("[org/gnome/desktop/wm/preferences]\nbutton-layout='{BUTTON_LAYOUT}'\n"),
-        )
-        .map_err(|source| error("write settings", source))?;
+        write_dconf_source(&source, button_layout)?;
         fs::write(
             source.join("locks/window-controls"),
             format!("{LAYOUT_KEY}\n"),
@@ -77,15 +119,7 @@ impl Policy {
         // GTK reads settings.ini when no Wayland settings portal is available.
         // Keep this session default after inherited system config directories;
         // XDG_CONFIG_HOME remains untouched and retains user precedence.
-        for version in ["gtk-3.0", "gtk-4.0"] {
-            let gtk_dir = gtk_config.join(version);
-            fs::create_dir_all(&gtk_dir).map_err(|source| error("create GTK config", source))?;
-            fs::write(
-                gtk_dir.join("settings.ini"),
-                format!("[Settings]\ngtk-decoration-layout={BUTTON_LAYOUT}\n"),
-            )
-            .map_err(|source| error("write GTK settings", source))?;
-        }
+        write_gtk_settings(&gtk_config, button_layout)?;
         let database = directory.path().join("policy.db");
         compile(compiler, &database, &source)?;
         let database_name = database
@@ -108,9 +142,16 @@ impl Policy {
             format!("{}\nfile-db:{database_name}\n", base.trim_end()),
         )
         .map_err(|source| error("write profile", source))?;
+        let state = Arc::new(Mutex::new(PolicyState {
+            dir: directory.path().to_owned(),
+            compiler: compiler.to_owned(),
+            current_layout: button_layout.to_owned(),
+            active: true,
+        }));
         Ok(Self {
             profile,
             directory: Some(directory),
+            state,
             base: base.to_owned(),
             fallback_profile: runtime.join("knave-dconf-base-profile"),
             original_backend: env::var("GSETTINGS_BACKEND").unwrap_or_else(|_| "dconf".into()),
@@ -126,6 +167,46 @@ impl Policy {
     pub(super) fn gtk_config_dirs(&self) -> &std::ffi::OsStr {
         &self.gtk_config_dirs
     }
+
+    pub(super) fn reloader(&self) -> PolicyReloader {
+        PolicyReloader(Arc::clone(&self.state))
+    }
+}
+
+fn validate_button_layout(button_layout: &str) -> Result<(), SessionError> {
+    if button_layout.contains(['\n', '\r', '\'']) {
+        return Err(error(
+            "validate button layout",
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "button layout must not contain newlines or single quotes",
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn write_dconf_source(source: &Path, button_layout: &str) -> Result<(), SessionError> {
+    fs::write(
+        source.join("window-controls"),
+        format!("[org/gnome/desktop/wm/preferences]\nbutton-layout='{button_layout}'\n"),
+    )
+    .map_err(|source| error("write settings", source))
+}
+
+fn write_gtk_settings(gtk_config: &Path, button_layout: &str) -> Result<(), SessionError> {
+    let contents = format!("[Settings]\ngtk-decoration-layout={button_layout}\n");
+    for version in ["gtk-3.0", "gtk-4.0"] {
+        let gtk_dir = gtk_config.join(version);
+        fs::create_dir_all(&gtk_dir).map_err(|source| error("create GTK config", source))?;
+        let mut temp = tempfile::NamedTempFile::new_in(&gtk_dir)
+            .map_err(|source| error("create temporary GTK settings", source))?;
+        temp.write_all(contents.as_bytes())
+            .map_err(|source| error("write GTK settings", source))?;
+        temp.persist(gtk_dir.join("settings.ini"))
+            .map_err(|persist| error("replace GTK settings", persist.error))?;
+    }
+    Ok(())
 }
 
 pub(super) fn configure(
@@ -310,6 +391,9 @@ fn manager_environment() -> io::Result<Vec<String>> {
 
 impl Drop for Policy {
     fn drop(&mut self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.active = false;
+        }
         // Only direct compositor activation creates this marker. Nested sessions
         // must never change the enclosing desktop's activation environment.
         let Ok(display) = fs::read_to_string(self.profile.with_extension("activated")) else {
@@ -398,7 +482,13 @@ mod tests {
     #[test]
     fn profile_locks_only_layout_and_removes_runtime_on_drop() {
         let runtime = tempfile::tempdir().unwrap();
-        let policy = Policy::create(runtime.path(), "user-db:user\n", Path::new("dconf")).unwrap();
+        let policy = Policy::create(
+            runtime.path(),
+            "user-db:user\n",
+            Path::new("dconf"),
+            knave_config::GTK_BUTTON_LAYOUT_STANDARD,
+        )
+        .unwrap();
         let path = policy.profile().to_owned();
         for version in ["gtk-3.0", "gtk-4.0"] {
             assert_eq!(
@@ -491,7 +581,12 @@ mod tests {
         let runtime = tempfile::tempdir().unwrap();
         let bad_runtime = runtime.path().join("bad:runtime");
         fs::create_dir(&bad_runtime).unwrap();
-        let error = match Policy::create(&bad_runtime, "user-db:user\n", Path::new("dconf")) {
+        let error = match Policy::create(
+            &bad_runtime,
+            "user-db:user\n",
+            Path::new("dconf"),
+            knave_config::GTK_BUTTON_LAYOUT_STANDARD,
+        ) {
             Ok(_) => panic!("a colon in XDG_CONFIG_DIRS must be rejected"),
             Err(error) => error,
         };
@@ -578,7 +673,15 @@ mod tests {
 
         let root = PathBuf::from(env::var_os(CHILD).unwrap());
         let calls = root.join("calls");
-        let new_policy = || Policy::create(&root, "user-db:user\n", Path::new("dconf")).unwrap();
+        let new_policy = || {
+            Policy::create(
+                &root,
+                "user-db:user\n",
+                Path::new("dconf"),
+                knave_config::GTK_BUTTON_LAYOUT_STANDARD,
+            )
+            .unwrap()
+        };
         drop(new_policy());
         assert!(!calls.exists());
         println!("Nested session left activation untouched");
@@ -642,7 +745,13 @@ mod tests {
     fn activation_fallback_retains_only_the_original_profile() {
         let runtime = tempfile::tempdir().unwrap();
         let base = "user-db:user\nsystem-db:site\n";
-        let policy = Policy::create(runtime.path(), base, Path::new("dconf")).unwrap();
+        let policy = Policy::create(
+            runtime.path(),
+            base,
+            Path::new("dconf"),
+            knave_config::GTK_BUTTON_LAYOUT_STANDARD,
+        )
+        .unwrap();
         policy
             .restore_activation_with(Path::new("/bin/true"))
             .unwrap();
@@ -698,7 +807,15 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let runtime = root.path().join("runtime#comment");
         fs::create_dir(&runtime).unwrap();
-        assert!(Policy::create(&runtime, "user-db:user\n", Path::new("dconf")).is_err());
+        assert!(
+            Policy::create(
+                &runtime,
+                "user-db:user\n",
+                Path::new("dconf"),
+                knave_config::GTK_BUTTON_LAYOUT_STANDARD,
+            )
+            .is_err()
+        );
         assert_eq!(fs::read_dir(runtime).unwrap().count(), 0);
     }
 
@@ -714,7 +831,131 @@ mod tests {
         fs::write(&path, vec![b'x'; PROFILE_LIMIT as usize + 1]).unwrap();
         assert!(read_profile(Some(&path), true).is_err());
         assert!(read_profile(Some(&runtime.path().join("missing")), true).is_err());
-        assert!(Policy::create(runtime.path(), "user-db:user", Path::new("/bin/false")).is_err());
+        assert!(
+            Policy::create(
+                runtime.path(),
+                "user-db:user",
+                Path::new("/bin/false"),
+                knave_config::GTK_BUTTON_LAYOUT_STANDARD,
+            )
+            .is_err()
+        );
         assert_eq!(fs::read_dir(runtime.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn policy_reloader_updates_locked_layout_and_gtk_ini_atomically() {
+        let runtime = tempfile::tempdir().unwrap();
+        let policy = Policy::create(
+            runtime.path(),
+            "user-db:user\n",
+            Path::new("dconf"),
+            knave_config::GTK_BUTTON_LAYOUT_STANDARD,
+        )
+        .unwrap();
+        let reloader = policy.reloader();
+        let path = policy.profile().to_owned();
+        let dir = path.parent().unwrap().to_owned();
+        let config = tempfile::tempdir().unwrap();
+
+        let query = |args: &[&str]| {
+            let mut command = Command::new("gsettings");
+            command
+                .args(args)
+                .env("XDG_CONFIG_HOME", config.path())
+                .env_remove("DCONF_PROFILE");
+            configure(&mut command, Some(&path), Some(policy.gtk_config_dirs()));
+            command.output().unwrap()
+        };
+        let get_args = ["get", "org.gnome.desktop.wm.preferences", "button-layout"];
+        let writable_args = [
+            "writable",
+            "org.gnome.desktop.wm.preferences",
+            "button-layout",
+        ];
+
+        assert_eq!(query(&get_args).stdout, b"':minimize,maximize,close'\n");
+        assert_eq!(query(&writable_args).stdout, b"false\n");
+
+        reloader
+            .update(knave_config::GTK_BUTTON_LAYOUT_NONE)
+            .unwrap();
+        assert_eq!(query(&get_args).stdout, b"':'\n");
+        assert_eq!(query(&writable_args).stdout, b"false\n");
+        for version in ["gtk-3.0", "gtk-4.0"] {
+            assert_eq!(
+                fs::read_to_string(dir.join("gtk-config").join(version).join("settings.ini"))
+                    .unwrap(),
+                "[Settings]\ngtk-decoration-layout=:\n"
+            );
+        }
+
+        reloader
+            .update(knave_config::GTK_BUTTON_LAYOUT_STANDARD)
+            .unwrap();
+        assert_eq!(query(&get_args).stdout, b"':minimize,maximize,close'\n");
+        assert_eq!(query(&writable_args).stdout, b"false\n");
+        for version in ["gtk-3.0", "gtk-4.0"] {
+            assert_eq!(
+                fs::read_to_string(dir.join("gtk-config").join(version).join("settings.ini"))
+                    .unwrap(),
+                "[Settings]\ngtk-decoration-layout=:minimize,maximize,close\n"
+            );
+        }
+
+        for invalid in ["bad'quote", "bad\nline", "bad\rreturn"] {
+            assert!(reloader.update(invalid).is_err());
+            assert!(
+                Policy::create(
+                    runtime.path(),
+                    "user-db:user\n",
+                    Path::new("dconf"),
+                    invalid
+                )
+                .is_err()
+            );
+        }
+
+        drop(policy);
+        assert!(!dir.exists());
+        // Updating after Policy::drop is a clean no-op and does not recreate files.
+        reloader
+            .update(knave_config::GTK_BUTTON_LAYOUT_NONE)
+            .unwrap();
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn policy_can_start_with_none_button_layout() {
+        let runtime = tempfile::tempdir().unwrap();
+        let policy = Policy::create(
+            runtime.path(),
+            "user-db:user\n",
+            Path::new("dconf"),
+            knave_config::GTK_BUTTON_LAYOUT_NONE,
+        )
+        .unwrap();
+        let path = policy.profile().to_owned();
+        for version in ["gtk-3.0", "gtk-4.0"] {
+            assert_eq!(
+                fs::read_to_string(
+                    path.parent()
+                        .unwrap()
+                        .join("gtk-config")
+                        .join(version)
+                        .join("settings.ini")
+                )
+                .unwrap(),
+                "[Settings]\ngtk-decoration-layout=:\n"
+            );
+        }
+        let config = tempfile::tempdir().unwrap();
+        let mut command = Command::new("gsettings");
+        command
+            .args(["get", "org.gnome.desktop.wm.preferences", "button-layout"])
+            .env("XDG_CONFIG_HOME", config.path())
+            .env_remove("DCONF_PROFILE");
+        configure(&mut command, Some(&path), Some(policy.gtk_config_dirs()));
+        assert_eq!(command.output().unwrap().stdout, b"':'\n");
     }
 }

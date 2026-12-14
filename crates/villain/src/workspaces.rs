@@ -53,7 +53,7 @@ struct WorkspaceWindow {
     center_override: Option<bool>,
     initial_rules_applied: bool,
     saved_floating: Option<Geometry>,
-    x11_titlebar: bool,
+    compositor_titlebar: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -172,19 +172,23 @@ pub(crate) fn constrain_geometry(
 
 pub(crate) const TITLEBAR_HEIGHT: i32 = 34;
 
-pub(crate) struct XdgDecorationModeState(
-    pub Mutex<smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode>,
-);
+pub(crate) type DecorationMode =
+    smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
+
+pub(crate) struct XdgDecorationModeState(pub Mutex<DecorationMode>);
 
 /// Whether the window uses a compositor-supplied titlebar.
-pub(crate) fn has_compositor_titlebar(window: &Window) -> bool {
+pub(crate) fn has_compositor_titlebar(window: &Window, enabled: bool) -> bool {
+    if !enabled {
+        return false;
+    }
     if let Some(toplevel) = window.toplevel() {
         return smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
             states
                 .data_map
                 .get::<XdgDecorationModeState>()
                 .and_then(|state| state.0.lock().ok().map(|mode| *mode))
-                == Some(smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode::ServerSide)
+                == Some(DecorationMode::ServerSide)
         });
     }
     window
@@ -196,11 +200,12 @@ fn outer_frame_constraints(
     window: &Window,
     min: Size<i32, smithay::utils::Logical>,
     max: Size<i32, smithay::utils::Logical>,
+    titlebar_enabled: bool,
 ) -> (
     Size<i32, smithay::utils::Logical>,
     Size<i32, smithay::utils::Logical>,
 ) {
-    let height = if has_compositor_titlebar(window) {
+    let height = if has_compositor_titlebar(window, titlebar_enabled) {
         TITLEBAR_HEIGHT
     } else {
         0
@@ -231,14 +236,37 @@ pub(crate) fn titlebar_rect(
     window: &Window,
     client: Geometry,
     fullscreen: bool,
+    enabled: bool,
 ) -> Option<Geometry> {
-    if fullscreen || !has_compositor_titlebar(window) {
+    if fullscreen || !has_compositor_titlebar(window, enabled) {
         return None;
     }
     Some(Rectangle::new(
         (client.loc.x, client.loc.y - TITLEBAR_HEIGHT).into(),
         (client.size.w, TITLEBAR_HEIGHT).into(),
     ))
+}
+
+fn reconcile_compositor_titlebar(entry: &mut WorkspaceWindow, titlebar: bool) -> bool {
+    if titlebar == entry.compositor_titlebar {
+        return false;
+    }
+    // Saved frames survive maximize/fullscreen/minimize; their client
+    // size must not be derived from the temporary visible geometry.
+    for frame in [&mut entry.floating, &mut entry.saved_floating]
+        .into_iter()
+        .flatten()
+    {
+        let delta = if titlebar {
+            TITLEBAR_HEIGHT
+        } else {
+            -TITLEBAR_HEIGHT
+        };
+        frame.loc.y = frame.loc.y.saturating_sub(delta);
+        frame.size.h = frame.size.h.saturating_add(delta).max(1);
+    }
+    entry.compositor_titlebar = titlebar;
+    true
 }
 
 fn move_floating_geometry(
@@ -462,6 +490,7 @@ impl Villain {
     }
 
     pub(crate) fn window_constraints(
+        &self,
         window: &Window,
     ) -> (
         Size<i32, smithay::utils::Logical>,
@@ -483,7 +512,7 @@ impl Villain {
         } else {
             (Size::default(), Size::default())
         };
-        outer_frame_constraints(window, min, max)
+        outer_frame_constraints(window, min, max, self.config.titlebar.enabled)
     }
 
     /// Apply client hints on map and when committed hints/parent relationships change.
@@ -552,7 +581,7 @@ impl Villain {
             index = target;
             changed = true;
         }
-        let (min, max) = Self::window_constraints(window);
+        let (min, max) = self.window_constraints(window);
         let floating = parent.is_some()
             || fixed_size(min, max)
             || window.x11_surface().is_some_and(|surface| {
@@ -571,31 +600,15 @@ impl Villain {
                     })
             })
             .unwrap_or_else(|| Rectangle::from_size(output.size));
+        let titlebar_enabled = self.config.titlebar.enabled;
         let entry = self.workspaces[index]
             .windows
             .iter_mut()
             .find(|entry| entry.window == *window)
             .unwrap();
-        if window.x11_surface().is_some() {
-            let titlebar = has_compositor_titlebar(window);
-            if titlebar != entry.x11_titlebar {
-                // Saved frames survive maximize/fullscreen/minimize; their client
-                // size must not be derived from the temporary visible geometry.
-                for frame in [&mut entry.floating, &mut entry.saved_floating]
-                    .into_iter()
-                    .flatten()
-                {
-                    let delta = if titlebar {
-                        TITLEBAR_HEIGHT
-                    } else {
-                        -TITLEBAR_HEIGHT
-                    };
-                    frame.loc.y = frame.loc.y.saturating_sub(delta);
-                    frame.size.h = frame.size.h.saturating_add(delta).max(1);
-                }
-                entry.x11_titlebar = titlebar;
-                changed = true;
-            }
+        let titlebar = has_compositor_titlebar(window, titlebar_enabled);
+        if reconcile_compositor_titlebar(entry, titlebar) {
+            changed = true;
         }
         let parent_id = parent.map(|(_, id)| id);
         changed |= entry.parent != parent_id;
@@ -611,23 +624,11 @@ impl Villain {
                         natural.w,
                         natural
                             .h
-                            .saturating_add(if has_compositor_titlebar(window) {
-                                TITLEBAR_HEIGHT
-                            } else {
-                                0
-                            }),
+                            .saturating_add(if titlebar { TITLEBAR_HEIGHT } else { 0 }),
                     )
                         .into()
                 } else {
-                    (
-                        600,
-                        400 + if has_compositor_titlebar(window) {
-                            TITLEBAR_HEIGHT
-                        } else {
-                            0
-                        },
-                    )
-                        .into()
+                    (600, 400 + if titlebar { TITLEBAR_HEIGHT } else { 0 }).into()
                 };
                 let size =
                     constrain_geometry(Rectangle::from_size(size), output.size, min, max).size;
@@ -724,7 +725,7 @@ impl Villain {
             let is_fullscreen = workspace.fullscreen == Some(entry.id);
             let is_maximized = workspace.maximized == Some(entry.id);
             let base = if let Some(rect) = entry.floating {
-                let (min, max) = Self::window_constraints(&entry.window);
+                let (min, max) = self.window_constraints(&entry.window);
                 constrain_geometry(rect, output.size, min, max)
             } else if !entry.minimized && !workspace.hidden_by_parent(entry) {
                 let (loc, size) = tiles.next().unwrap();
@@ -757,7 +758,9 @@ impl Villain {
             };
             let mut rect = rect;
             rect.loc += output.loc;
-            if !is_fullscreen && has_compositor_titlebar(&entry.window) {
+            if !is_fullscreen
+                && has_compositor_titlebar(&entry.window, self.config.titlebar.enabled)
+            {
                 let height = TITLEBAR_HEIGHT.min(rect.size.h.saturating_sub(1).max(0));
                 rect.loc.y += height;
                 rect.size.h -= height;
@@ -826,8 +829,10 @@ impl Villain {
                     .iter()
                     .find(|entry| entry.window == window)?
                     .id;
-                let frame =
-                    crate::appearance::frame_rect(rect, titlebar_rect(&window, rect, fullscreen));
+                let frame = crate::appearance::frame_rect(
+                    rect,
+                    titlebar_rect(&window, rect, fullscreen, self.config.titlebar.enabled),
+                );
                 Some(knave_desktop_api::OverviewWindow {
                     id,
                     x: frame.loc.x - output.loc.x,
@@ -857,6 +862,15 @@ impl Villain {
         let Some(index) = self.workspace_for_window(window) else {
             return false;
         };
+        let titlebar_enabled = self.config.titlebar.enabled;
+        if let Some(entry) = self.workspaces[index]
+            .windows
+            .iter_mut()
+            .find(|entry| &entry.window == window)
+        {
+            let titlebar = has_compositor_titlebar(window, titlebar_enabled);
+            reconcile_compositor_titlebar(entry, titlebar);
+        }
         let Some((_, rect, fullscreen, maximized, tiled, visible)) = self
             .workspace_layout(index)
             .into_iter()
@@ -873,6 +887,38 @@ impl Villain {
             self.request_repaint();
         }
         true
+    }
+
+    pub(crate) fn sync_titlebar_policy(&mut self) {
+        let enabled = self.config.titlebar.enabled;
+        let mut changed_workspaces = Vec::new();
+        let mut removed_titlebars = Vec::new();
+        for (index, workspace) in self.workspaces.iter_mut().enumerate() {
+            let mut workspace_changed = false;
+            for entry in &mut workspace.windows {
+                let titlebar = has_compositor_titlebar(&entry.window, enabled);
+                if !titlebar {
+                    removed_titlebars.push(entry.id);
+                }
+                if reconcile_compositor_titlebar(entry, titlebar) {
+                    workspace_changed = true;
+                }
+            }
+            if workspace_changed {
+                changed_workspaces.push(index);
+            }
+        }
+        for id in removed_titlebars {
+            self.appearance_renderer.remove_titlebar(id);
+        }
+        self.desktop_state_dirty = true;
+        let visible: Vec<_> = self.visible_workspaces().collect();
+        for index in changed_workspaces {
+            if !visible.contains(&index) {
+                self.configure_workspace(index);
+            }
+        }
+        self.relayout_active_workspace();
     }
 
     pub fn set_window_fullscreen(&mut self, window: &Window, fullscreen: bool) {
@@ -1046,12 +1092,13 @@ impl Villain {
         if self.floating_geometry(window).is_none() {
             return;
         }
-        let (min, max) = Self::window_constraints(window);
+        let (min, max) = self.window_constraints(window);
         let index = self.workspace_for_window(window).unwrap();
         let output = self.workspace_output_geometry(index);
         let mut geometry = geometry;
         geometry.loc -= output.loc;
         let geometry = constrain_geometry(geometry, output.size, min, max);
+        let titlebar_enabled = self.config.titlebar.enabled;
         let entry = self.workspaces[index]
             .windows
             .iter_mut()
@@ -1061,7 +1108,7 @@ impl Villain {
         let mut client_geometry =
             self.floating_placement_in(geometry, self.workspace_usable_area(index));
         client_geometry.loc += output.loc;
-        if has_compositor_titlebar(window) {
+        if has_compositor_titlebar(window, titlebar_enabled) {
             let height = TITLEBAR_HEIGHT.min(client_geometry.size.h.saturating_sub(1).max(0));
             client_geometry.loc.y += height;
             client_geometry.size.h -= height;
@@ -1259,7 +1306,7 @@ impl Villain {
             center_override: None,
             initial_rules_applied: false,
             saved_floating: None,
-            x11_titlebar: window.x11_surface().is_some() && has_compositor_titlebar(&window),
+            compositor_titlebar: has_compositor_titlebar(&window, self.config.titlebar.enabled),
         });
         self.trim_dynamic_workspaces();
         self.refresh_window_hints(&window);
@@ -2004,10 +2051,10 @@ impl Villain {
                 FocusDirection::Up => (0, -32),
                 FocusDirection::Down => (0, 32),
             };
-            let (min, max) = Self::window_constraints(&current);
+            let (min, max) = self.window_constraints(&current);
             let output = self.workspace_output_geometry(index);
             let mut outer = *rect;
-            if let Some(bar) = titlebar_rect(&current, *rect, false) {
+            if let Some(bar) = titlebar_rect(&current, *rect, false, self.config.titlebar.enabled) {
                 outer.loc = bar.loc;
                 outer.size.h = outer.size.h.saturating_add(bar.size.h);
             }
@@ -2525,7 +2572,7 @@ impl Villain {
         } else {
             Default::default()
         };
-        let titlebar = titlebar_rect(window, rect, fullscreen);
+        let titlebar = titlebar_rect(window, rect, fullscreen, self.config.titlebar.enabled);
         let frame = crate::appearance::frame_rect(rect, titlebar);
         let outer = crate::appearance::outer_rect(rect, titlebar, width);
         let radii = crate::appearance::render::normalized_radii(

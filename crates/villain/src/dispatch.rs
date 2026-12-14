@@ -283,14 +283,18 @@ impl Villain {
                 self.release_pointer_buttons();
                 self.appearance_renderer.clear();
                 let timeout_changed = self.config.idle_lock_seconds != config.idle_lock_seconds;
+                let titlebar_changed = self.config.titlebar != config.titlebar;
                 self.config = config;
                 if timeout_changed {
                     self.arm_idle();
                 }
                 self.trim_dynamic_workspaces();
+                if titlebar_changed {
+                    self.sync_titlebar_policy();
+                }
                 if output_scale_changed {
                     self.apply_output_scale(self.config.output_scale);
-                } else {
+                } else if !titlebar_changed {
                     self.relayout_active_workspace();
                 }
                 self.request_repaint();
