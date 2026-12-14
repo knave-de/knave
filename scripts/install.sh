@@ -7,19 +7,23 @@ Usage: scripts/install.sh [--user|--system|--prefix PATH]
 
 Builds and installs the single Knave executable (CLI, session, compositor, and
 shell process modes) and desktop data, including the default theme wallpapers.
---user installs to ~/.local, --system installs to /usr/local using sudo when
-needed, and --prefix selects an explicit staging prefix.
+--user installs to ~/.local, --system installs to /usr/local and registers the
+Wayland login session using sudo when needed, and --prefix selects a staging
+prefix.
 EOF
 }
 
 prefix="${HOME}/.local"
+register_session=false
 while (($# > 0)); do
     case "$1" in
         --user)
             prefix="${HOME}/.local"
+            register_session=false
             ;;
         --system)
             prefix="/usr/local"
+            register_session=true
             ;;
         --prefix)
             if (($# < 2)); then
@@ -27,6 +31,7 @@ while (($# > 0)); do
                 exit 2
             fi
             prefix="$2"
+            register_session=false
             shift
             ;;
         -h|--help)
@@ -60,4 +65,7 @@ fi
 for wallpaper in "$root"/share/knave/themes/knave/wallpapers/*.png; do
     "${install_cmd[@]}" -Dm644 "$wallpaper" "$prefix/share/knave/themes/knave/wallpapers/$(basename -- "$wallpaper")"
 done
+if "$register_session"; then
+    "${install_cmd[@]}" -Dm644 "$root/share/wayland-sessions/knave.desktop" /usr/share/wayland-sessions/knave.desktop
+fi
 printf 'installed knave to %s/bin\n' "$prefix"

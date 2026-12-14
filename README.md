@@ -27,7 +27,8 @@ data. Choose a user, system, or explicit prefix:
 User installation places `knave` in `~/.local/bin` and the default theme
 wallpapers in `~/.local/share/knave/themes/knave/wallpapers`.
 System installation uses /usr/local (`bin` and `share`) and requests sudo when
-necessary.
+necessary. It also registers **Knave** in `/usr/share/wayland-sessions` so you
+can select it from a Wayland-capable display manager's session menu.
 Installation is explicit and never writes to /usr/local without --system.
 
 ## Command line
