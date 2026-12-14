@@ -131,7 +131,8 @@ mod tests {
     use crate::ConfigDocument;
     #[test]
     fn round_trip_preserves_unknown_gesture_fields() {
-        let path = std::env::temp_dir().join(format!("knave-gesture-{}.toml", std::process::id()));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
         std::fs::write(
             &path,
             r#"[compositor.gesture]
@@ -161,12 +162,11 @@ vertical_option = 17
         assert!(document.source().contains("future = true"));
         assert!(document.source().contains("future_option = 42"));
         assert_eq!(ConfigDocument::load(&path).unwrap().config(), &config);
-        std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn inline_source_preserves_unknown_binding_data() {
-        let path =
-            std::env::temp_dir().join(format!("knave-inline-gesture-{}.toml", std::process::id()));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
         std::fs::write(&path, "compositor = { gesture = { future = 9, bind = [{fingers = 3, direction = 'horizontal', action = 'none', future_option = 42}] } }\n").unwrap();
         let mut document = ConfigDocument::load(&path).unwrap();
         let config = document.config().clone();
@@ -174,7 +174,6 @@ vertical_option = 17
         assert!(document.source().contains("future_option = 42"));
         assert!(document.source().contains("future = 9"));
         ConfigDocument::load(&path).unwrap();
-        std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn validates_fingers_and_rejects_unknown_enums() {

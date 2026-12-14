@@ -6,6 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(5);
+
 pub(super) fn lock(path: &Path) -> Result<File, ConfigError> {
     let fail = |source| ConfigError::Write {
         path: path.to_owned(),
@@ -24,12 +27,12 @@ pub(super) fn lock(path: &Path) -> Result<File, ConfigError> {
     fs::create_dir_all(parent).map_err(fail)?;
     // The directory stays stable when a writer renames its temporary file.
     let dir = File::open(parent).map_err(fail)?;
-    let deadline = Instant::now() + Duration::from_millis(250);
+    let deadline = Instant::now() + LOCK_TIMEOUT;
     loop {
         match dir.try_lock() {
             Ok(()) => return Ok(dir),
             Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(5))
+                std::thread::sleep(LOCK_RETRY_INTERVAL)
             }
             Err(error) => return Err(fail(error.into())),
         }

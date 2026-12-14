@@ -15,7 +15,7 @@ configuration. The current format uses no schema version.
 
 Settings writers validate changes, preserve unknown source data and custom
 bindings, and replace the file atomically. Writers take an advisory directory
-lock with a 250 ms acquisition budget and reread under the lock. They preserve
+lock with a 2 second acquisition budget and reread under the lock. They preserve
 concurrent edits to other sections and reject conflicting changes to the same
 section. Binding entries replace the default with the same keys, with the
 remaining defaults still active.
