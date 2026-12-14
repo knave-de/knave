@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Knave
+Comment=Start the Knave Desktop Environment
+Exec=/usr/local/bin/knave session start
+TryExec=/usr/local/bin/knave
+Type=Application
