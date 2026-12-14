@@ -1,3 +1,4 @@
+use knave_desktop_api::{CardinalDirection, FocusCycleDirection};
 use knave_desktop_api::{
     DesktopClient, DesktopCommand, DesktopQuery, DesktopRequest, DesktopResponse, ResizeEdge,
     WindowId, WindowTarget, WorkspaceId,
@@ -17,6 +18,24 @@ fn usage() -> &'static str {
   knave dispatch unmaximize
   knave dispatch toggle-maximize
   knave dispatch restore-minimized
+  knave dispatch screenshot <region|output|window> <save|clipboard>
+  knave dispatch move-to-workspace <1-10>
+  knave dispatch resize-master <delta>
+  knave dispatch toggle-overview
+  knave dispatch previous-workspace
+  knave dispatch next-workspace
+  knave dispatch last-workspace
+  knave dispatch reset-master
+  knave dispatch focus-next
+  knave dispatch focus-previous
+  knave dispatch focus-left
+  knave dispatch focus-right
+  knave dispatch focus-up
+  knave dispatch focus-down
+  knave dispatch move-left
+  knave dispatch move-right
+  knave dispatch move-up
+  knave dispatch move-down
   knave dispatch workspace <1-10>
   knave dispatch focus-window <id>
   knave dispatch restore-window <id>
@@ -105,6 +124,109 @@ fn parse_request(mut args: impl Iterator<Item = String>) -> Result<DesktopReques
             Ok(DesktopRequest::Query(DesktopQuery::Snapshot))
         }
         Some("dispatch") => match args.next().as_deref() {
+            Some(name @ ("screenshot" | "move-to-workspace" | "resize-master")) => {
+                let command = match name {
+                    "screenshot" => DesktopCommand::Screenshot {
+                        mode: args.next().ok_or("missing screenshot mode")?.parse()?,
+                        destination: args
+                            .next()
+                            .ok_or("missing screenshot destination")?
+                            .parse()?,
+                    },
+                    "move-to-workspace" => DesktopCommand::MoveFocusedToWorkspace {
+                        workspace: parse_workspace(args.next())?,
+                    },
+                    _ => {
+                        let delta: i16 = parse_number(args.next(), "resize-master change")?;
+                        if delta == 0 || !(-80..=80).contains(&delta) {
+                            return Err("resize-master change must be -80..-1 or 1..80".into());
+                        }
+                        DesktopCommand::ResizeMaster { delta }
+                    }
+                };
+                ensure_no_args(&mut args, name)?;
+                Ok(DesktopRequest::Dispatch(command))
+            }
+            Some("toggle-overview") => {
+                ensure_no_args(&mut args, "dispatch toggle-overview")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::ToggleOverview))
+            }
+            Some("previous-workspace") => {
+                ensure_no_args(&mut args, "dispatch previous-workspace")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::PreviousWorkspace))
+            }
+            Some("next-workspace") => {
+                ensure_no_args(&mut args, "dispatch next-workspace")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::NextWorkspace))
+            }
+            Some("last-workspace") => {
+                ensure_no_args(&mut args, "dispatch last-workspace")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::LastWorkspace))
+            }
+            Some("reset-master") => {
+                ensure_no_args(&mut args, "dispatch reset-master")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::ResetMaster))
+            }
+            Some("focus-next") => {
+                ensure_no_args(&mut args, "dispatch focus-next")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::FocusCycle {
+                    direction: FocusCycleDirection::Next,
+                }))
+            }
+            Some("focus-previous") => {
+                ensure_no_args(&mut args, "dispatch focus-previous")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::FocusCycle {
+                    direction: FocusCycleDirection::Previous,
+                }))
+            }
+            Some("focus-left") => {
+                ensure_no_args(&mut args, "dispatch focus-left")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::FocusDirection {
+                    direction: CardinalDirection::Left,
+                }))
+            }
+            Some("focus-right") => {
+                ensure_no_args(&mut args, "dispatch focus-right")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::FocusDirection {
+                    direction: CardinalDirection::Right,
+                }))
+            }
+            Some("focus-up") => {
+                ensure_no_args(&mut args, "dispatch focus-up")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::FocusDirection {
+                    direction: CardinalDirection::Up,
+                }))
+            }
+            Some("focus-down") => {
+                ensure_no_args(&mut args, "dispatch focus-down")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::FocusDirection {
+                    direction: CardinalDirection::Down,
+                }))
+            }
+            Some("move-left") => {
+                ensure_no_args(&mut args, "dispatch move-left")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::MoveDirection {
+                    direction: CardinalDirection::Left,
+                }))
+            }
+            Some("move-right") => {
+                ensure_no_args(&mut args, "dispatch move-right")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::MoveDirection {
+                    direction: CardinalDirection::Right,
+                }))
+            }
+            Some("move-up") => {
+                ensure_no_args(&mut args, "dispatch move-up")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::MoveDirection {
+                    direction: CardinalDirection::Up,
+                }))
+            }
+            Some("move-down") => {
+                ensure_no_args(&mut args, "dispatch move-down")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::MoveDirection {
+                    direction: CardinalDirection::Down,
+                }))
+            }
             Some("move-window") => parse_interaction(args, false),
             Some("resize-window") => parse_interaction(args, true),
             Some("reload") => {
@@ -356,5 +478,124 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error, "dispatch close does not accept argument: unexpected");
+    }
+    #[test]
+    fn native_commands() {
+        use knave_desktop_api::{ScreenshotDestination, ScreenshotMode};
+        let parse = |line: &str| {
+            parse_request(
+                std::iter::once("dispatch")
+                    .chain(line.split_whitespace())
+                    .map(str::to_owned),
+            )
+        };
+        for (line, command) in [
+            (
+                "screenshot region save",
+                DesktopCommand::Screenshot {
+                    mode: ScreenshotMode::Region,
+                    destination: ScreenshotDestination::Save,
+                },
+            ),
+            (
+                "screenshot window clipboard",
+                DesktopCommand::Screenshot {
+                    mode: ScreenshotMode::Window,
+                    destination: ScreenshotDestination::Clipboard,
+                },
+            ),
+            (
+                "move-to-workspace 2",
+                DesktopCommand::MoveFocusedToWorkspace {
+                    workspace: WorkspaceId(2),
+                },
+            ),
+            (
+                "resize-master -80",
+                DesktopCommand::ResizeMaster { delta: -80 },
+            ),
+            ("toggle-overview", DesktopCommand::ToggleOverview),
+            ("previous-workspace", DesktopCommand::PreviousWorkspace),
+            ("next-workspace", DesktopCommand::NextWorkspace),
+            ("last-workspace", DesktopCommand::LastWorkspace),
+            ("reset-master", DesktopCommand::ResetMaster),
+            (
+                "focus-next",
+                DesktopCommand::FocusCycle {
+                    direction: FocusCycleDirection::Next,
+                },
+            ),
+            (
+                "focus-previous",
+                DesktopCommand::FocusCycle {
+                    direction: FocusCycleDirection::Previous,
+                },
+            ),
+            (
+                "focus-left",
+                DesktopCommand::FocusDirection {
+                    direction: CardinalDirection::Left,
+                },
+            ),
+            (
+                "focus-right",
+                DesktopCommand::FocusDirection {
+                    direction: CardinalDirection::Right,
+                },
+            ),
+            (
+                "focus-up",
+                DesktopCommand::FocusDirection {
+                    direction: CardinalDirection::Up,
+                },
+            ),
+            (
+                "focus-down",
+                DesktopCommand::FocusDirection {
+                    direction: CardinalDirection::Down,
+                },
+            ),
+            (
+                "move-left",
+                DesktopCommand::MoveDirection {
+                    direction: CardinalDirection::Left,
+                },
+            ),
+            (
+                "move-right",
+                DesktopCommand::MoveDirection {
+                    direction: CardinalDirection::Right,
+                },
+            ),
+            (
+                "move-up",
+                DesktopCommand::MoveDirection {
+                    direction: CardinalDirection::Up,
+                },
+            ),
+            (
+                "move-down",
+                DesktopCommand::MoveDirection {
+                    direction: CardinalDirection::Down,
+                },
+            ),
+        ] {
+            assert_eq!(parse(line).unwrap(), DesktopRequest::Dispatch(command));
+            assert!(parse(&format!("{line} extra")).is_err());
+        }
+        for line in [
+            "screenshot bad save",
+            "screenshot region bad",
+            "screenshot output",
+            "move-to-workspace 0",
+            "move-to-workspace 11",
+            "resize-master",
+            "resize-master 0",
+            "resize-master 81",
+            "resize-master -81",
+            "resize-master abc",
+        ] {
+            assert!(parse(line).is_err());
+        }
     }
 }

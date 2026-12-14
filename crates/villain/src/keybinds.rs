@@ -218,12 +218,6 @@ impl KeybindRegistry {
             spec("XF86AudioNext", "exec", &["playerctl", "next"]),
             spec("XF86AudioPrev", "exec", &["playerctl", "previous"]),
             spec("XF86AudioStop", "exec", &["playerctl", "stop"]),
-            spec("PRINT", "screenshot", &["region", "save"]),
-            spec("SHIFT+PRINT", "screenshot", &["output", "save"]),
-            spec("MOD+PRINT", "screenshot", &["window", "save"]),
-            spec("CTRL+PRINT", "screenshot", &["region", "clipboard"]),
-            spec("CTRL+SHIFT+PRINT", "screenshot", &["output", "clipboard"]),
-            spec("MOD+SHIFT+PRINT", "screenshot", &["window", "clipboard"]),
             spec("MOD+M", "minimize", &[]),
             spec("MOD+SHIFT+M", "restore-minimized", &[]),
             spec("MOD+SHIFT+H", "move-left", &[]),
@@ -503,6 +497,8 @@ fn canonical_portal_trigger(value: &str) -> String {
 
 fn parse_dispatch(spec: &BindSpec) -> Result<Dispatch, String> {
     match spec.dispatch.as_str() {
+        "reload" if spec.args.is_empty() => Ok(Dispatch::ReloadConfig),
+        "reload" => Err("reload accepts no arguments".into()),
         "move-window" | "resize-window" => {
             let target = match spec.args.as_slice() {
                 [] => knave_desktop_api::WindowTarget::Focused,
@@ -520,17 +516,9 @@ fn parse_dispatch(spec: &BindSpec) -> Result<Dispatch, String> {
             })
         }
         "screenshot" if spec.args.len() == 2 => {
-            let mode = match spec.args[0].as_str() {
-                "region" => crate::screenshot::ScreenshotMode::Region,
-                "output" => crate::screenshot::ScreenshotMode::Output,
-                "window" => crate::screenshot::ScreenshotMode::Window,
-                _ => return Err("screenshot mode must be region, output, or window".into()),
-            };
-            let clipboard = match spec.args[1].as_str() {
-                "save" => false,
-                "clipboard" => true,
-                _ => return Err("screenshot destination must be save or clipboard".into()),
-            };
+            let mode = spec.args[0].parse()?;
+            let clipboard = spec.args[1].parse::<knave_desktop_api::ScreenshotDestination>()?
+                == knave_desktop_api::ScreenshotDestination::Clipboard;
             Ok(Dispatch::Screenshot { mode, clipboard })
         }
         "screenshot" => Err("screenshot requires a mode and destination".into()),
@@ -1385,5 +1373,48 @@ mod tests {
             ),
             None
         );
+    }
+    #[test]
+    fn screenshot_requires_an_explicit_binding() {
+        let print = [Keysym::new(keysyms::KEY_Print)];
+        let defaults = KeybindRegistry::defaults("Super").unwrap();
+        for (ctrl, shift, logo) in [
+            (false, false, false),
+            (false, true, false),
+            (false, false, true),
+            (true, false, false),
+            (true, true, false),
+            (false, true, true),
+        ] {
+            assert_eq!(defaults.find(&print, ctrl, false, shift, logo), None);
+        }
+        let argv = ["knave", "dispatch", "screenshot", "output", "save"];
+        let registry = KeybindRegistry::with_overrides(
+            "Super",
+            &[
+                spec("PRINT", "screenshot", &["region", "save"]),
+                spec("SHIFT+PRINT", "exec", &argv),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            registry.find(&print, false, false, false, false),
+            Some(Dispatch::Screenshot {
+                mode: crate::screenshot::ScreenshotMode::Region,
+                clipboard: false
+            })
+        );
+        assert_eq!(
+            registry.find(&print, false, false, true, false),
+            Some(Dispatch::Spawn(argv.map(str::to_owned).to_vec()))
+        );
+    }
+    #[test]
+    fn reload_binding_parses_and_rejects_arguments() {
+        assert_eq!(
+            parse_dispatch(&spec("F9", "reload", &[])).unwrap(),
+            Dispatch::ReloadConfig
+        );
+        assert!(parse_dispatch(&spec("F9", "reload", &["extra"])).is_err());
     }
 }

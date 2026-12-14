@@ -9,20 +9,17 @@ use knave_desktop_api::{
 
 use crate::{state::Villain, workspace_navigation::Direction};
 
-/// Walk direction for window focus cycling within a workspace.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FocusCycleStep {
-    Next,
-    Previous,
-}
+pub use knave_desktop_api::{
+    CardinalDirection as FocusDirection, FocusCycleDirection as FocusCycleStep,
+};
 
-/// Spatial direction for directional focus within a workspace layout.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FocusDirection {
-    Left,
-    Right,
-    Up,
-    Down,
+fn validate_master_delta(delta: i16) -> Result<(), DispatchError> {
+    if delta == 0 || !(-80..=80).contains(&delta) {
+        return Err(DispatchError::Interaction(
+            "resize-master change must be -80..-1 or 1..80",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +78,22 @@ pub enum Dispatch {
 impl From<DesktopCommand> for Dispatch {
     fn from(request: DesktopCommand) -> Self {
         match request {
+            DesktopCommand::Screenshot { mode, destination } => Self::Screenshot {
+                mode,
+                clipboard: destination == knave_desktop_api::ScreenshotDestination::Clipboard,
+            },
+            DesktopCommand::MoveFocusedToWorkspace { workspace } => {
+                Self::MoveFocusedToWorkspace(workspace.0 as usize)
+            }
+            DesktopCommand::ResizeMaster { delta } => Self::ResizeMaster(delta),
+            DesktopCommand::ToggleOverview => Self::ToggleOverview,
+            DesktopCommand::PreviousWorkspace => Self::PreviousWorkspace,
+            DesktopCommand::NextWorkspace => Self::NextWorkspace,
+            DesktopCommand::LastWorkspace => Self::LastWorkspace,
+            DesktopCommand::ResetMaster => Self::ResetMaster,
+            DesktopCommand::FocusCycle { direction } => Self::FocusCycle(direction),
+            DesktopCommand::FocusDirection { direction } => Self::FocusDirection(direction),
+            DesktopCommand::MoveDirection { direction } => Self::MoveDirection(direction),
             DesktopCommand::PlacePanel { panel, output } => Self::PlacePanel(panel, output),
             DesktopCommand::SetNightLight { temperature } => Self::SetNightLight(temperature),
             DesktopCommand::ToggleFloatingFocused => Self::ToggleFloatingFocused,
@@ -291,6 +304,7 @@ impl Villain {
                 Ok(())
             }
             Dispatch::ResizeMaster(delta) => {
+                validate_master_delta(delta)?;
                 self.resize_master(Some(delta));
                 Ok(())
             }
@@ -503,5 +517,122 @@ mod tests {
                 destination: WorkspaceId(3),
             }
         );
+    }
+    #[test]
+    fn native_commands_map() {
+        use knave_desktop_api::{
+            CardinalDirection, FocusCycleDirection, ScreenshotDestination, ScreenshotMode,
+        };
+        for (command, expected) in [
+            (
+                DesktopCommand::Screenshot {
+                    mode: ScreenshotMode::Region,
+                    destination: ScreenshotDestination::Save,
+                },
+                Dispatch::Screenshot {
+                    mode: ScreenshotMode::Region,
+                    clipboard: false,
+                },
+            ),
+            (
+                DesktopCommand::Screenshot {
+                    mode: ScreenshotMode::Window,
+                    destination: ScreenshotDestination::Clipboard,
+                },
+                Dispatch::Screenshot {
+                    mode: ScreenshotMode::Window,
+                    clipboard: true,
+                },
+            ),
+            (
+                DesktopCommand::MoveFocusedToWorkspace {
+                    workspace: WorkspaceId(2),
+                },
+                Dispatch::MoveFocusedToWorkspace(2),
+            ),
+            (
+                DesktopCommand::ResizeMaster { delta: -80 },
+                Dispatch::ResizeMaster(-80),
+            ),
+            (DesktopCommand::ToggleOverview, Dispatch::ToggleOverview),
+            (
+                DesktopCommand::PreviousWorkspace,
+                Dispatch::PreviousWorkspace,
+            ),
+            (DesktopCommand::NextWorkspace, Dispatch::NextWorkspace),
+            (DesktopCommand::LastWorkspace, Dispatch::LastWorkspace),
+            (DesktopCommand::ResetMaster, Dispatch::ResetMaster),
+            (
+                DesktopCommand::FocusCycle {
+                    direction: FocusCycleDirection::Next,
+                },
+                Dispatch::FocusCycle(FocusCycleDirection::Next),
+            ),
+            (
+                DesktopCommand::FocusCycle {
+                    direction: FocusCycleDirection::Previous,
+                },
+                Dispatch::FocusCycle(FocusCycleDirection::Previous),
+            ),
+            (
+                DesktopCommand::FocusDirection {
+                    direction: CardinalDirection::Left,
+                },
+                Dispatch::FocusDirection(CardinalDirection::Left),
+            ),
+            (
+                DesktopCommand::FocusDirection {
+                    direction: CardinalDirection::Right,
+                },
+                Dispatch::FocusDirection(CardinalDirection::Right),
+            ),
+            (
+                DesktopCommand::FocusDirection {
+                    direction: CardinalDirection::Up,
+                },
+                Dispatch::FocusDirection(CardinalDirection::Up),
+            ),
+            (
+                DesktopCommand::FocusDirection {
+                    direction: CardinalDirection::Down,
+                },
+                Dispatch::FocusDirection(CardinalDirection::Down),
+            ),
+            (
+                DesktopCommand::MoveDirection {
+                    direction: CardinalDirection::Left,
+                },
+                Dispatch::MoveDirection(CardinalDirection::Left),
+            ),
+            (
+                DesktopCommand::MoveDirection {
+                    direction: CardinalDirection::Right,
+                },
+                Dispatch::MoveDirection(CardinalDirection::Right),
+            ),
+            (
+                DesktopCommand::MoveDirection {
+                    direction: CardinalDirection::Up,
+                },
+                Dispatch::MoveDirection(CardinalDirection::Up),
+            ),
+            (
+                DesktopCommand::MoveDirection {
+                    direction: CardinalDirection::Down,
+                },
+                Dispatch::MoveDirection(CardinalDirection::Down),
+            ),
+        ] {
+            assert_eq!(Dispatch::from(command), expected)
+        }
+    }
+    #[test]
+    fn rejects_invalid_master_changes() {
+        for delta in [-81, 0, 81] {
+            assert!(matches!(
+                validate_master_delta(delta),
+                Err(DispatchError::Interaction(_))
+            ))
+        }
     }
 }

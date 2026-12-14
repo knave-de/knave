@@ -48,6 +48,24 @@ If multiple sessions are live, set `WAYLAND_DISPLAY` or `KNAVE_SOCKET` to select
 | `knave dispatch toggle-maximize` | Toggle the focused window's saved maximization state. |
 | `knave dispatch minimize` | Minimize the focused window. |
 | `knave dispatch restore-minimized` | Restore the most recently minimized window. |
+| `knave dispatch screenshot <region\|output\|window> <save\|clipboard>` | Capture a region, focused output or focused window. |
+| `knave dispatch move-to-workspace <1-10>` | Move the focused window to a workspace. |
+| `knave dispatch resize-master <delta>` | Adjust the master width by -80 to -1 or 1 to 80 percentage points. |
+| `knave dispatch toggle-overview` | Toggle Overview. |
+| `knave dispatch previous-workspace` | Visit the previous workspace. |
+| `knave dispatch next-workspace` | Visit the next workspace. |
+| `knave dispatch last-workspace` | Return to the last active workspace. |
+| `knave dispatch reset-master` | Reset the master width. |
+| `knave dispatch focus-next` | Cycle focus forward. |
+| `knave dispatch focus-previous` | Cycle focus backward. |
+| `knave dispatch focus-left` | Move focus left. |
+| `knave dispatch focus-right` | Move focus right. |
+| `knave dispatch focus-up` | Move focus up. |
+| `knave dispatch focus-down` | Move focus down. |
+| `knave dispatch move-left` | Move the focused window left. |
+| `knave dispatch move-right` | Move the focused window right. |
+| `knave dispatch move-up` | Move the focused window up. |
+| `knave dispatch move-down` | Move the focused window down. |
 | `knave dispatch workspace <1-10>` | Focus a workspace. |
 | `knave dispatch focus-window <id>` | Focus a non-minimized window. |
 | `knave dispatch restore-window <id>` | Restore and focus a window. |

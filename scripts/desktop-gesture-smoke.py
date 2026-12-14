@@ -294,7 +294,7 @@ def main():
         config_path = directory / 'config.toml'
         original = config_path.read_text()
         def reload():
-            return subprocess.run([str(bundle / 'bin/knavectl'), 'reload'], env=env, capture_output=True, text=True, timeout=10)
+            return subprocess.run([str(bundle / 'bin/knave'), 'reload'], env=env, capture_output=True, text=True, timeout=10)
         if args.skip_empty:
             exercise_skip_empty()
         else:
@@ -376,7 +376,7 @@ def main():
             active(1)
             begin()
             gesture('update', x=-100, y=0)
-            key('Print')
+            subprocess.run([str(bundle / 'bin/knave'), 'dispatch', 'screenshot', 'region', 'save'], env=env, check=True, timeout=10)
             gesture('update', x=-200, y=0)
             gesture('end')
             check(gesture('query')['active_workspace'] == 1 and gesture('query')['offset'] is None, 'frozen screenshot interrupts swipe')

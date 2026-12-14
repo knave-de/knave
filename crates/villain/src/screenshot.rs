@@ -34,12 +34,7 @@ const MAX_TRANSFERS: usize = 4;
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
 const BTN_LEFT: u32 = 0x110;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ScreenshotMode {
-    Region,
-    Output,
-    Window,
-}
+pub use knave_desktop_api::ScreenshotMode;
 
 #[derive(Clone)]
 pub enum SelectionPayload {
