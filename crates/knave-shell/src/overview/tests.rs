@@ -1288,7 +1288,7 @@ fn workspace_changes_preserve_search_focus_and_query() {
     // can start typing there instead of losing focus to the workspace grid.
     let mut empty = app();
     empty.input(Input::Key {
-        key: Key::K,
+        key: Key::char('k'),
         pressed: true,
         repeat: false,
         modifiers: KeyModifiers {

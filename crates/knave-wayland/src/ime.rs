@@ -186,15 +186,13 @@ mod tests {
     use super::*;
     #[test]
     fn surrounding_window_is_bounded_and_preserves_unicode_boundaries() {
-        let text = "नेपाली".repeat(1000);
-        let state = TextInputState {
-            purpose: knave_ui::toolkit::TextPurpose::Normal,
-            id: knave_ui::toolkit::ElementId(1),
-            cursor: text.len(),
-            anchor: 0,
-            text,
-            cursor_rectangle: knave_ui::Rect::default(),
-        };
+        use knave_ui::toolkit::{Element, ElementId, Scene, TextEdit, Widget};
+        let mut edit = TextEdit::new("नेपाली".repeat(800)).unwrap();
+        edit.select_all();
+        let mut scene = Scene::new(Element::new(1, Widget::TextInput(edit))).unwrap();
+        scene.event(Input::FocusGained);
+        scene.set_focus(Some(ElementId(1))).unwrap();
+        let state = scene.text_input_state().unwrap();
         let (text, cursor, anchor) = surrounding(&state);
         assert!(text.len() <= 4000);
         assert_eq!(cursor, text.len());

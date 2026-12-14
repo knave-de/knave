@@ -325,6 +325,10 @@ windows before dragging. No operation changes workspaces in this feature.
 
 ## Screenshots
 
+Screenshot shortcuts are unbound by default. The table shows optional bindings
+from the example configuration. You can also run `knave dispatch screenshot
+<region|output|window> <save|clipboard>`.
+
 Screenshot bindings capture Villain's composed output directly. Region capture
 freezes the visible outputs before selection starts. Drag with the left button
 on one output or across several, and press `Escape` to cancel. Gaps between

@@ -49,7 +49,7 @@ fn hidden_response_never_enters_scene_clipboard_or_ime() {
     assert_eq!(a.scene.widget(FIELD), Some(&Widget::Button("•••••".into())));
     assert!(a.text_input().is_none());
     assert!(a.scene.text_input_state().is_none());
-    for key in [Key::C, Key::X, Key::V] {
+    for key in [Key::char('c'), Key::char('x'), Key::char('v')] {
         a.input(Input::Key {
             key,
             pressed: true,

@@ -104,13 +104,14 @@ focus_follows_mouse = true
 # direction = "vertical"
 # action = "overview"
 
-# Screenshots save in the Pictures folder under Screenshots and post a notification with
-# an image preview. `PRINT` selects a region, `SHIFT+PRINT` captures the
-# focused output and `MOD+PRINT` the focused window. Add `CTRL` to copy to the
-# clipboard instead of saving; copied captures are preview-only. A saved
-# capture's notification shows its path and opens it with xdg-open when the
-# notification is activated. Every entry below only overrides the default with
-# the same keys, so define just the shortcuts you want to change.
+# Screenshot shortcuts are unbound by default. Enable individual bindings below.
+# Save writes to Pictures/Screenshots. Clipboard copies without saving.
+# Alternatively run knave dispatch screenshot <mode> <destination> via exec:
+# [[compositor.bind]]
+# keys = "F9"
+# dispatch = "exec"
+# args = ["knave", "dispatch", "screenshot", "output", "save"]
+
 # [[compositor.bind]]
 # keys = "PRINT"
 # dispatch = "screenshot"
