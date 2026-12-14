@@ -179,9 +179,107 @@ pub enum OverviewWindowAction {
     Close,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScreenshotMode {
+    Region,
+    Output,
+    Window,
+}
+impl std::str::FromStr for ScreenshotMode {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, String> {
+        match value {
+            "region" => Ok(Self::Region),
+            "output" => Ok(Self::Output),
+            "window" => Ok(Self::Window),
+            _ => Err(format!("expected region or output or window, got {value}")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScreenshotDestination {
+    Save,
+    Clipboard,
+}
+impl std::str::FromStr for ScreenshotDestination {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, String> {
+        match value {
+            "save" => Ok(Self::Save),
+            "clipboard" => Ok(Self::Clipboard),
+            _ => Err(format!("expected save or clipboard, got {value}")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FocusCycleDirection {
+    Next,
+    Previous,
+}
+impl std::str::FromStr for FocusCycleDirection {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, String> {
+        match value {
+            "next" => Ok(Self::Next),
+            "previous" => Ok(Self::Previous),
+            _ => Err(format!("expected next or previous, got {value}")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CardinalDirection {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+impl std::str::FromStr for CardinalDirection {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, String> {
+        match value {
+            "left" => Ok(Self::Left),
+            "right" => Ok(Self::Right),
+            "up" => Ok(Self::Up),
+            "down" => Ok(Self::Down),
+            _ => Err(format!("expected left or right or up or down, got {value}")),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "action", rename_all = "kebab-case")]
 pub enum DesktopCommand {
+    Screenshot {
+        mode: ScreenshotMode,
+        destination: ScreenshotDestination,
+    },
+    MoveFocusedToWorkspace {
+        workspace: WorkspaceId,
+    },
+    FocusCycle {
+        direction: FocusCycleDirection,
+    },
+    FocusDirection {
+        direction: CardinalDirection,
+    },
+    MoveDirection {
+        direction: CardinalDirection,
+    },
+    ResizeMaster {
+        delta: i16,
+    },
+    ToggleOverview,
+    PreviousWorkspace,
+    NextWorkspace,
+    LastWorkspace,
+    ResetMaster,
     PlacePanel {
         panel: ShellPanel,
         output: String,
@@ -652,6 +750,53 @@ mod tests {
     #[test]
     fn interaction_commands_roundtrip_and_default_target() {
         for command in [
+            DesktopCommand::Screenshot {
+                mode: ScreenshotMode::Region,
+                destination: ScreenshotDestination::Save,
+            },
+            DesktopCommand::Screenshot {
+                mode: ScreenshotMode::Window,
+                destination: ScreenshotDestination::Clipboard,
+            },
+            DesktopCommand::MoveFocusedToWorkspace {
+                workspace: WorkspaceId(2),
+            },
+            DesktopCommand::ResizeMaster { delta: -80 },
+            DesktopCommand::ToggleOverview,
+            DesktopCommand::PreviousWorkspace,
+            DesktopCommand::NextWorkspace,
+            DesktopCommand::LastWorkspace,
+            DesktopCommand::ResetMaster,
+            DesktopCommand::FocusCycle {
+                direction: FocusCycleDirection::Next,
+            },
+            DesktopCommand::FocusCycle {
+                direction: FocusCycleDirection::Previous,
+            },
+            DesktopCommand::FocusDirection {
+                direction: CardinalDirection::Left,
+            },
+            DesktopCommand::FocusDirection {
+                direction: CardinalDirection::Right,
+            },
+            DesktopCommand::FocusDirection {
+                direction: CardinalDirection::Up,
+            },
+            DesktopCommand::FocusDirection {
+                direction: CardinalDirection::Down,
+            },
+            DesktopCommand::MoveDirection {
+                direction: CardinalDirection::Left,
+            },
+            DesktopCommand::MoveDirection {
+                direction: CardinalDirection::Right,
+            },
+            DesktopCommand::MoveDirection {
+                direction: CardinalDirection::Up,
+            },
+            DesktopCommand::MoveDirection {
+                direction: CardinalDirection::Down,
+            },
             DesktopCommand::MoveWindow {
                 target: WindowTarget::Pointer,
             },
@@ -904,5 +1049,23 @@ mod tests {
             socket_path_for_display(OsStr::new("/tmp/runtime"), OsStr::new("../wayland-2")),
             PathBuf::from("/tmp/runtime/knave/desktop-.._wayland-2.sock")
         );
+    }
+    #[test]
+    fn native_arguments_parse() {
+        assert_eq!("region".parse(), Ok(ScreenshotMode::Region));
+        assert_eq!("output".parse(), Ok(ScreenshotMode::Output));
+        assert_eq!("window".parse(), Ok(ScreenshotMode::Window));
+        assert!("invalid".parse::<ScreenshotMode>().is_err());
+        assert_eq!("save".parse(), Ok(ScreenshotDestination::Save));
+        assert_eq!("clipboard".parse(), Ok(ScreenshotDestination::Clipboard));
+        assert!("invalid".parse::<ScreenshotDestination>().is_err());
+        assert_eq!("next".parse(), Ok(FocusCycleDirection::Next));
+        assert_eq!("previous".parse(), Ok(FocusCycleDirection::Previous));
+        assert!("invalid".parse::<FocusCycleDirection>().is_err());
+        assert_eq!("left".parse(), Ok(CardinalDirection::Left));
+        assert_eq!("right".parse(), Ok(CardinalDirection::Right));
+        assert_eq!("up".parse(), Ok(CardinalDirection::Up));
+        assert_eq!("down".parse(), Ok(CardinalDirection::Down));
+        assert!("invalid".parse::<CardinalDirection>().is_err());
     }
 }
