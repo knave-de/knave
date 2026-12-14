@@ -36,6 +36,8 @@ If multiple sessions are live, set `WAYLAND_DISPLAY` or `KNAVE_SOCKET` to select
 | `knave workspaces` | List workspace summaries. |
 | `knave desktop-version` | Query the running compositor package identity and version. |
 | `knave devices` | List input devices with their enabled state, capabilities, and matched `[[compositor.device]]` rule index. |
+| `knave keybinds` | Print active `modkey` and effective compositor bindings with custom/default flags. |
+| `knave watch` | Stream replacement `DesktopSnapshot` objects as newline-delimited JSON. |
 | `knave active-window` | Print the focused window, if any. |
 | `knave active-workspace` | Print the active workspace. |
 | `knave dispatch move-window [--target TARGET] [--window ID]` | Begin interactive movement/rearrangement; target selectors are mutually exclusive. |

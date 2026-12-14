@@ -1,7 +1,9 @@
-use knave_desktop_api::{CardinalDirection, FocusCycleDirection};
+use std::io::{self, Write};
+
+use knave_desktop_api::{CardinalDirection, ClientError, FocusCycleDirection};
 use knave_desktop_api::{
-    DesktopClient, DesktopCommand, DesktopQuery, DesktopRequest, DesktopResponse, ResizeEdge,
-    WindowId, WindowTarget, WorkspaceId,
+    DesktopClient, DesktopCommand, DesktopQuery, DesktopRequest, DesktopResponse,
+    DesktopSubscription, ResizeEdge, WindowId, WindowTarget, WorkspaceId,
 };
 
 fn usage() -> &'static str {
@@ -45,6 +47,8 @@ fn usage() -> &'static str {
   knave windows
   knave workspaces
   knave devices
+  knave keybinds
+  knave watch
   knave active-window
   knave active-workspace
   knave desktop-version"
@@ -321,6 +325,10 @@ fn parse_request(mut args: impl Iterator<Item = String>) -> Result<DesktopReques
             ensure_no_args(&mut args, "devices")?;
             Ok(DesktopRequest::Query(DesktopQuery::Devices))
         }
+        Some("keybinds") => {
+            ensure_no_args(&mut args, "keybinds")?;
+            Ok(DesktopRequest::Query(DesktopQuery::Keybinds))
+        }
         Some("active-window") => {
             ensure_no_args(&mut args, "active-window")?;
             Ok(DesktopRequest::Query(DesktopQuery::ActiveWindow))
@@ -351,12 +359,36 @@ pub fn run(args: &[String]) -> Result<(), String> {
         println!("{}", usage());
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("watch") {
+        let mut tail = args[1..].iter().cloned();
+        ensure_no_args(&mut tail, "watch")?;
+        return run_watch();
+    }
     let request = parse_request(args.iter().cloned())?;
     let mut client = DesktopClient::connect().map_err(|error| error.to_string())?;
     let response = client
         .request(&request)
         .map_err(|error| error.to_string())?;
     print_response(&response)
+}
+
+fn run_watch() -> Result<(), String> {
+    let mut subscription = DesktopSubscription::connect().map_err(|error| error.to_string())?;
+    let mut stdout = io::stdout().lock();
+    loop {
+        let snapshot = match subscription.next_snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(ClientError::Disconnected) => return Ok(()),
+            Err(error) => return Err(error.to_string()),
+        };
+        let line = serde_json::to_string(&snapshot).map_err(|error| error.to_string())?;
+        if let Err(error) = writeln!(stdout, "{line}").and_then(|()| stdout.flush()) {
+            if error.kind() == io::ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(error.to_string());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -387,6 +419,15 @@ mod tests {
         assert_eq!(
             parse_request(["devices"].map(str::to_owned).into_iter()).unwrap(),
             DesktopRequest::Query(DesktopQuery::Devices)
+        );
+        assert_eq!(
+            parse_request(["keybinds"].map(str::to_owned).into_iter()).unwrap(),
+            DesktopRequest::Query(DesktopQuery::Keybinds)
+        );
+        assert!(parse_request(["keybinds", "extra"].map(str::to_owned).into_iter()).is_err());
+        assert_eq!(
+            run(&["watch".into(), "extra".into()]).unwrap_err(),
+            "watch does not accept argument: extra"
         );
     }
 

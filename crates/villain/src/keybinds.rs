@@ -43,10 +43,16 @@ struct KeyCombination {
 struct Keybind {
     keys: KeyCombination,
     dispatch: Dispatch,
+    raw_keys: String,
+    resolved_keys: String,
+    dispatch_name: String,
+    args: Vec<String>,
+    custom: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct KeybindRegistry {
+    modkey: Modkey,
     bindings: Vec<Keybind>,
 }
 
@@ -57,6 +63,7 @@ impl KeybindRegistry {
 
     pub(crate) fn empty() -> Self {
         Self {
+            modkey: Modkey::Super,
             bindings: Vec::new(),
         }
     }
@@ -112,6 +119,11 @@ impl KeybindRegistry {
                 session_handle,
                 shortcut_id: shortcut_id.clone(),
             },
+            raw_keys: trigger.clone(),
+            resolved_keys: format_resolved_keys(&trigger, Modkey::Super),
+            dispatch_name: "global-shortcut".into(),
+            args: vec![shortcut_id],
+            custom: true,
         });
         Ok(trigger)
     }
@@ -148,7 +160,10 @@ impl KeybindRegistry {
             return Err("global shortcut trigger conflicts with an existing binding".into());
         }
         self.bindings[index].keys = key;
-        Ok(canonical_portal_trigger(trigger))
+        let canonical = canonical_portal_trigger(trigger);
+        self.bindings[index].raw_keys = canonical.clone();
+        self.bindings[index].resolved_keys = format_resolved_keys(&canonical, modkey);
+        Ok(canonical)
     }
 
     pub(crate) fn unregister_global(
@@ -181,14 +196,28 @@ impl KeybindRegistry {
             }
             let dispatch = parse_dispatch(spec)
                 .map_err(|error| format!("binding {:?}: {error}", spec.keys))?;
+            let resolved_keys = format_resolved_keys(&spec.keys, modkey);
             if let Some(binding) = base
                 .bindings
                 .iter_mut()
                 .find(|binding| binding.keys == keys)
             {
                 binding.dispatch = dispatch;
+                binding.raw_keys = spec.keys.clone();
+                binding.resolved_keys = resolved_keys;
+                binding.dispatch_name = spec.dispatch.clone();
+                binding.args = spec.args.clone();
+                binding.custom = true;
             } else {
-                base.bindings.push(Keybind { keys, dispatch });
+                base.bindings.push(Keybind {
+                    keys,
+                    dispatch,
+                    raw_keys: spec.keys.clone(),
+                    resolved_keys,
+                    dispatch_name: spec.dispatch.clone(),
+                    args: spec.args.clone(),
+                    custom: true,
+                });
             }
         }
         Ok(base)
@@ -268,9 +297,34 @@ impl KeybindRegistry {
             }
             let dispatch = parse_dispatch(spec)
                 .map_err(|error| format!("binding {:?}: {error}", spec.keys))?;
-            bindings.push(Keybind { keys, dispatch });
+            bindings.push(Keybind {
+                keys,
+                dispatch,
+                raw_keys: spec.keys.clone(),
+                resolved_keys: format_resolved_keys(&spec.keys, modkey),
+                dispatch_name: spec.dispatch.clone(),
+                args: spec.args.clone(),
+                custom: false,
+            });
         }
-        Ok(Self { bindings })
+        Ok(Self { modkey, bindings })
+    }
+
+    pub(crate) fn summaries(&self) -> knave_desktop_api::KeybindsInfo {
+        knave_desktop_api::KeybindsInfo {
+            modkey: self.modkey.as_str().into(),
+            bindings: self
+                .bindings
+                .iter()
+                .map(|binding| knave_desktop_api::KeybindSummary {
+                    raw_keys: binding.raw_keys.clone(),
+                    keys: binding.resolved_keys.clone(),
+                    dispatch: binding.dispatch_name.clone(),
+                    args: binding.args.clone(),
+                    custom: binding.custom,
+                })
+                .collect(),
+        }
     }
 
     pub(crate) fn find(
@@ -383,6 +437,55 @@ fn spec(keys: &str, dispatch: &str, args: &[&str]) -> BindSpec {
 enum Modkey {
     Alt,
     Super,
+}
+
+impl Modkey {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Alt => "Alt",
+            Self::Super => "Super",
+        }
+    }
+}
+
+fn format_resolved_keys(raw: &str, modkey: Modkey) -> String {
+    raw.split('+')
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(|token| match token.to_ascii_uppercase().as_str() {
+            "MOD" => modkey.as_str().to_string(),
+            "CTRL" | "CONTROL" => "Ctrl".to_string(),
+            "ALT" => "Alt".to_string(),
+            "SHIFT" => "Shift".to_string(),
+            "SUPER" | "LOGO" => "Super".to_string(),
+            "BUTTON_LEFT" => "Left Drag".to_string(),
+            "BUTTON_RIGHT" => "Right Drag".to_string(),
+            "BUTTON_MIDDLE" => "Middle Click".to_string(),
+            "RETURN" | "ENTER" => "Return".to_string(),
+            "ESCAPE" | "ESC" => "Esc".to_string(),
+            "SPACE" => "Space".to_string(),
+            "GRAVE" | "TILDE" | "~" => "`".to_string(),
+            "TAB" => "Tab".to_string(),
+            "LEFT" => "Left".to_string(),
+            "RIGHT" => "Right".to_string(),
+            "UP" => "Up".to_string(),
+            "DOWN" => "Down".to_string(),
+            "PRINT" => "Print".to_string(),
+            "BACKSPACE" => "Backspace".to_string(),
+            upper if upper.len() == 1 && upper.chars().all(|c| c.is_ascii_alphabetic()) => {
+                upper.to_string()
+            }
+            upper
+                if upper.starts_with('F')
+                    && upper.len() <= 3
+                    && upper[1..].chars().all(|c| c.is_ascii_digit()) =>
+            {
+                upper.to_string()
+            }
+            _ => token.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
 fn parse_modkey(value: &str) -> Result<Modkey, String> {
@@ -1426,5 +1529,47 @@ mod tests {
             Dispatch::ReloadConfig
         );
         assert!(parse_dispatch(&spec("F9", "reload", &["extra"])).is_err());
+    }
+
+    #[test]
+    fn summaries_resolve_modkey_and_mark_custom_overrides() {
+        let super_info = KeybindRegistry::defaults("Super").unwrap().summaries();
+        assert_eq!(super_info.modkey, "Super");
+        assert!(super_info.bindings.iter().all(|binding| !binding.custom));
+        let find = |info: &knave_desktop_api::KeybindsInfo, raw: &str| {
+            info.bindings
+                .iter()
+                .find(|binding| binding.raw_keys == raw)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(find(&super_info, "MOD").keys, "Super");
+        assert_eq!(find(&super_info, "MOD+Q").keys, "Super+Q");
+        assert_eq!(find(&super_info, "MOD+BUTTON_LEFT").keys, "Super+Left Drag");
+        assert_eq!(find(&super_info, "MOD+GRAVE").keys, "Super+`");
+
+        let alt_info = KeybindRegistry::defaults("Alt").unwrap().summaries();
+        assert_eq!(alt_info.modkey, "Alt");
+        assert_eq!(find(&alt_info, "MOD").keys, "Alt");
+        assert_eq!(find(&alt_info, "MOD+Q").keys, "Alt+Q");
+
+        let custom_info = KeybindRegistry::with_overrides(
+            "Super",
+            &[
+                spec("MOD+Q", "exec", &["wofi"]),
+                spec("MOD+B", "last-workspace", &[]),
+            ],
+        )
+        .unwrap()
+        .summaries();
+        let overridden = find(&custom_info, "MOD+Q");
+        assert!(overridden.custom);
+        assert_eq!(overridden.dispatch, "exec");
+        assert_eq!(overridden.args, ["wofi"]);
+        let added = find(&custom_info, "MOD+B");
+        assert!(added.custom);
+        assert_eq!(added.keys, "Super+B");
+        assert_eq!(added.dispatch, "last-workspace");
+        assert!(!find(&custom_info, "MOD+RETURN").custom);
     }
 }
