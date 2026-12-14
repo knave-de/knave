@@ -1,5 +1,6 @@
 //! Canonical Knave configuration loading, validation, and atomic writing.
 
+mod layers;
 pub mod quick_settings;
 mod recovery;
 mod writers;
@@ -971,50 +972,36 @@ pub struct ConfigDocument {
     recovered: bool,
     path: PathBuf,
     document: DocumentMut,
+    system: Vec<PathBuf>,
+    effective_source: Option<String>,
     config: Config,
 }
 
 impl ConfigDocument {
     pub fn load(path: impl Into<PathBuf>) -> Result<Self, ConfigError> {
-        let path = path.into();
-        let source = match fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(source) => {
-                return Err(ConfigError::Read { path, source });
-            }
-        };
+        Self::load_layers(path.into(), Vec::new())
+    }
 
-        let document = if source.trim().is_empty() {
-            DocumentMut::new()
-        } else {
-            source
-                .parse::<DocumentMut>()
-                .map_err(|source| ConfigError::Document {
-                    path: path.clone(),
-                    source,
-                })?
-        };
-        let config = if source.trim().is_empty() {
-            Config::default()
-        } else {
-            toml::from_str::<Config>(&source).map_err(|source| ConfigError::Parse {
-                path: path.clone(),
-                source,
-            })?
-        };
-        config.validate()?;
-
+    fn load_layers(path: PathBuf, system: Vec<PathBuf>) -> Result<Self, ConfigError> {
+        let document = layers::read(&path)?;
+        let (config, effective_source) = layers::effective(&path, &document, &system)?;
         Ok(Self {
             path,
             document,
-            recovered: false,
+            system,
+            effective_source,
             config,
+            recovered: false,
         })
     }
 
     pub fn at_default_path() -> Result<Self, ConfigError> {
-        Self::load(config_path()?)
+        Self::load_layers(config_path()?, layers::system_paths())
+    }
+
+    /// System configuration candidates in descending XDG priority.
+    pub fn system_paths() -> Vec<PathBuf> {
+        layers::system_paths()
     }
 
     pub fn default_path() -> Result<PathBuf, ConfigError> {
@@ -1033,6 +1020,30 @@ impl ConfigDocument {
         self.document.to_string()
     }
 
+    /// The merged explicit settings, before applying built-in defaults.
+    pub fn effective_source(&self) -> String {
+        self.effective_source
+            .clone()
+            .unwrap_or_else(|| self.source())
+    }
+
+    /// Validate a proposed replacement for the user document against its system layers.
+    pub fn with_user_source(&self, source: &str) -> Result<Self, ConfigError> {
+        let document = source.parse().map_err(|source| ConfigError::Document {
+            path: self.path.clone(),
+            source,
+        })?;
+        let (config, effective_source) = layers::effective(&self.path, &document, &self.system)?;
+        Ok(Self {
+            recovered: self.recovered,
+            path: self.path.clone(),
+            document,
+            system: self.system.clone(),
+            effective_source,
+            config,
+        })
+    }
+
     pub fn write(&mut self, config: Config) -> Result<(), ConfigError> {
         config.validate()?;
         if self.recovered {
@@ -1045,29 +1056,61 @@ impl ConfigDocument {
     }
 
     fn write_locked(&mut self, config: Config) -> Result<(), ConfigError> {
-        let mut current = Self::load(&self.path)?;
+        let mut current = Self::load_layers(self.path.clone(), self.system.clone())?;
         let merged = writers::merge(&self.config, config, &current.config)?;
         merged.validate()?;
-        apply_config(&mut current.document, &merged, &current.config);
+        if current.system.is_empty() {
+            apply_config(&mut current.document, &merged, &current.config);
+        } else {
+            layers::apply_user_changes(&mut current.document, &current.config, &merged)?;
+            let (effective, source) =
+                layers::effective(&current.path, &current.document, &current.system)?;
+            if effective != merged {
+                return Err(ConfigError::Invalid(
+                    "the change cannot be represented as a user override of the system configuration".into(),
+                ));
+            }
+            current.effective_source = source;
+        }
         atomic_write(&self.path, current.source().as_bytes())?;
         current.config = merged;
         *self = current;
         Ok(())
     }
 
+    pub fn init() -> Result<PathBuf, ConfigError> {
+        let path = Self::default_path()?;
+        let system = layers::system_paths();
+        if system.is_empty() {
+            Self::write_default_at(&path)?;
+        } else {
+            let _lock = writers::lock(&path)?;
+            check_new_config(&path)?;
+            let document = DocumentMut::new();
+            layers::effective(&path, &document, &system)?;
+            atomic_write(&path, b"# Add user overrides for Knave here.\n")?;
+        }
+        Ok(path)
+    }
+
     pub fn write_default_at(path: impl Into<PathBuf>) -> Result<Self, ConfigError> {
         let path = path.into();
         let _lock = writers::lock(&path)?;
-        if path.exists() || path.is_symlink() {
-            return Err(ConfigError::Invalid(format!(
-                "configuration already exists at {}",
-                path.display()
-            )));
-        }
+        check_new_config(&path)?;
         let mut document = Self::load(path.clone())?;
         document.write_locked(Config::default())?;
         Ok(document)
     }
+}
+
+fn check_new_config(path: &Path) -> Result<(), ConfigError> {
+    if path.exists() || path.is_symlink() {
+        return Err(ConfigError::Invalid(format!(
+            "configuration already exists at {}",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Apply typed settings to the TOML document while retaining unrecognized keys.
@@ -1640,8 +1683,11 @@ fn config_path() -> Result<PathBuf, ConfigError> {
     if let Some(path) = std::env::var_os("KNAVE_CONFIG") {
         return Ok(path.into());
     }
-    if let Some(path) = std::env::var_os("XDG_CONFIG_HOME") {
-        return Ok(PathBuf::from(path).join("knave/config.toml"));
+    if let Some(path) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        return Ok(path.join("knave/config.toml"));
     }
     let home =
         std::env::var_os("HOME").ok_or_else(|| ConfigError::Path("HOME is not set".into()))?;

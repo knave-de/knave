@@ -170,15 +170,15 @@ impl RuntimeConfig {
     }
 
     fn load_from(path: PathBuf) -> Result<Self, ConfigError> {
-        let document =
-            ConfigDocument::load(&path).map_err(|error| ConfigError(error.to_string()))?;
+        let document = ConfigDocument::load_session_path(&path)
+            .map_err(|error| ConfigError(error.to_string()))?;
         Self::from_document(document)
     }
 
     fn from_document(document: ConfigDocument) -> Result<Self, ConfigError> {
         let path = document.path().to_owned();
         let compositor = &document.config().compositor;
-        let source = document.source();
+        let source = document.effective_source();
         let source_value =
             toml::from_str::<toml::Value>(&source).expect("ConfigDocument source is valid TOML");
         let theme_window_style =

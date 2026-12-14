@@ -63,8 +63,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     .display()
             ),
             "init" => {
-                let path = ConfigDocument::default_path().map_err(|e| e.to_string())?;
-                ConfigDocument::write_default_at(path.clone()).map_err(|e| e.to_string())?;
+                let path = ConfigDocument::init().map_err(|e| e.to_string())?;
                 println!("created {}", path.display());
             }
             "check" => {
