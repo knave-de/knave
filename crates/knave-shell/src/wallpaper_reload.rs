@@ -188,7 +188,7 @@ fn image_fit(value: WallpaperFit) -> Option<ImageFit> {
 
 /// Reads the effective wallpaper from an already validated configuration.
 fn desired_at(path: &Path, data: &DataDirectories) -> Result<Desired, String> {
-    let document = ConfigDocument::load(path).map_err(|error| error.to_string())?;
+    let document = ConfigDocument::load_session_path(path).map_err(|error| error.to_string())?;
     match document.config().effective_wallpaper(data) {
         Some(effective) => Ok(Desired::Image {
             path: effective.image,

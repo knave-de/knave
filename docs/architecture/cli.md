@@ -13,13 +13,12 @@ The `knave` binary owns configuration and session operations:
 | `knave session start` | Load the canonical configuration and supervise Villain and configured Shell roles. |
 | `knave session check` | Validate the canonical configuration and report its backend and component binaries. |
 | `knave config path` | Print the resolved configuration path. |
-| `knave config init` | Create a default configuration; fail if the target already exists. |
+| `knave config init` | Create a user override file, or a default configuration when `KNAVE_CONFIG` is set. Fail if the target already exists. |
 | `knave config check` | Parse and validate the configuration without writing it. |
 | `knave config print` | Print the preserved editable TOML document. |
 
-Use `KNAVE_CONFIG` for an isolated file. Otherwise Knave resolves
-`$XDG_CONFIG_HOME/knave/config.toml`, falling back to
-`~/.config/knave/config.toml`.
+See the [configuration precedence](configuration.md#ownership-and-writes)
+for the user path, system directories, and isolated `KNAVE_CONFIG` override.
 
 ## Desktop control CLI
 

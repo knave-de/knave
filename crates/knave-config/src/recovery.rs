@@ -23,11 +23,20 @@ impl ConfigDocument {
     pub fn for_startup() -> Result<Self, ConfigError> {
         let path = Self::default_path()?;
         let cache = cache_path(&path);
-        Self::recover(path, cache.as_deref())
+        Self::recover_layers(path, cache.as_deref(), super::layers::system_paths())
     }
 
+    #[cfg(test)]
     fn recover(path: PathBuf, cache: Option<&Path>) -> Result<Self, ConfigError> {
-        match Self::load(&path) {
+        Self::recover_layers(path, cache, Vec::new())
+    }
+
+    fn recover_layers(
+        path: PathBuf,
+        cache: Option<&Path>,
+        system: Vec<PathBuf>,
+    ) -> Result<Self, ConfigError> {
+        match Self::load_layers(path.clone(), system) {
             Ok(doc) => return Ok(doc),
             Err(error @ (ConfigError::Read { .. } | ConfigError::Path(_))) => return Err(error),
             Err(error) => eprintln!("knave: configuration rejected at startup: {error}"),
@@ -42,6 +51,8 @@ impl ConfigDocument {
             .unwrap_or_else(|| Self {
                 path: path.clone(),
                 document: DocumentMut::new(),
+                system: Vec::new(),
+                effective_source: None,
                 config: Config::default(),
                 recovered: true,
             });
@@ -62,7 +73,7 @@ impl ConfigDocument {
         }
         let cache =
             cache_path(&self.path).ok_or_else(|| ConfigError::Path("no state directory".into()))?;
-        atomic_write_mode(&cache, self.source().as_bytes(), 0o600)
+        atomic_write_mode(&cache, self.effective_source().as_bytes(), 0o600)
     }
 }
 

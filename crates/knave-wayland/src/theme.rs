@@ -25,11 +25,12 @@ impl Selection {
         Self::from_document(&document, &data)
     }
     pub fn load() -> Result<Self, String> {
-        let config = config_path()?;
+        let document = ConfigDocument::at_default_path().map_err(|error| error.to_string())?;
         let data = theme_file::data_home().map_err(|error| error.to_string())?;
-        Self::at(&config, &data)
+        Self::from_document(&document, &data)
     }
 
+    #[cfg(test)]
     fn at(config: &Path, data: &Path) -> Result<Self, String> {
         let document = ConfigDocument::load(config).map_err(|error| error.to_string())?;
         Self::from_document(&document, data)
@@ -83,8 +84,9 @@ pub(super) fn watch_paths() -> Vec<PathBuf> {
     let Ok(config) = config_path() else {
         return Vec::new();
     };
-    let mut paths = vec![config.clone()];
-    if let (Ok(document), Ok(data)) = (ConfigDocument::load(&config), theme_file::data_home()) {
+    let mut paths = vec![config];
+    paths.extend(ConfigDocument::system_paths());
+    if let (Ok(document), Ok(data)) = (ConfigDocument::at_default_path(), theme_file::data_home()) {
         for variant in [Theme::Dark, Theme::Light] {
             if let Ok(path) =
                 theme_file::theme_css_path(&data, &document.config().appearance.theme_name, variant)

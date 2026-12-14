@@ -295,8 +295,7 @@ fn serve(config: Config, runtime: PathBuf, slot: Arc<AssignmentSlot>, gtk_policy
 /// Reads the canonical configuration after a reload event. Read or validation
 /// failures keep the current wallpaper assignment and GTK policy.
 fn load_reloaded_config() -> Result<Config, String> {
-    let path = ConfigDocument::default_path().map_err(|error| error.to_string())?;
-    let document = ConfigDocument::load(path).map_err(|error| error.to_string())?;
+    let document = ConfigDocument::at_default_path().map_err(|error| error.to_string())?;
     Ok(document.config().clone())
 }
 
