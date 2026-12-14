@@ -202,6 +202,12 @@ impl KeybindRegistry {
             level_key("XF86AudioMicMute", "microphone"),
             level_key("XF86MonBrightnessUp", "brighter"),
             level_key("XF86MonBrightnessDown", "dimmer"),
+            spec("PRINT", "screenshot", &["region", "save"]),
+            spec("SHIFT+PRINT", "screenshot", &["output", "save"]),
+            spec("MOD+PRINT", "screenshot", &["window", "save"]),
+            spec("CTRL+PRINT", "screenshot", &["region", "clipboard"]),
+            spec("CTRL+SHIFT+PRINT", "screenshot", &["output", "clipboard"]),
+            spec("MOD+SHIFT+PRINT", "screenshot", &["window", "clipboard"]),
             spec("MOD", "toggle-overview", &[]),
             spec("CTRL+ALT+L", "lock", &[]),
             spec("MOD+BUTTON_LEFT", "move-window", &["pointer"]),
@@ -1375,18 +1381,22 @@ mod tests {
         );
     }
     #[test]
-    fn screenshot_requires_an_explicit_binding() {
+    fn screenshot_defaults_can_be_overridden() {
         let print = [Keysym::new(keysyms::KEY_Print)];
         let defaults = KeybindRegistry::defaults("Super").unwrap();
-        for (ctrl, shift, logo) in [
-            (false, false, false),
-            (false, true, false),
-            (false, false, true),
-            (true, false, false),
-            (true, true, false),
-            (false, true, true),
+        use crate::screenshot::ScreenshotMode::{Output, Region, Window};
+        for (ctrl, shift, logo, mode, clipboard) in [
+            (false, false, false, Region, false),
+            (false, true, false, Output, false),
+            (false, false, true, Window, false),
+            (true, false, false, Region, true),
+            (true, true, false, Output, true),
+            (false, true, true, Window, true),
         ] {
-            assert_eq!(defaults.find(&print, ctrl, false, shift, logo), None);
+            assert_eq!(
+                defaults.find(&print, ctrl, false, shift, logo),
+                Some(Dispatch::Screenshot { mode, clipboard })
+            );
         }
         let argv = ["knave", "dispatch", "screenshot", "output", "save"];
         let registry = KeybindRegistry::with_overrides(

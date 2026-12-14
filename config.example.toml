@@ -104,7 +104,7 @@ focus_follows_mouse = true
 # direction = "vertical"
 # action = "overview"
 
-# Screenshot shortcuts are unbound by default. Enable individual bindings below.
+# Built-in screenshot shortcuts are listed below. Override any of them with a custom binding.
 # Save writes to Pictures/Screenshots. Clipboard copies without saving.
 # Alternatively run knave dispatch screenshot <mode> <destination> via exec:
 # [[compositor.bind]]
