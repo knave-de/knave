@@ -54,6 +54,8 @@ predefined = 1
 skip_empty = false
 
 # Server-side titlebars for xdg-decoration SSD and undecorated XWayland windows.
+# Setting enabled = false hides Knave's titlebars while keeping ServerSide
+# xdg-decoration negotiation so SSD clients stay borderless without fallback CSD bars.
 # Live-reloadable via `knave reload`.
 [compositor.titlebar]
 enabled = true

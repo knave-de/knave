@@ -4,17 +4,17 @@
 
 Villain's server-side titlebars are enabled by default and controlled by
 `[compositor.titlebar] enabled` (default `true`, live-reloadable via `knave reload`).
-When `enabled = true`, Villain honors the decoration mode requested by a Wayland
-client: a client with an `xdg-decoration` object defaults to server-side mode
-until it requests client-side mode, destroying the object returns the window to
-client-side mode on the next commit, and managed XWayland windows get a server
-titlebar unless Motif hints disable it. When `enabled = false`, Villain disables
-server-side titlebars for all windows and negotiates `ClientSide` for every
-active `xdg-decoration` object while remembering each client's requested mode so
-re-enabling titlebars live restores `ServerSide` for default and SSD clients
-without overriding explicit CSD clients. Clients without an `xdg-decoration`
-object keep their own chrome. Fullscreen and override-redirect windows never have
-a server titlebar.
+Villain always honors the decoration mode negotiated by Wayland clients: a client
+with an `xdg-decoration` object defaults to `ServerSide` until it requests
+`ClientSide`, and destroying the object returns the window to `ClientSide` on the
+next commit. When `enabled = true`, Villain draws a server titlebar for
+`ServerSide` Wayland windows and for managed XWayland windows unless Motif hints
+disable it. When `enabled = false`, Villain disables server-side titlebars for
+all windows while continuing to negotiate `ServerSide` with SSD-capable
+`xdg-decoration` clients (borderless SSD), so those clients do not draw fallback
+client-side titlebars. Explicit CSD clients and clients without an
+`xdg-decoration` object keep their own chrome. Fullscreen and override-redirect
+windows never have a server titlebar.
 
 A server titlebar reserves up to 34 logical pixels and offers minimize,
 maximize/restore, and close. Overview offers the same actions plus float/tile

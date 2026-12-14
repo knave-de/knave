@@ -175,26 +175,7 @@ pub(crate) const TITLEBAR_HEIGHT: i32 = 34;
 pub(crate) type DecorationMode =
     smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct XdgDecorationData {
-    pub active: bool,
-    pub requested: Option<DecorationMode>,
-    pub effective: DecorationMode,
-}
-
-pub(crate) struct XdgDecorationModeState(pub Mutex<XdgDecorationData>);
-
-pub(crate) fn effective_decoration_mode(
-    active: bool,
-    requested: Option<DecorationMode>,
-    titlebar_enabled: bool,
-) -> DecorationMode {
-    if !active || !titlebar_enabled {
-        DecorationMode::ClientSide
-    } else {
-        requested.unwrap_or(DecorationMode::ServerSide)
-    }
-}
+pub(crate) struct XdgDecorationModeState(pub Mutex<DecorationMode>);
 
 /// Whether the window uses a compositor-supplied titlebar.
 pub(crate) fn has_compositor_titlebar(window: &Window, enabled: bool) -> bool {
@@ -206,7 +187,7 @@ pub(crate) fn has_compositor_titlebar(window: &Window, enabled: bool) -> bool {
             states
                 .data_map
                 .get::<XdgDecorationModeState>()
-                .and_then(|state| state.0.lock().ok().map(|data| data.effective))
+                .and_then(|state| state.0.lock().ok().map(|mode| *mode))
                 == Some(DecorationMode::ServerSide)
         });
     }
@@ -915,32 +896,6 @@ impl Villain {
         for (index, workspace) in self.workspaces.iter_mut().enumerate() {
             let mut workspace_changed = false;
             for entry in &mut workspace.windows {
-                if let Some(toplevel) = entry.window.toplevel() {
-                    let mode_update = smithay::wayland::compositor::with_states(
-                        toplevel.wl_surface(),
-                        |states| {
-                            let decoration = states.data_map.get::<XdgDecorationModeState>()?;
-                            let mut data = decoration.0.lock().ok()?;
-                            if !data.active {
-                                return None;
-                            }
-                            let new_mode =
-                                effective_decoration_mode(data.active, data.requested, enabled);
-                            if data.effective != new_mode {
-                                data.effective = new_mode;
-                                Some(new_mode)
-                            } else {
-                                None
-                            }
-                        },
-                    );
-                    if let Some(new_mode) = mode_update {
-                        toplevel.with_pending_state(|state| {
-                            state.decoration_mode = Some(new_mode);
-                        });
-                        workspace_changed = true;
-                    }
-                }
                 let titlebar = has_compositor_titlebar(&entry.window, enabled);
                 if !titlebar {
                     removed_titlebars.push(entry.id);
@@ -3189,38 +3144,6 @@ mod tests {
         assert_eq!(
             nearest_center_in_direction(&tie, (0.0, 200.0), FocusDirection::Right),
             Some(0)
-        );
-    }
-
-    #[test]
-    fn effective_decoration_mode_respects_titlebar_policy() {
-        assert_eq!(
-            effective_decoration_mode(true, None, true),
-            DecorationMode::ServerSide
-        );
-        assert_eq!(
-            effective_decoration_mode(true, Some(DecorationMode::ServerSide), true),
-            DecorationMode::ServerSide
-        );
-        assert_eq!(
-            effective_decoration_mode(true, Some(DecorationMode::ClientSide), true),
-            DecorationMode::ClientSide
-        );
-        assert_eq!(
-            effective_decoration_mode(true, None, false),
-            DecorationMode::ClientSide
-        );
-        assert_eq!(
-            effective_decoration_mode(true, Some(DecorationMode::ServerSide), false),
-            DecorationMode::ClientSide
-        );
-        assert_eq!(
-            effective_decoration_mode(true, Some(DecorationMode::ClientSide), false),
-            DecorationMode::ClientSide
-        );
-        assert_eq!(
-            effective_decoration_mode(false, None, true),
-            DecorationMode::ClientSide
         );
     }
 }

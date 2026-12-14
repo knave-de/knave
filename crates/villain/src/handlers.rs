@@ -945,60 +945,41 @@ mod popup_geometry_tests {
 
 impl smithay::wayland::shell::xdg::decoration::XdgDecorationHandler for Villain {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
-        self.update_xdg_decoration(toplevel, true, None);
+        self.set_decoration_mode(toplevel, DecorationMode::ServerSide);
     }
 
     fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
-        self.update_xdg_decoration(toplevel, true, Some(mode));
+        self.set_decoration_mode(toplevel, mode);
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
-        self.update_xdg_decoration(toplevel, true, None);
+        self.set_decoration_mode(toplevel.clone(), DecorationMode::ServerSide);
     }
 
     fn decoration_destroyed(&mut self, toplevel: ToplevelSurface) {
-        self.update_xdg_decoration(toplevel, false, None);
+        self.set_decoration_mode(toplevel, DecorationMode::ClientSide);
     }
 }
 
 type DecorationMode = crate::workspaces::DecorationMode;
 
 impl Villain {
-    fn update_xdg_decoration(
-        &mut self,
-        toplevel: ToplevelSurface,
-        active: bool,
-        requested: Option<DecorationMode>,
-    ) {
-        let effective = crate::workspaces::effective_decoration_mode(
-            active,
-            requested,
-            self.config.titlebar.enabled,
-        );
+    fn set_decoration_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
         let changed = smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
-            let had_state = states
+            let had_mode = states
                 .data_map
                 .get::<crate::workspaces::XdgDecorationModeState>()
                 .is_some();
             states.data_map.insert_if_missing_threadsafe(|| {
-                crate::workspaces::XdgDecorationModeState(std::sync::Mutex::new(
-                    crate::workspaces::XdgDecorationData {
-                        active,
-                        requested,
-                        effective,
-                    },
-                ))
+                crate::workspaces::XdgDecorationModeState(std::sync::Mutex::new(mode))
             });
             if let Some(decoration) = states
                 .data_map
                 .get::<crate::workspaces::XdgDecorationModeState>()
-                && let Ok(mut data) = decoration.0.lock()
+                && let Ok(mut effective_mode) = decoration.0.lock()
             {
-                let new_object = !had_state || (!data.active && active);
-                let changed = new_object || data.effective != effective;
-                data.active = active;
-                data.requested = requested;
-                data.effective = effective;
+                let changed = !had_mode || *effective_mode != mode;
+                *effective_mode = mode;
                 return changed;
             }
             true
@@ -1012,7 +993,7 @@ impl Villain {
             }
             return;
         }
-        toplevel.with_pending_state(|state| state.decoration_mode = Some(effective));
+        toplevel.with_pending_state(|state| state.decoration_mode = Some(mode));
         let window = self.window_for_surface(toplevel.wl_surface());
         if window
             .as_ref()

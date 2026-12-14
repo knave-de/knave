@@ -2329,13 +2329,20 @@ fn xdg_decoration_titlebar_policy_and_live_reload() {
         queue.roundtrip(&mut client).unwrap();
         queue.roundtrip(&mut client).unwrap();
 
-        // With titlebar.enabled = false, all three receive ClientSide and have no titlebar.
-        for id in [1, 2, 3] {
-            assert_eq!(
-                client.decoration_modes[&id],
-                zxdg_toplevel_decoration_v1::Mode::ClientSide as u32
-            );
-        }
+        // With titlebar.enabled = false, default and SSD clients still negotiate ServerSide
+        // (avoiding fallback CSD bars), explicit CSD stays ClientSide, and none get a titlebar.
+        assert_eq!(
+            client.decoration_modes[&1],
+            zxdg_toplevel_decoration_v1::Mode::ServerSide as u32
+        );
+        assert_eq!(
+            client.decoration_modes[&2],
+            zxdg_toplevel_decoration_v1::Mode::ServerSide as u32
+        );
+        assert_eq!(
+            client.decoration_modes[&3],
+            zxdg_toplevel_decoration_v1::Mode::ClientSide as u32
+        );
         let initial_height_1 = client.configures[&1].height;
         inspect(&sender, |state| {
             for (window, rect, fullscreen, ..) in state.workspace_layout(0) {
@@ -2357,7 +2364,8 @@ fn xdg_decoration_titlebar_policy_and_live_reload() {
         queue.roundtrip(&mut client).unwrap();
         let floating_client_height_off = client.configures[&1].height;
 
-        // Reload false -> true: default and SSD clients become ServerSide; CSD stays ClientSide.
+        // Reload false -> true: default and SSD clients stay ServerSide and gain Knave's titlebar;
+        // explicit CSD stays ClientSide with no compositor titlebar.
         std::fs::write(&config_path, "[compositor.titlebar]\nenabled = true\n").unwrap();
         inspect(&sender, |state| {
             state
@@ -2411,7 +2419,8 @@ fn xdg_decoration_titlebar_policy_and_live_reload() {
             initial_height_1 - crate::workspaces::TITLEBAR_HEIGHT
         );
 
-        // Reload true -> false: all return to ClientSide and tiled height restores.
+        // Reload true -> false: default and SSD clients remain ServerSide (never coerced to CSD),
+        // compositor titlebars disappear, and tiled height restores.
         std::fs::write(&config_path, "[compositor.titlebar]\nenabled = false\n").unwrap();
         inspect(&sender, |state| {
             state
@@ -2421,12 +2430,18 @@ fn xdg_decoration_titlebar_policy_and_live_reload() {
         });
         queue.roundtrip(&mut client).unwrap();
         queue.roundtrip(&mut client).unwrap();
-        for id in [1, 2, 3] {
-            assert_eq!(
-                client.decoration_modes[&id],
-                zxdg_toplevel_decoration_v1::Mode::ClientSide as u32
-            );
-        }
+        assert_eq!(
+            client.decoration_modes[&1],
+            zxdg_toplevel_decoration_v1::Mode::ServerSide as u32
+        );
+        assert_eq!(
+            client.decoration_modes[&2],
+            zxdg_toplevel_decoration_v1::Mode::ServerSide as u32
+        );
+        assert_eq!(
+            client.decoration_modes[&3],
+            zxdg_toplevel_decoration_v1::Mode::ClientSide as u32
+        );
         assert_eq!(client.configures[&1].height, initial_height_1);
         inspect(&sender, |state| {
             for (window, rect, fullscreen, ..) in state.workspace_layout(0) {
