@@ -94,6 +94,7 @@ fn icon(shape: CursorShape) -> Option<CursorIcon> {
         CursorShape::Progress => CursorIcon::Progress,
         CursorShape::NotAllowed => CursorIcon::NotAllowed,
         CursorShape::Hidden => return None,
+        _ => CursorIcon::Default,
     })
 }
 

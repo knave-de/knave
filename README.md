@@ -48,8 +48,8 @@ with `scripts/install.sh --user` or an explicit `--prefix PATH`.
 Knave's internal IPC is private; external tools use the `knave` CLI or standard
 Wayland/D-Bus interfaces. See [the consolidation decision](docs/architecture/decisions/0017-single-executable.md).
 
-`knave-ui` and `knave-renderer` are consumed from the standalone Knave UI
-repository at a pinned revision.
+`knave-ui` and `knave-renderer` are consumed as published crates from the
+standalone Knave UI project.
 
 Session startup requires the `dconf` command to compile Knave's session-local
 window-button policy. On Arch Linux it is provided by the `dconf` package.
