@@ -1027,6 +1027,23 @@ impl ConfigDocument {
             .unwrap_or_else(|| self.source())
     }
 
+    /// Validate a proposed replacement for the user document against its system layers.
+    pub fn with_user_source(&self, source: &str) -> Result<Self, ConfigError> {
+        let document = source.parse().map_err(|source| ConfigError::Document {
+            path: self.path.clone(),
+            source,
+        })?;
+        let (config, effective_source) = layers::effective(&self.path, &document, &self.system)?;
+        Ok(Self {
+            recovered: self.recovered,
+            path: self.path.clone(),
+            document,
+            system: self.system.clone(),
+            effective_source,
+            config,
+        })
+    }
+
     pub fn write(&mut self, config: Config) -> Result<(), ConfigError> {
         config.validate()?;
         if self.recovered {
