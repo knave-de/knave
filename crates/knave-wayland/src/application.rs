@@ -277,17 +277,30 @@ pub(super) fn key(raw: u32) -> knave_ui::toolkit::Key {
         0xff54 => Key::Down,
         0xff50 => Key::Home,
         0xff57 => Key::End,
+        0xff55 => Key::PageUp,
+        0xff56 => Key::PageDown,
+        0xff63 => Key::Insert,
         0xff67 => Key::ContextMenu,
+        0xffbe => Key::F1,
+        0xffbf => Key::F2,
+        0xffc0 => Key::F3,
+        0xffc1 => Key::F4,
+        0xffc2 => Key::F5,
+        0xffc3 => Key::F6,
+        0xffc4 => Key::F7,
+        0xffc5 => Key::F8,
+        0xffc6 => Key::F9,
         0xffc7 => Key::F10,
+        0xffc8 => Key::F11,
+        0xffc9 => Key::F12,
         0xff08 => Key::Backspace,
         0xffff => Key::Delete,
-        0x61 | 0x41 => Key::A,
-        0x63 | 0x43 => Key::C,
-        0x78 | 0x58 => Key::X,
-        0x76 | 0x56 => Key::V,
-        0x71 | 0x51 => Key::Q,
-        0x6b | 0x4b => Key::K,
-        _ => Key::Other,
+        _ => match char::from_u32(xkbcommon::xkb::keysym_to_utf32(
+            xkbcommon::xkb::Keysym::new(raw),
+        )) {
+            Some(c) if !c.is_control() => Key::char(c),
+            _ => Key::Other,
+        },
     }
 }
 
@@ -344,5 +357,18 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn keysyms_map_control_navigation_and_normalized_character_keys() {
+        use knave_ui::toolkit::Key;
+        assert_eq!(key(0x20), Key::Space);
+        assert_eq!(key(0x61), Key::char('a'));
+        assert_eq!(key(0x41), Key::char('a'));
+        assert_eq!(key(0x4b), Key::char('k'));
+        assert_eq!(key(0x5a), Key::char('z'));
+        assert_eq!(key(0xff55), Key::PageUp);
+        assert_eq!(key(0xffc7), Key::F10);
+        assert_eq!(key(0xffe1), Key::Other);
     }
 }

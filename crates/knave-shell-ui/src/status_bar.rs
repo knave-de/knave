@@ -2254,10 +2254,7 @@ mod tests {
             .toolkit_scene
             .computed_style_for(
                 ElementId(50_000 + idle_index as u64),
-                knave_ui::toolkit::InteractionState {
-                    hovered: true,
-                    ..Default::default()
-                },
+                knave_ui::toolkit::InteractionState::default().hovered(true),
             )
             .unwrap();
         assert_eq!(
@@ -2279,10 +2276,7 @@ mod tests {
             .toolkit_scene
             .computed_style_for(
                 ElementId(50_000 + idle_index as u64),
-                knave_ui::toolkit::InteractionState {
-                    hovered: true,
-                    ..Default::default()
-                },
+                knave_ui::toolkit::InteractionState::default().hovered(true),
             )
             .unwrap();
         assert_eq!(

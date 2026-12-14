@@ -992,7 +992,7 @@ impl Application for Overview {
                     self.dispatch(DesktopCommand::SetOverviewVisible { visible: false });
                     return;
                 }
-                if *key == Key::K && modifiers.control {
+                if *key == Key::Character('k') && modifiers.control {
                     let _ = self.scene.set_focus(Some(SEARCH));
                     return;
                 }

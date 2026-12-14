@@ -124,10 +124,9 @@ advertises both; integer-scale compositors use the existing fallback.
 - knave-apps and knave-icons: application discovery and icon resolution.
 
 The UI toolkit and wgpu renderer live in the separate
-[Knave UI repository](https://github.com/knave-de/knave-ui). Both library dependencies
-are pinned to the same Git revision; a standalone Shell checkout fetches them through
-Cargo. Use Knave's managed workflow with `--change knave-ui --change knaveshell`
-for coordinated library/consumer changes.
+[Knave UI repository](https://github.com/knave-de/knave-ui) and are consumed as
+published crates from crates.io. Use a Cargo `[patch.crates-io]` override when
+testing coordinated local `knave-ui` and Shell changes.
 
 ### Native portal controls
 

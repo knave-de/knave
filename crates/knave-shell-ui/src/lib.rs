@@ -912,6 +912,7 @@ mod projection_tests {
                     spans.iter().all(|span| span.color.is_none_or(grayscale))
                 }
                 DisplayCommand::BeginOpacity { .. } | DisplayCommand::EndOpacity => true,
+                other => panic!("unexpected display command: {other:?}"),
             }
         }));
     }

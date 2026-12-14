@@ -219,7 +219,7 @@ impl Application for Agent {
                 ..
             } => self.confirm(),
             Input::Key {
-                key: Key::A,
+                key: Key::Character('a'),
                 pressed: true,
                 modifiers,
                 ..
