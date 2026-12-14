@@ -13,7 +13,7 @@ are developed together.
 | `knave-renderer` | wgpu device, surfaces, rendering, and frame scheduling |
 | `knave-ui` | Renderer-independent UI primitives and state transitions |
 | `knave-shell` | Desktop-facing shell composition and interaction |
-| Villain | Compositor, layout, focus, window management, and input policy |
+| `villain` | Compositor, layout, focus, window management, and input policy |
 
 Persistent configuration flows through Knave settings. Runtime state flows
 through the session runtime directory or a typed service interface. Shell code
@@ -25,6 +25,49 @@ crates, assets and rendering tests. This repository consumes their published
 crates and owns desktop composition, application integration and Wayland
 hosting.
 
-The Rust/wgpu shell is the supported implementation. It replaces the removed
-Qt path without changing ownership boundaries or silently changing the public
-desktop contract.
+
+## Desktop IPC
+
+The build produces one executable, `knave`. Session, Villain, Shell and
+helpers use private `knave --internal …` modes. Polkit remains the
+authorization boundary for privileged helpers.
+
+`knave-desktop-api` is a private coordinated-build contract. Update senders
+and receivers together. External clients use the
+[CLI](cli.md) or standard [Wayland](wayland-protocols.md) and D-Bus interfaces.
+
+Villain pushes complete snapshots on a dedicated subscription connection.
+The first initializes Shell, and later frames replace prior state. Pending
+updates can coalesce. Metadata changes advance the generation, while pointer
+motion and pixel-only commits leave it unchanged. Shell reconnects with
+backoff, rebuilds its state and invalidates previews even if a restarted
+compositor reuses a generation. Commands and previews have separate
+connections. See [performance](performance.md) for resource review.
+
+## Portal backend
+
+The separate XDG portal backend owns D-Bus requests, authorization, and
+PipeWire streams. Villain provides capture protocols. Shell presents consent
+and sharing controls via the coordinated private picker contract. Direct
+sessions configure activation for the matching backend.
+
+## Shell hosting and Overview
+
+`knave-wayland` owns connections, seat input, surfaces and frame callbacks.
+Shell applications own their scene state and actions. The host keeps input and
+layout in logical coordinates and uses fractional buffer scaling when both
+fractional-scale and viewporter are available.
+
+Shell owns Overview hit testing and sends pane rectangles, workspace IDs and
+corner radii to Villain. Villain validates geometry, applies it with the
+Overview surface commit, and draws workspace textures below Shell controls.
+Surface destruction clears pane and visibility state. Preview rendering uses
+the compositor textures directly and bounds its cached render targets.
+
+## Desktop services
+
+The session owns notifications and the Quick Settings service. Notification
+delivery uses `org.freedesktop.Notifications` when Knave can acquire the
+name. History and Do Not Disturb state live in the user's state directory.
+Quick Settings owns device queries and reports measured changes to Shell.
+Privileged charge-limit writes go through the Polkit-authorized helper.

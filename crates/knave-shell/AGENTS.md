@@ -180,4 +180,4 @@ component ownership separate from executable packaging. Owned children launch
 the same executable, never a separately installed component binary.
 `knave-desktop-api` contains private coordinated-build messages, not a public
 Rust/wire API. External control uses the documented `knave` CLI; standard
-Wayland/D-Bus interfaces remain public. See ADR 0017.
+Wayland/D-Bus interfaces remain public. See [desktop IPC](../../docs/architecture/component-boundaries.md#desktop-ipc).
