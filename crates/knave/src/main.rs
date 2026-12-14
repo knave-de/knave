@@ -8,7 +8,7 @@ fn usage() -> &'static str {
   knave session start|check
   knave config path|init|check|print
   knave reload
-  knave snapshot|windows|workspaces|devices|active-window|active-workspace|desktop-version
+  knave snapshot|windows|workspaces|devices|keybinds|watch|active-window|active-workspace|desktop-version
   knave dispatch <command> [args...]"
 }
 
@@ -79,8 +79,8 @@ fn run(args: &[String]) -> Result<(), String> {
             _ => return Err(usage().into()),
         },
         (
-            "reload" | "snapshot" | "windows" | "workspaces" | "devices" | "active-window"
-            | "active-workspace" | "desktop-version" | "dispatch",
+            "reload" | "snapshot" | "windows" | "workspaces" | "devices" | "keybinds" | "watch"
+            | "active-window" | "active-workspace" | "desktop-version" | "dispatch",
             _,
         ) => return knavectl::run(args),
         _ => return Err(usage().into()),

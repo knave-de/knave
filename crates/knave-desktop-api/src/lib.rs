@@ -87,6 +87,23 @@ pub struct DeviceSummary {
     pub matched_rule: Option<usize>,
 }
 
+/// An effective compositor key or mouse binding.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeybindSummary {
+    pub raw_keys: String,
+    pub keys: String,
+    pub dispatch: String,
+    pub args: Vec<String>,
+    pub custom: bool,
+}
+
+/// Active primary modifier and effective compositor bindings.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeybindsInfo {
+    pub modkey: String,
+    pub bindings: Vec<KeybindSummary>,
+}
+
 /// Maximum accepted CSS-derived logical-pixel corner radius for a pane.
 pub const MAX_OVERVIEW_PANE_RADIUS: u16 = 64;
 
@@ -351,6 +368,7 @@ pub enum DesktopQuery {
     Windows,
     Workspaces,
     Devices,
+    Keybinds,
     ActiveWindow,
     ActiveWorkspace,
     WorkspacePreview {
@@ -410,6 +428,7 @@ pub enum DesktopResponse {
     Windows(Vec<WindowSummary>),
     Workspaces(Vec<WorkspaceSummary>),
     Devices(Vec<DeviceSummary>),
+    Keybinds(KeybindsInfo),
     ActiveWindow(Option<WindowSummary>),
     ActiveWorkspace(WorkspaceId),
     WorkspacePreview(WorkspacePreview),
@@ -913,6 +932,36 @@ mod tests {
             r#"{"type":"version","payload":{"component":"villain 0.1.0"}}"#
         );
         assert!(!encoded.contains("protocol"));
+    }
+
+    #[test]
+    fn keybinds_query_and_response_round_trip() {
+        let query = DesktopRequest::Query(DesktopQuery::Keybinds);
+        let encoded_query = serde_json::to_string(&query).unwrap();
+        assert_eq!(
+            encoded_query,
+            r#"{"type":"query","payload":{"query":"keybinds"}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<DesktopRequest>(&encoded_query).unwrap(),
+            query
+        );
+
+        let response = DesktopResponse::Keybinds(KeybindsInfo {
+            modkey: "Super".into(),
+            bindings: vec![KeybindSummary {
+                raw_keys: "MOD+Q".into(),
+                keys: "Super+Q".into(),
+                dispatch: "close".into(),
+                args: Vec::new(),
+                custom: false,
+            }],
+        });
+        let encoded_response = serde_json::to_string(&response).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DesktopResponse>(&encoded_response).unwrap(),
+            response
+        );
     }
 
     #[test]
