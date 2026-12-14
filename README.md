@@ -10,7 +10,7 @@ Overview. Use Knave Settings to make the desktop your own.
 
 ## Configuration
 
-Open [Knave Settings](https://github.com/knave-de/knave-setings) from the app
+Open [Knave Settings](https://github.com/knave-de/knave-settings) from the app
 launcher. For options outside Settings, edit `~/.config/knave/config.toml`.
 See the [configuration guide](https://knave-de.github.io/desktop/configuration/)
 and [example TOML](config.example.toml).
