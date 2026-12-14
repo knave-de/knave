@@ -43,6 +43,7 @@ pub struct RuntimeConfig {
     pub switch_to_new_window_workspace: bool,
     pub workspace: knave_config::CompositorWorkspaceConfig,
     pub appearance: knave_config::WindowAppearance,
+    pub titlebar: knave_config::TitlebarConfig,
     pub(crate) theme_focused_shadows: Vec<knave_config::appearance::Shadow>,
     pub(crate) theme_focused_outline: Option<knave_config::appearance::EdgeColors>,
     pub(crate) decoration_palette: crate::appearance::palette::DecorationPalette,
@@ -242,6 +243,7 @@ impl RuntimeConfig {
             switch_to_new_window_workspace: compositor.switch_to_new_window_workspace,
             workspace: compositor.workspace,
             appearance,
+            titlebar: compositor.titlebar,
             theme_focused_shadows,
             theme_focused_outline,
             decoration_palette: crate::appearance::palette::DecorationPalette::load(
@@ -644,6 +646,28 @@ scroll_method = "two_finger"
         fs::write(&path, "[portal]\nreduced_motion = false\n").unwrap();
         let disabled = enabled.reload().unwrap();
         assert!(!disabled.reduced_motion);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn titlebar_policy_is_projected_and_reloaded() {
+        let directory =
+            std::env::temp_dir().join(format!("villain-titlebar-policy-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.toml");
+        fs::write(&path, "[compositor]\nmodkey = \"Super\"\n").unwrap();
+
+        let default_config = RuntimeConfig::load_from(path.clone()).unwrap();
+        assert!(default_config.titlebar.enabled);
+
+        fs::write(&path, "[compositor.titlebar]\nenabled = false\n").unwrap();
+        let disabled = default_config.reload().unwrap();
+        assert!(!disabled.titlebar.enabled);
+
+        fs::write(&path, "[compositor.titlebar]\nenabled = true\n").unwrap();
+        let enabled = disabled.reload().unwrap();
+        assert!(enabled.titlebar.enabled);
 
         fs::remove_dir_all(directory).unwrap();
     }

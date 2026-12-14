@@ -53,6 +53,11 @@ predefined = 1
 # Opt in to skipping empty slots for next/previous shortcuts and workspace swipes.
 skip_empty = false
 
+# Server-side titlebars for xdg-decoration SSD and undecorated XWayland windows.
+# Live-reloadable via `knave reload`.
+[compositor.titlebar]
+enabled = true
+
 [compositor.keyboard]
 # Example: layout = "us,de", variant = ",nodeadkeys", options = "grp:alt_shift_toggle"
 layout = ""
@@ -190,6 +195,10 @@ dispatch = "last-workspace"
 # Other accepted values are tty and winit.
 backend = "auto"
 restart_on_failure = true
+# GTK/GSettings window action button layout policy:
+# "auto" follows [compositor.titlebar].enabled (":minimize,maximize,close" when true, ":" when false),
+# "standard" always sets ":minimize,maximize,close", and "none" always sets ":".
+window_controls = "auto"
 # Launch commands after the shell is ready. Each is executable plus arguments;
 # use ["sh", "-lc", "..."] only when shell syntax is needed.
 # [[session.startup]]

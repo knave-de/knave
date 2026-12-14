@@ -99,7 +99,7 @@ fn supervise(
     SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
     install_signal_handlers();
     let runtime = runtime_directory()?;
-    let settings = gtk_settings::Policy::start(&runtime)?;
+    let settings = gtk_settings::Policy::start(&runtime, config.effective_gtk_button_layout())?;
     let profile = Some(settings.profile());
     let gtk_config_dirs = Some(settings.gtk_config_dirs());
     let _notifications = if config.notifications.enabled {
@@ -133,7 +133,12 @@ fn supervise(
         return Err(error);
     }
     slot.retarget(&display);
-    let _assignment = wallpaper_assignment::thread(config.clone(), runtime.clone(), slot.clone());
+    let _assignment = wallpaper_assignment::thread(
+        config.clone(),
+        runtime.clone(),
+        slot.clone(),
+        settings.reloader(),
+    );
     let xwayland_display = if config.session.startup.is_empty() {
         None
     } else {

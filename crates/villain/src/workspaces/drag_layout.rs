@@ -61,7 +61,7 @@ impl Villain {
         self.release_pointer_buttons();
         let area = self.workspace_usable_area(self.active_workspace);
         let output = self.workspace_output_geometry(self.active_workspace);
-        let (min, max) = Self::window_constraints(window);
+        let (min, max) = self.window_constraints(window);
         let entry = self.workspaces[self.active_workspace]
             .windows
             .iter_mut()

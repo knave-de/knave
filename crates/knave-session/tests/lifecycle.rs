@@ -49,6 +49,24 @@ impl Fixture {
 }
 
 fn start_fixture(status: &str, restart: bool, secondary: bool) -> Fixture {
+    start_fixture_with_config(
+        status,
+        restart,
+        secondary,
+        "",
+        "",
+        knave_config::GTK_BUTTON_LAYOUT_STANDARD,
+    )
+}
+
+fn start_fixture_with_config(
+    status: &str,
+    restart: bool,
+    secondary: bool,
+    extra_session_config: &str,
+    extra_config: &str,
+    expected_button_layout: &str,
+) -> Fixture {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let user_gtk = root.join("gtk-4.0");
@@ -72,7 +90,7 @@ fn start_fixture(status: &str, restart: bool, secondary: bool) -> Fixture {
     fs::write(
         config_dir.join("config.toml"),
         format!(
-            "[session]\nbackend = \"tty\"\nrestart_on_failure = {restart}\n[shell]\nstart_overview_service = false\n[notifications]\nenabled = false\n",
+            "[session]\nbackend = \"tty\"\nrestart_on_failure = {restart}\n{extra_session_config}[shell]\nstart_overview_service = false\n[notifications]\nenabled = false\n{extra_config}",
         ),
     )
     .unwrap();
@@ -100,6 +118,10 @@ fn start_fixture(status: &str, restart: bool, secondary: bool) -> Fixture {
             .env("XDG_CONFIG_DIRS", inherited_dirs)
             .env("KNAVE_LIFECYCLE_TEST_ROOT", root)
             .env("KNAVE_LIFECYCLE_TEST_EXIT", status)
+            .env(
+                "KNAVE_LIFECYCLE_TEST_EXPECTED_LAYOUT",
+                expected_button_layout,
+            )
             .env(
                 "KNAVE_LIFECYCLE_TEST_OUTPUTS",
                 if secondary { "2" } else { "1" },
@@ -277,6 +299,36 @@ fn killed_supervisor_terminates_managed_children_via_pdeathsig() {
 }
 
 #[test]
+fn disabled_titlebars_hide_gtk_window_controls_in_auto_mode() {
+    let mut fixture = start_fixture_with_config(
+        "0",
+        false,
+        false,
+        "",
+        "[compositor.titlebar]\nenabled = false\n",
+        knave_config::GTK_BUTTON_LAYOUT_NONE,
+    );
+    fs::write(fixture.root().join("quit"), "").unwrap();
+    assert!(fixture.session.wait().success());
+    assert_policy_cleaned(&fixture);
+}
+
+#[test]
+fn explicit_standard_window_controls_decouple_from_disabled_titlebars() {
+    let mut fixture = start_fixture_with_config(
+        "0",
+        false,
+        false,
+        "window_controls = \"standard\"\n",
+        "[compositor.titlebar]\nenabled = false\n",
+        knave_config::GTK_BUTTON_LAYOUT_STANDARD,
+    );
+    fs::write(fixture.root().join("quit"), "").unwrap();
+    assert!(fixture.session.wait().success());
+    assert_policy_cleaned(&fixture);
+}
+
+#[test]
 #[ignore = "subprocess fixture"]
 fn component() {
     use std::io::Write;
@@ -302,9 +354,11 @@ fn component() {
         ],
         "every desktop child must preserve inherited defaults and receive the session fallback"
     );
+    let expected_layout = env::var("KNAVE_LIFECYCLE_TEST_EXPECTED_LAYOUT")
+        .unwrap_or_else(|_| knave_config::GTK_BUTTON_LAYOUT_STANDARD.into());
     assert_eq!(
         fs::read_to_string(gtk_config.join("gtk-4.0/settings.ini")).unwrap(),
-        "[Settings]\ngtk-decoration-layout=:minimize,maximize,close\n"
+        format!("[Settings]\ngtk-decoration-layout={expected_layout}\n")
     );
     let shell = env::var_os("WAYLAND_DISPLAY");
     let log = if shell.is_some() {

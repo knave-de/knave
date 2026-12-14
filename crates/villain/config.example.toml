@@ -37,6 +37,11 @@ switch_to_new_window_workspace = true
 predefined = 1
 skip_empty = false
 
+# Server-side titlebars for xdg-decoration SSD and undecorated XWayland windows.
+# Live-reloadable via `knave reload`.
+[compositor.titlebar]
+enabled = true
+
 [compositor.input]
 tap_to_click = true
 natural_scroll = true

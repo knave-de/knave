@@ -194,8 +194,12 @@ impl Villain {
             {
                 return false;
             }
-            if let Some(bar) = crate::workspaces::titlebar_rect(&window, rect, fullscreen)
-                && bar.to_f64().contains(self.pointer_location)
+            if let Some(bar) = crate::workspaces::titlebar_rect(
+                &window,
+                rect,
+                fullscreen,
+                self.config.titlebar.enabled,
+            ) && bar.to_f64().contains(self.pointer_location)
                 && {
                     let (_, _, frame, inner_radii) = self.input_shape(&window, rect);
                     crate::appearance::rounded_contains(frame, inner_radii, self.pointer_location)
@@ -597,7 +601,7 @@ impl Villain {
                 }
                 if drag.moved {
                     let rect = if let Some(edges) = edges {
-                        let (min, max) = Self::window_constraints(window);
+                        let (min, max) = self.window_constraints(window);
                         {
                             let bounds = self.floating_placement(
                                 self.workspace_output_geometry(self.active_workspace),

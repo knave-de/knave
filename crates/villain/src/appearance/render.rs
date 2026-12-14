@@ -465,7 +465,12 @@ impl EffectsRenderer {
         let windows_started = profile.then(Instant::now);
         for (window, rect, fullscreen, maximized, tiled, _) in &windows {
             let is_focused = KeyboardFocus::for_window(window) == focused;
-            let titlebar = crate::workspaces::titlebar_rect(window, *rect, *fullscreen);
+            let titlebar = crate::workspaces::titlebar_rect(
+                window,
+                *rect,
+                *fullscreen,
+                state.config.titlebar.enabled,
+            );
             key.windows
                 .push((*rect, *fullscreen, *maximized, *tiled, is_focused));
             let elements = window_elements(
@@ -634,7 +639,12 @@ impl EffectsRenderer {
             } else {
                 Edges::default()
             };
-            let titlebar = crate::workspaces::titlebar_rect(&window, rect, fullscreen);
+            let titlebar = crate::workspaces::titlebar_rect(
+                &window,
+                rect,
+                fullscreen,
+                state.config.titlebar.enabled,
+            );
             let frame = crate::appearance::frame_rect(rect, titlebar);
             let outer = crate::appearance::outer_rect(rect, titlebar, widths);
             let radii = normalized_radii(
