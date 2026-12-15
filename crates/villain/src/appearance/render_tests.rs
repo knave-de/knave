@@ -437,14 +437,33 @@ fn demotion_drops_live_textures_and_keeps_snapshots() {
         TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None)
     };
     let mut effects = EffectsRenderer::default();
-    let pane = |workspace, snapshot: bool, texture| CachedPane {
+    effects.ensure_programs(&mut renderer).unwrap();
+    let program = effects.programs.as_ref().unwrap().1.clone();
+    let shader = |renderer: &mut GlesRenderer| {
+        let content =
+            Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, (4, 4).into())
+                .unwrap();
+        let full = Rectangle::from_size((4, 4).into());
+        PaneShader(Arc::new(texture_shader_at_scale(
+            renderer,
+            content,
+            &program,
+            Rectangle::from_size((4, 4).into()),
+            full,
+            1.0,
+            [0.0; 4],
+            1.0,
+            full,
+        )))
+    };
+    let pane = |workspace, snapshot: bool, shader| CachedPane {
         workspace,
         geometry: Rectangle::from_size((4, 4).into()),
         target: (4, 4).into(),
         corner_radius: 0,
         sources: Vec::new(),
         snapshot: snapshot.then(|| ((4, 4).into(), Vec::new())),
-        texture,
+        shader,
     };
     let scene = |workspace, texture| CachedScene {
         key: SceneKey {
@@ -464,14 +483,14 @@ fn demotion_drops_live_textures_and_keeps_snapshots() {
     for workspace in 1..=3 {
         effects
             .panes
-            .push_back(pane(workspace, false, texture(&mut renderer)));
+            .push_back(pane(workspace, false, shader(&mut renderer)));
         effects
             .scenes
             .push_back(scene(workspace, texture(&mut renderer)));
     }
     effects
         .panes
-        .push_back(pane(5, true, texture(&mut renderer)));
+        .push_back(pane(5, true, shader(&mut renderer)));
     assert!(!effects.set_overview_live(Some(1..=3)));
     // Selecting workspace 3 demotes workspace 1 and promotes workspace 4.
     assert!(effects.set_overview_live(Some(2..=4)));

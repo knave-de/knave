@@ -25,8 +25,8 @@ use smithay::{
                 utils::{CropRenderElement, Relocate, RelocateRenderElement},
             },
             gles::{
-                GlesError, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
-                UniformName, UniformType,
+                GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture,
+                Uniform, UniformName, UniformType,
                 element::{PixelShaderElement, TextureShaderElement},
             },
             utils::CommitCounter,
@@ -36,7 +36,7 @@ use smithay::{
     utils::{Logical, Physical, Rectangle, Scale, Size, Transform},
     wayland::{seat::WaylandFocus, shell::wlr_layer::Layer},
 };
-use std::{collections::VecDeque, ops::RangeInclusive, time::Instant};
+use std::{collections::VecDeque, ops::RangeInclusive, sync::Arc, time::Instant};
 
 smithay::backend::renderer::element::render_elements! {
     pub EffectElement<=GlesRenderer>;
@@ -47,6 +47,7 @@ smithay::backend::renderer::element::render_elements! {
     Shape=PixelShaderElement,
     Texture=TextureRenderElement<GlesTexture>,
     Filter=TextureShaderElement,
+    Pane=PaneShader,
 }
 
 #[derive(Debug)]
@@ -128,7 +129,7 @@ struct CachedPane {
     /// Present for snapshot panes, which ignore client commits and refresh only
     /// when this layout changes or the workspace is demoted from the live set.
     snapshot: Option<SnapshotLayout>,
-    texture: TextureBuffer<GlesTexture>,
+    shader: PaneShader,
 }
 type SnapshotLayout = (
     Size<i32, Logical>,
@@ -1047,9 +1048,9 @@ impl EffectsRenderer {
         workspace: usize,
         geometry: Geometry,
         corner_radius: u16,
-        live: bool,
+        largest_live_pane: Option<Geometry>,
     ) -> Result<EffectElement, EffectError> {
-        // Panes are drawn at output resolution like the desktop they preview.
+        // Each pane texture has the same pixel dimensions as its destination.
         let scale = state.config.output_scale;
         let target = physical_rect(geometry, scale).size;
         let full_target = Rectangle::from_size(target);
@@ -1059,24 +1060,19 @@ impl EffectsRenderer {
                 && p.target == target
                 && p.corner_radius == corner_radius
         };
-        let cached_element = |cached: &CachedPane| {
-            EffectElement::Texture(scaled_texture_element(
-                &cached.texture,
-                geometry,
-                full_target,
-                scale,
-                1.0,
-            ))
-        };
-        // Live panes compare client sources, which needs the full preview scene;
-        // snapshots compare only the cheap window layout.
-        let (scene, sources, snapshot) = if live {
-            let scene = self.scene(state, renderer, workspace, SceneLayers::Preview, scale)?;
-            let sources: Vec<_> = scene
+        let cached_element = |cached: &CachedPane| EffectElement::Pane(cached.shader.clone());
+        let source = state.workspace_output_geometry(workspace).size;
+        // The full preview and its strip card share one scene, sized for the
+        // largest pane that samples it.
+        let (scene, sources, snapshot) = if let Some(largest) = largest_live_pane {
+            let largest = physical_rect(largest, scale).size;
+            let (scene, scene_scale) =
+                self.pane_scene(state, renderer, workspace, scale, source, largest)?;
+            let sources = scene
                 .iter()
-                .map(|element| source_key(element, scale))
+                .map(|element| source_key(element, scene_scale))
                 .collect();
-            (Some(scene), sources, None)
+            (Some((scene, scene_scale)), sources, None)
         } else {
             (None, Vec::new(), Some(snapshot_layout(state, workspace)))
         };
@@ -1132,25 +1128,16 @@ impl EffectsRenderer {
         {
             self.panes.pop_front();
         }
-        let source = state.workspace_output_geometry(workspace).size;
         let content = match scene {
-            Some(scene) => self.pane_content(renderer, scene, source, target, scale)?,
+            Some((scene, scene_scale)) => {
+                self.pane_content(renderer, scene, source, target, scene_scale)?
+            }
             None => {
-                // Snapshots compose the workspace directly at thumbnail size.
-                // Sub-pixel windows cannot be composed there, so those fall
-                // back to the output-resolution scene.
-                let low = thumbnail_scale(scale, source, target);
                 let result = self
-                    .scene(state, renderer, workspace, SceneLayers::Preview, low)
-                    .and_then(|scene| self.pane_content(renderer, scene, source, target, low));
-                let result = match result {
-                    Err(EffectError::TargetTooLarge) if low != scale => self
-                        .scene(state, renderer, workspace, SceneLayers::Preview, scale)
-                        .and_then(|scene| {
-                            self.pane_content(renderer, scene, source, target, scale)
-                        }),
-                    result => result,
-                };
+                    .pane_scene(state, renderer, workspace, scale, source, target)
+                    .and_then(|(scene, scene_scale)| {
+                        self.pane_content(renderer, scene, source, target, scene_scale)
+                    });
                 // The finished snapshot is the only retained copy.
                 self.scenes.retain(|entry| {
                     entry.key.workspace != workspace || entry.key.layers != SceneLayers::Preview
@@ -1160,23 +1147,21 @@ impl EffectsRenderer {
         };
         self.ensure_programs(renderer)
             .map_err(EffectError::Renderer)?;
-        // Rounding runs in pane pixels, so the logical radius is scaled once here.
+        // Shade the corners when drawing the pane onto the output.
         let radius = f32::from(corner_radius)
             .min(geometry.size.w as f32 / 2.0)
-            .min(geometry.size.h as f32 / 2.0)
-            * scale as f32;
-        let element = filtered(
+            .min(geometry.size.h as f32 / 2.0);
+        let shader = PaneShader(Arc::new(texture_shader_at_scale(
             renderer,
             content,
             &self.programs.as_ref().expect("compiled pane shader").1,
-            (0, 0).into(),
+            geometry,
+            full_target,
+            scale,
             [radius; 4],
             1.0,
-            (0.0, 0.0),
-            0.0,
-        );
-        let texture = render_scaled_texture(renderer, target, 1.0, &[element], [0.0; 4])?;
-        let texture = TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None);
+            full_target,
+        )));
         let cached = CachedPane {
             workspace,
             geometry,
@@ -1184,12 +1169,37 @@ impl EffectsRenderer {
             corner_radius,
             sources,
             snapshot,
-            texture,
+            shader,
         };
         let element = cached_element(&cached);
         self.panes.push_back(cached);
         Ok(element)
     }
+    fn pane_scene(
+        &mut self,
+        state: &Villain,
+        renderer: &mut GlesRenderer,
+        workspace: usize,
+        output_scale: f64,
+        source: Size<i32, Logical>,
+        target: Size<i32, Physical>,
+    ) -> Result<(Vec<EffectElement>, f64), EffectError> {
+        let scale = thumbnail_scale(output_scale, source, target);
+        match self.scene(state, renderer, workspace, SceneLayers::Preview, scale) {
+            // Tiny targets can round window effects down to zero pixels.
+            Err(EffectError::TargetTooLarge) if scale != output_scale => self
+                .scene(
+                    state,
+                    renderer,
+                    workspace,
+                    SceneLayers::Preview,
+                    output_scale,
+                )
+                .map(|scene| (scene, output_scale)),
+            result => result.map(|scene| (scene, scale)),
+        }
+    }
+
     /// Covers a pane-sized target with a workspace scene composed at `scene_scale`.
     fn pane_content(
         &mut self,

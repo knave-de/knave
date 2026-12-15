@@ -87,6 +87,29 @@ pub(crate) fn live_workspace_range(
     Some(selected.saturating_sub(1)..=(selected + 1).min(workspace_count - 1))
 }
 
+/// The largest pane of a live workspace; its scene is shared by the workspace's
+/// smaller panes. `panes` must be sorted largest first.
+fn largest_live_pane(
+    panes: &[OverviewPane],
+    live: Option<&RangeInclusive<usize>>,
+    workspace: usize,
+) -> Option<Rectangle<i32, Logical>> {
+    if !live?.contains(&workspace) {
+        return None;
+    }
+    let pane = panes
+        .iter()
+        .find(|pane| pane.workspace.0 as usize == workspace + 1)?;
+    Some(Rectangle::new(
+        (pane.x, pane.y).into(),
+        (
+            i32::try_from(pane.width).ok()?,
+            i32::try_from(pane.height).ok()?,
+        )
+            .into(),
+    ))
+}
+
 impl Villain {
     /// Whether a workspace has an overview pane that tracks live content, so
     /// its clients need frame callbacks and their commits need repaints.
@@ -451,8 +474,11 @@ pub(crate) fn overview_elements(
             pane.workspace.0 as usize - 1,
             Rectangle::new((pane.x, pane.y).into(), (width, height).into()),
             pane.corner_radius,
-            live.as_ref()
-                .is_some_and(|live| live.contains(&(pane.workspace.0 as usize - 1))),
+            largest_live_pane(
+                &overview_panes,
+                live.as_ref(),
+                pane.workspace.0 as usize - 1,
+            ),
         );
         state.appearance_renderer = effects;
         let element = match element {
