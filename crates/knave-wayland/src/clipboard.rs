@@ -36,6 +36,7 @@ pub(super) struct Clipboard {
     pub manager: Option<DataDeviceManagerState>,
     pub device: Option<DataDevice>,
     source: Option<CopyPasteSource>,
+    source_slot: Option<usize>,
     contents: Arc<[u8]>,
     transfers: Vec<Transfer>,
     next: u64,
@@ -47,6 +48,7 @@ impl Clipboard {
         if let Some(source) = self.source.take() {
             source.inner().destroy();
         }
+        self.source_slot = None;
         self.contents = Arc::from([]);
         self.serial = None;
     }
@@ -55,6 +57,7 @@ impl Clipboard {
             manager,
             device: None,
             source: None,
+            source_slot: None,
             contents: Arc::from([]),
             transfers: Vec::new(),
             next: 0,
@@ -63,9 +66,9 @@ impl Clipboard {
     }
 }
 impl Runtime {
-    pub(super) fn copy_text(&mut self, text: String, qh: &QueueHandle<Self>) {
+    pub(super) fn copy_text(&mut self, slot_index: usize, text: String, qh: &QueueHandle<Self>) {
         if text.len() > MAX_TEXT_BYTES {
-            self.clipboard_error("copy exceeds text limit");
+            self.clipboard_error(slot_index, "copy exceeds text limit");
             return;
         }
         let (Some(manager), Some(device), Some(serial)) = (
@@ -73,7 +76,10 @@ impl Runtime {
             &self.clipboard.device,
             self.clipboard.serial,
         ) else {
-            self.clipboard_error("clipboard is unavailable without a seat and input serial");
+            self.clipboard_error(
+                slot_index,
+                "clipboard is unavailable without a seat and input serial",
+            );
             return;
         };
         let source = manager.create_copy_paste_source(qh, MIMES);
@@ -81,17 +87,24 @@ impl Runtime {
         if let Some(previous) = self.clipboard.source.replace(source) {
             previous.inner().destroy();
         }
+        self.clipboard.source_slot = Some(slot_index);
         self.clipboard.contents = Arc::from(text.into_bytes());
     }
-    fn clipboard_error(&mut self, message: &str) {
-        if let Some(app) = &mut self.app {
+    fn clipboard_error(&mut self, slot_index: usize, message: &str) {
+        if let Some(slot) = self.slots.get_mut(slot_index)
+            && let Some(app) = &mut slot.app
+        {
+            let mut closed = false;
             notify_error(
                 app.as_mut(),
                 message,
-                &mut self.scene_dirty,
-                &mut self.exit,
+                &mut slot.scene_dirty,
+                &mut closed,
                 &self.wake_sender,
             );
+            if closed {
+                self.close_slot(slot_index);
+            }
         }
         eprintln!("knave-shell: {message}");
     }
@@ -101,14 +114,14 @@ impl Runtime {
             self.loop_handle.remove(transfer.timeout);
         }
     }
-    fn register_transfer(&mut self, id: u64, io: RegistrationToken) {
+    fn register_transfer(&mut self, slot_index: usize, id: u64, io: RegistrationToken) {
         match self.loop_handle.insert_source(
             Timer::from_duration(Duration::from_secs(2)),
             move |_, _, state| {
                 if let Some(index) = state.clipboard.transfers.iter().position(|t| t.id == id) {
                     let transfer = state.clipboard.transfers.swap_remove(index);
                     state.loop_handle.remove(transfer.io);
-                    state.clipboard_error("clipboard transfer timed out");
+                    state.clipboard_error(slot_index, "clipboard transfer timed out");
                 }
                 TimeoutAction::Drop
             },
@@ -116,13 +129,21 @@ impl Runtime {
             Ok(timeout) => self.clipboard.transfers.push(Transfer { id, io, timeout }),
             Err(error) => {
                 self.loop_handle.remove(io);
-                self.clipboard_error(&format!("clipboard timeout registration failed: {error}"));
+                self.clipboard_error(
+                    slot_index,
+                    &format!("clipboard timeout registration failed: {error}"),
+                );
             }
         }
     }
-    pub(super) fn request_paste(&mut self, target: ElementId, qh: &QueueHandle<Self>) {
+    pub(super) fn request_paste(
+        &mut self,
+        slot_index: usize,
+        target: ElementId,
+        qh: &QueueHandle<Self>,
+    ) {
         if self.clipboard.transfers.len() >= 4 {
-            self.clipboard_error("clipboard transfer capacity reached");
+            self.clipboard_error(slot_index, "clipboard transfer capacity reached");
             return;
         }
         let Some(offer) = self
@@ -131,7 +152,7 @@ impl Runtime {
             .as_ref()
             .and_then(|d| d.data().selection_offer())
         else {
-            self.clipboard_error("no clipboard text selection is available");
+            self.clipboard_error(slot_index, "no clipboard text selection is available");
             return;
         };
         let mime = offer.with_mime_types(|types| {
@@ -141,18 +162,18 @@ impl Runtime {
                 .map(|s| (*s).to_owned())
         });
         let Some(mime) = mime else {
-            self.clipboard_error("clipboard has no supported text type");
+            self.clipboard_error(slot_index, "clipboard has no supported text type");
             return;
         };
         let pipe = match offer.receive(mime) {
             Ok(pipe) => pipe,
             Err(error) => {
-                self.clipboard_error(&format!("clipboard receive failed: {error}"));
+                self.clipboard_error(slot_index, &format!("clipboard receive failed: {error}"));
                 return;
             }
         };
         if let Err(error) = nonblocking(&pipe) {
-            self.clipboard_error(&format!("clipboard pipe: {error}"));
+            self.clipboard_error(slot_index, &format!("clipboard pipe: {error}"));
             return;
         }
         self.clipboard.next = self.clipboard.next.wrapping_add(1);
@@ -166,17 +187,19 @@ impl Runtime {
                 Ok(0) => {
                     match String::from_utf8(std::mem::take(&mut bytes)) {
                         Ok(text) => {
-                            state.app_input(Input::PasteTo { target, text });
-                            state.request_draw(&qh);
+                            state.app_input_slot(slot_index, Input::PasteTo { target, text });
+                            state.request_draw_slot(slot_index, &qh);
                         }
-                        Err(_) => state.clipboard_error("clipboard text is not valid UTF-8"),
+                        Err(_) => {
+                            state.clipboard_error(slot_index, "clipboard text is not valid UTF-8")
+                        }
                     }
                     state.finish_transfer(id);
                     PostAction::Remove
                 }
                 Ok(len) => {
                     if bytes.len() + len > MAX_TEXT_BYTES {
-                        state.clipboard_error("clipboard exceeds text limit");
+                        state.clipboard_error(slot_index, "clipboard exceeds text limit");
                         state.finish_transfer(id);
                         PostAction::Remove
                     } else {
@@ -193,14 +216,16 @@ impl Runtime {
                     PostAction::Continue
                 }
                 Err(error) => {
-                    state.clipboard_error(&format!("clipboard read failed: {error}"));
+                    state.clipboard_error(slot_index, &format!("clipboard read failed: {error}"));
                     state.finish_transfer(id);
                     PostAction::Remove
                 }
             }
         }) {
-            Ok(token) => self.register_transfer(id, token),
-            Err(error) => self.clipboard_error(&format!("clipboard read registration: {error}")),
+            Ok(token) => self.register_transfer(slot_index, id, token),
+            Err(error) => {
+                self.clipboard_error(slot_index, &format!("clipboard read registration: {error}"))
+            }
         }
     }
     pub(super) fn cancel_clipboard(&mut self) {
@@ -283,6 +308,7 @@ impl DataSourceHandler for Runtime {
             .is_some_and(|s| s.inner() == source)
         {
             self.clipboard.source = None;
+            self.clipboard.source_slot = None;
             self.clipboard.contents = Arc::from([]);
         }
         source.destroy();
@@ -307,12 +333,13 @@ impl DataSourceHandler for Runtime {
         {
             return;
         }
+        let slot_index = self.clipboard.source_slot.unwrap_or(0);
         if self.clipboard.transfers.len() >= 4 {
-            self.clipboard_error("clipboard transfer capacity reached");
+            self.clipboard_error(slot_index, "clipboard transfer capacity reached");
             return;
         }
         if let Err(error) = nonblocking(&pipe) {
-            self.clipboard_error(&format!("clipboard pipe: {error}"));
+            self.clipboard_error(slot_index, &format!("clipboard pipe: {error}"));
             return;
         }
         let bytes = Arc::clone(&self.clipboard.contents);
@@ -344,14 +371,17 @@ impl DataSourceHandler for Runtime {
                     PostAction::Continue
                 }
                 Err(error) => {
-                    state.clipboard_error(&format!("clipboard write failed: {error}"));
+                    state.clipboard_error(slot_index, &format!("clipboard write failed: {error}"));
                     state.finish_transfer(id);
                     PostAction::Remove
                 }
             }
         }) {
-            Ok(token) => self.register_transfer(id, token),
-            Err(error) => self.clipboard_error(&format!("clipboard write registration: {error}")),
+            Ok(token) => self.register_transfer(slot_index, id, token),
+            Err(error) => self.clipboard_error(
+                slot_index,
+                &format!("clipboard write registration: {error}"),
+            ),
         }
     }
 }

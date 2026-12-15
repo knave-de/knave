@@ -156,7 +156,7 @@ fn store_restores_text_unread_and_dnd_but_not_live_actions() {
     m.notify(incoming(), 100).unwrap();
     s.save(&m.durable(), true, m.next).unwrap();
     drop(s);
-    let s = store::Store::open(&path).unwrap();
+    let mut s = store::Store::open(&path).unwrap();
     let (entries, dnd, next) = s.load().unwrap();
     assert!(dnd);
     assert_eq!(next, 2);
@@ -585,6 +585,39 @@ fn image_budget_drops_old_previews_without_dropping_notifications() {
 }
 
 #[test]
+fn corrupt_cached_image_is_evicted_without_hiding_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.sqlite3");
+    let mut store = store::Store::open(&path).unwrap();
+    let entry = Notification {
+        id: 1,
+        summary: "Text is still available".into(),
+        image: NotificationImage::new(1, 1, vec![0, 0, 0, 255]),
+        ..Default::default()
+    };
+    store.save(&[entry], false, 2).unwrap();
+    drop(store);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE notification_images SET json=? WHERE id=1",
+        [r#"{"width":1,"height":1,"rgba":"invalid!"}"#],
+    )
+    .unwrap();
+
+    let mut store = store::Store::open(&path).unwrap();
+    let (history, _, _) = store.load().unwrap();
+    assert_eq!(history[0].summary, "Text is still available");
+    assert!(history[0].image.is_none());
+    let count: u64 = db
+        .query_row("SELECT COUNT(*) FROM notification_images", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
 fn image_hints_cross_real_bus_persist_and_replacement_clears_the_preview() {
     let bus = Bus::new();
     let dir = tempfile::tempdir().unwrap();
@@ -626,14 +659,20 @@ fn image_hints_cross_real_bus_persist_and_replacement_clears_the_preview() {
             )
             .await
             .unwrap();
-        let snapshot = service.engine.lock().await.model.snapshot.clone();
-        let image = snapshot.notifications[0].image.clone().unwrap();
-        assert_eq!(image.pixels(), [88, 101, 242, 255, 255, 255, 255, 128]);
+        let image =
+            NotificationImage::new(2, 1, vec![88u8, 101, 242, 255, 255, 255, 255, 128]).unwrap();
+        assert!(
+            service.engine.lock().await.model.snapshot.notifications[0]
+                .image
+                .is_none(),
+            "durable notification images must live in SQLite cache, not in model RAM"
+        );
         let control = zbus::Proxy::new(&client, BUS_NAME, OBJECT_PATH, INTERFACE)
             .await
             .unwrap();
         let full: String = control.call("Snapshot", &()).await.unwrap();
         let summary: String = control.call("Summary", &()).await.unwrap();
+        let visible_banner: String = control.call("Visible", &()).await.unwrap();
         assert_eq!(
             serde_json::from_str::<NotificationSnapshot>(&full)
                 .unwrap()
@@ -649,8 +688,42 @@ fn image_hints_cross_real_bus_persist_and_replacement_clears_the_preview() {
                 .image
                 .is_none()
         );
+        assert_eq!(
+            serde_json::from_str::<NotificationSnapshot>(&visible_banner)
+                .unwrap()
+                .notifications[0]
+                .image
+                .as_ref(),
+            Some(&image)
+        );
+        // Once the banner finishes while center is closed, Visible returns no archived items or images.
+        control
+            .call::<_, _, ()>("Command", &("{\"op\":\"seen\",\"ids\":[1]}",))
+            .await
+            .unwrap();
+        let visible_closed: String = control.call("Visible", &()).await.unwrap();
+        assert!(
+            serde_json::from_str::<NotificationSnapshot>(&visible_closed)
+                .unwrap()
+                .notifications
+                .is_empty()
+        );
+        // Opening the center hydrates archived history + cached image on demand.
+        control
+            .call::<_, _, ()>("Command", &("{\"op\":\"toggle_center\"}",))
+            .await
+            .unwrap();
+        let visible_open: String = control.call("Visible", &()).await.unwrap();
+        assert_eq!(
+            serde_json::from_str::<NotificationSnapshot>(&visible_open)
+                .unwrap()
+                .notifications[0]
+                .image
+                .as_ref(),
+            Some(&image)
+        );
         {
-            let engine = service.engine.lock().await;
+            let mut engine = service.engine.lock().await;
             let (entries, dnd, next) = engine.store.load().unwrap();
             let restored = Model::new(Config::default(), entries, dnd, next);
             assert_eq!(
@@ -676,6 +749,14 @@ fn image_hints_cross_real_bus_persist_and_replacement_clears_the_preview() {
             .await
             .unwrap();
         assert_eq!(replaced, id);
+        let after_replace: String = control.call("Snapshot", &()).await.unwrap();
+        assert!(
+            serde_json::from_str::<NotificationSnapshot>(&after_replace)
+                .unwrap()
+                .notifications[0]
+                .image
+                .is_none()
+        );
         assert!(
             service.engine.lock().await.model.snapshot.notifications[0]
                 .image

@@ -9,7 +9,8 @@ use crate::overview::{
 use knave_desktop_api::notifications::*;
 use knave_ui::{Color, DisplayList, Rect, toolkit::*};
 use knave_wayland::{
-    Application, KeyboardMode, SurfaceLayer, SurfaceOptions, notifications::NotificationClient,
+    Application, HostSurface, KeyboardMode, SurfaceLayer, SurfaceOptions, Waker,
+    notifications::NotificationClient,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -33,6 +34,7 @@ pub struct Notifications {
     theme: Theme,
     pub(super) state: NotificationSnapshot,
     client: Option<NotificationClient>,
+    waker: Option<Waker>,
     loader: Option<Loader>,
     icons: Icons,
     previews: HashMap<u64, (NotificationImage, knave_ui::UiImage)>,
@@ -72,6 +74,7 @@ impl Notifications {
             theme,
             state: NotificationSnapshot::default(),
             client: None,
+            waker: None,
             loader: None,
             icons: Icons::default(),
             previews: HashMap::new(),
@@ -94,6 +97,17 @@ impl Notifications {
             keyboard_focus_visible: false,
         }
     }
+    pub(super) fn ensure_loader(&mut self) -> Option<&Loader> {
+        if self.loader.is_none()
+            && let Some(waker) = &self.waker
+        {
+            self.loader = Some(Loader::start(
+                knave_icons::IconLookup::from_process(),
+                Some(waker.clone()),
+            ));
+        }
+        self.loader.as_ref()
+    }
     fn send(&mut self, command: NotificationCommand) {
         if let Some(client) = &self.client
             && let Err(error) = client.command(command)
@@ -102,7 +116,7 @@ impl Notifications {
             self.dirty = true;
         }
     }
-    fn apply(&mut self, state: NotificationSnapshot) {
+    fn apply(&mut self, mut state: NotificationSnapshot) {
         if !self.state.center_open && state.center_open {
             self.focus_on_open = true;
             self.keyboard_focus_visible = false;
@@ -110,10 +124,15 @@ impl Notifications {
             self.seen.clear();
         }
         self.previews.retain(|id, (source, _)| {
-            state
+            let Some(notification) = state
                 .notifications
-                .iter()
-                .any(|n| n.id == *id && n.image.as_ref() == Some(source))
+                .iter_mut()
+                .find(|n| n.id == *id && n.image.as_ref() == Some(source))
+            else {
+                return false;
+            };
+            notification.image = Some(source.clone());
+            true
         });
         self.expanded
             .retain(|id| state.notifications.iter().any(|n| n.id == *id));
@@ -210,12 +229,32 @@ impl Application for Notifications {
         self.dirty = true;
         Ok(())
     }
-    fn set_waker(&mut self, waker: knave_wayland::Waker) {
-        self.loader = Some(Loader::start(
-            knave_icons::IconLookup::from_process(),
-            Some(waker.clone()),
-        ));
+    fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker.clone());
         self.client = Some(NotificationClient::start(waker));
+    }
+    fn surface_unmapped(&mut self) {
+        self.state.notifications.clear();
+        self.state.notifications.shrink_to_fit();
+        self.previews.clear();
+        self.previews.shrink_to_fit();
+        self.targets.clear();
+        self.targets.shrink_to_fit();
+        self.regions.clear();
+        self.regions.shrink_to_fit();
+        self.display = DisplayList::default();
+        self.icons = Icons::default();
+        self.loader = None;
+        self.pending_state = None;
+        let policy = self.scene.theme_policy();
+        let css = self.scene.user_theme_stylesheet().to_owned();
+        self.scene = Scene::new(Element::new(0, Widget::Panel)).expect("valid empty scene");
+        let _ = self.scene.set_theme_policy_stylesheets(
+            policy,
+            knave_shell_ui::styles::STYLESHEET,
+            &css,
+        );
+        self.dirty = true;
     }
     fn update(&mut self) {
         if let Some(result) = self.client.as_ref().and_then(NotificationClient::latest) {
@@ -407,20 +446,23 @@ impl Application for Notifications {
 fn contains(r: Rect, p: [f32; 2]) -> bool {
     p[0] >= r.x && p[0] < r.x + r.width && p[1] >= r.y && p[1] < r.y + r.height
 }
+fn surface_options() -> SurfaceOptions {
+    SurfaceOptions {
+        keyboard: KeyboardMode::None,
+        layer: SurfaceLayer::Overlay,
+        namespace: "knave-shell-notifications".into(),
+        ..Default::default()
+    }
+}
+pub(crate) fn host_surface(theme: Theme) -> HostSurface {
+    HostSurface::application(surface_options(), Notifications::with_theme(theme))
+}
 pub fn run() -> Result<(), String> {
     run_with_theme(Theme::Dark)
 }
 pub fn run_with_theme(theme: Theme) -> Result<(), String> {
-    knave_wayland::run_application(
-        SurfaceOptions {
-            keyboard: KeyboardMode::None,
-            layer: SurfaceLayer::Overlay,
-            namespace: "knave-shell-notifications".into(),
-            ..Default::default()
-        },
-        Notifications::with_theme(theme),
-    )
-    .map_err(|e| e.to_string())
+    knave_wayland::run_application(surface_options(), Notifications::with_theme(theme))
+        .map_err(|e| e.to_string())
 }
 fn age(created: u64) -> String {
     let now = std::time::SystemTime::now()

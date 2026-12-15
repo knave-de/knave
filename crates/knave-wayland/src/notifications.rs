@@ -51,7 +51,7 @@ impl NotificationClient {
                         let mut changes=proxy.receive_signal("Changed").await?;
                         let mut owners=proxy.receive_owner_changed().await?;
                         async fn snapshot(proxy:&zbus::Proxy<'_>, summary:bool)->Result<NotificationSnapshot,String> {
-                            let json:String=proxy.call(if summary { "Summary" } else { "Snapshot" },&()).await.map_err(|e|e.to_string())?;
+                            let json:String=proxy.call(if summary { "Summary" } else { "Visible" },&()).await.map_err(|e|e.to_string())?;
                             if json.len()>MAX_SNAPSHOT_BYTES {return Err("notification snapshot exceeds budget".into())}
                             serde_json::from_str(&json).map_err(|e|e.to_string())
                         }

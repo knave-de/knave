@@ -258,13 +258,14 @@ impl EffectsRenderer {
         // Shell submits at most sixteen thumbnails plus the selected pane.
         self.pane_refresh_budget = 17;
     }
-    pub(crate) fn with_warmed_titlebars() -> Self {
-        Self {
-            titlebars: Some(titlebar::Titlebars::default()),
-            ..Self::default()
-        }
+    /// Overview thumbnails and their preview scenes are only reusable while the
+    /// overview is up; keep their textures from lingering in GPU memory after it
+    /// closes. Wallpaper/All scenes stay cached for workspace motion and focus.
+    pub(crate) fn release_overview_cache(&mut self) {
+        self.panes.clear();
+        self.scenes
+            .retain(|entry| entry.key.layers != SceneLayers::Preview);
     }
-
     pub(crate) fn clear(&mut self) {
         self.scenes.clear();
         self.panes.clear();

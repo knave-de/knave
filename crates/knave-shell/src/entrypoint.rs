@@ -5,7 +5,7 @@ use std::{
 };
 
 use knave_shell_ui::UiScene;
-use knave_wayland::{OutputTarget, ShellRole};
+use knave_wayland::{HostSurface, OutputTarget, ShellRole};
 
 fn configured_settings() -> Result<knave_config::Config, String> {
     let config = knave_config::ConfigDocument::for_startup()
@@ -20,7 +20,7 @@ fn configured_theme() -> Result<knave_ui::toolkit::Theme, String> {
 }
 
 fn usage() -> &'static str {
-    "usage: knave --internal shell [--check] [bar|overview|portal-picker|shortcut-assignment|background-permission|polkit-agent|polkit-cache]"
+    "usage: knave --internal shell [--check] [bar|bar-secondary|overview|quick-settings|notifications|host <roles...>|portal-picker|shortcut-assignment|background-permission|polkit-agent|polkit-cache]"
 }
 
 fn check(role: ShellRole) {
@@ -48,6 +48,28 @@ fn check(role: ShellRole) {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    if args.first().map(String::as_str) == Some("host") {
+        let roles = parse_host_roles(&args[1..])?;
+        let settings = configured_settings()?;
+        let theme = crate::toolkit_theme(settings.appearance.theme);
+        let has_overview = roles.contains(&HostRole::Overview);
+        let _overview_lock = has_overview.then(overview_lock).transpose()?;
+        let surfaces = roles
+            .into_iter()
+            .map(|role| match role {
+                HostRole::Bar => HostSurface::role(ShellRole::Bar, OutputTarget::Compositor),
+                HostRole::BarSecondary => {
+                    HostSurface::role(ShellRole::Bar, OutputTarget::Secondary)
+                }
+                HostRole::Overview => {
+                    crate::overview::host_surface(theme, settings.shell.pinned_apps.clone())
+                }
+                HostRole::QuickSettings => crate::quick_settings::host_surface(theme),
+                HostRole::Notifications => crate::notifications::host_surface(theme),
+            })
+            .collect();
+        return knave_wayland::run_host(surfaces, theme).map_err(|error| error.to_string());
+    }
     if args.iter().map(String::as_str).eq(["polkit-cache"]) {
         return crate::polkit::cache_status();
     }
@@ -185,5 +207,71 @@ fn overview_lock() -> Result<File, String> {
         Err(format!(
             "another overview is active for this Wayland session: {error}"
         ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HostRole {
+    Bar,
+    BarSecondary,
+    Overview,
+    QuickSettings,
+    Notifications,
+}
+
+fn parse_host_roles(args: &[String]) -> Result<Vec<HostRole>, String> {
+    if args.is_empty() {
+        return Err(
+            "usage: knave --internal shell host [bar|bar-secondary|overview|quick-settings|notifications]..."
+                .into(),
+        );
+    }
+    let mut roles = Vec::with_capacity(args.len());
+    for arg in args {
+        let role = match arg.as_str() {
+            "bar" => HostRole::Bar,
+            "bar-secondary" => HostRole::BarSecondary,
+            "overview" => HostRole::Overview,
+            "quick-settings" => HostRole::QuickSettings,
+            "notifications" => HostRole::Notifications,
+            other => return Err(format!("unknown shell host role: {other}")),
+        };
+        if roles.contains(&role) {
+            return Err(format!("duplicate shell host role: {arg}"));
+        }
+        roles.push(role);
+    }
+    Ok(roles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HostRole, parse_host_roles};
+
+    #[test]
+    fn host_role_parser_accepts_distinct_supported_roles_and_rejects_bad_input() {
+        let args: Vec<String> = [
+            "quick-settings",
+            "notifications",
+            "bar",
+            "bar-secondary",
+            "overview",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(
+            parse_host_roles(&args).unwrap(),
+            vec![
+                HostRole::QuickSettings,
+                HostRole::Notifications,
+                HostRole::Bar,
+                HostRole::BarSecondary,
+                HostRole::Overview,
+            ]
+        );
+        assert!(parse_host_roles(&[]).is_err());
+        assert!(parse_host_roles(&["bar".into(), "bar".into()]).is_err());
+        assert!(parse_host_roles(&["wallpaper".into()]).is_err());
     }
 }

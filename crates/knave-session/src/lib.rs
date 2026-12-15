@@ -544,20 +544,9 @@ fn spawn_shells(
     }
     let panel = config.shell.start_bar || config.shell.start_overview_service;
     if panel || start_polkit {
-        for role in ["quick-settings-service", "quick-settings"] {
-            if !panel && role == "quick-settings" {
-                continue;
-            }
-            match spawn_shell(config, role, display, executable, profile, gtk_config_dirs) {
-                Ok(shell) => shells.push(shell),
-                Err(error) => return Err(cleanup_shell_startup(shells, error)),
-            }
-        }
-    }
-    if config.notifications.enabled {
         match spawn_shell(
             config,
-            "notifications",
+            "quick-settings-service",
             display,
             executable,
             profile,
@@ -567,23 +556,26 @@ fn spawn_shells(
             Err(error) => return Err(cleanup_shell_startup(shells, error)),
         }
     }
+    let mut host_roles = Vec::new();
+    if panel {
+        host_roles.push("quick-settings");
+    }
+    if config.notifications.enabled {
+        host_roles.push("notifications");
+    }
     if config.shell.start_bar {
-        let roles: &[&str] = if has_secondary {
-            &["bar", "bar-secondary"]
-        } else {
-            &["bar"]
-        };
-        for role in roles {
-            match spawn_shell(config, role, display, executable, profile, gtk_config_dirs) {
-                Ok(shell) => shells.push(shell),
-                Err(error) => return Err(cleanup_shell_startup(shells, error)),
-            }
+        host_roles.push("bar");
+        if has_secondary {
+            host_roles.push("bar-secondary");
         }
     }
     if config.shell.start_overview_service {
-        match spawn_shell(
+        host_roles.push("overview");
+    }
+    if !host_roles.is_empty() {
+        match spawn_shell_host(
             config,
-            "overview",
+            &host_roles,
             display,
             executable,
             profile,
@@ -627,6 +619,40 @@ pub(crate) fn spawn_shell(
     })?;
     Ok(ManagedChild {
         role,
+        command,
+        child: Some(child),
+        started: Instant::now(),
+        budget: RestartBudget::default(),
+        retry_at: None,
+    })
+}
+
+fn spawn_shell_host(
+    config: &Config,
+    host_roles: &[&'static str],
+    display: &str,
+    executable: &Path,
+    profile: Option<&Path>,
+    gtk_config_dirs: Option<&OsStr>,
+) -> Result<ManagedChild, SessionError> {
+    let mut command = shell_command(
+        config,
+        "host",
+        display,
+        executable,
+        profile,
+        gtk_config_dirs,
+    );
+    command.args(host_roles);
+    if host_roles.contains(&"overview") {
+        command.env("KNAVE_OVERVIEW_SERVICE", "1");
+    }
+    let child = spawn_with_brief_retry(&mut command).map_err(|source| SessionError::Spawn {
+        component: "knave-shell host".into(),
+        source,
+    })?;
+    Ok(ManagedChild {
+        role: "shell-host",
         command,
         child: Some(child),
         started: Instant::now(),

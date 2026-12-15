@@ -424,9 +424,11 @@ impl Notifications {
         } else {
             crate::overview::icons::FALLBACK
         };
-        if self.icons.needs_request(icon)
-            && let Some(loader) = &self.loader
-            && loader.submit(Job::Icon(icon.into()))
+        let needs_icon = self.icons.needs_request(icon);
+        if needs_icon
+            && self
+                .ensure_loader()
+                .is_some_and(|loader| loader.submit(Job::Icon(icon.into())))
         {
             self.icons.requested(icon);
         }

@@ -5,7 +5,8 @@ mod view;
 use knave_desktop_api::quick_settings::*;
 use knave_ui::{Color, DisplayList, Rect, toolkit::*};
 use knave_wayland::{
-    Application, KeyboardMode, SurfaceLayer, SurfaceOptions, quick_settings::QuickSettingsClient,
+    Application, HostSurface, KeyboardMode, SurfaceLayer, SurfaceOptions,
+    quick_settings::QuickSettingsClient,
 };
 use std::collections::HashMap;
 const PANEL: ElementId = ElementId(1);
@@ -371,6 +372,19 @@ impl Application for QuickSettings {
         if self.authenticating {
             self.auth_unmap_focus_loss = true;
         }
+        self.display = DisplayList::default();
+        self.targets.clear();
+        self.targets.shrink_to_fit();
+        self.pending = None;
+        let policy = self.scene.theme_policy();
+        let css = self.scene.user_theme_stylesheet().to_owned();
+        self.scene = Scene::new(Element::new(0, Widget::Panel)).expect("valid empty scene");
+        let _ = self.scene.set_theme_policy_stylesheets(
+            policy,
+            knave_shell_ui::styles::STYLESHEET,
+            &css,
+        );
+        self.dirty = true;
     }
     fn update(&mut self) {
         if self.authenticating
@@ -550,18 +564,21 @@ impl Application for QuickSettings {
 fn contains(r: Rect, p: [f32; 2]) -> bool {
     p[0] >= r.x && p[0] < r.x + r.width && p[1] >= r.y && p[1] < r.y + r.height
 }
+fn surface_options() -> SurfaceOptions {
+    SurfaceOptions {
+        keyboard: KeyboardMode::None,
+        layer: SurfaceLayer::Overlay,
+        namespace: "knave-shell-quick-settings".into(),
+        ..Default::default()
+    }
+}
+pub(crate) fn host_surface(theme: Theme) -> HostSurface {
+    HostSurface::application(surface_options(), QuickSettings::with_theme(theme))
+}
 pub fn run() -> Result<(), String> {
     run_with_theme(Theme::Dark)
 }
 pub fn run_with_theme(theme: Theme) -> Result<(), String> {
-    knave_wayland::run_application(
-        SurfaceOptions {
-            keyboard: KeyboardMode::None,
-            layer: SurfaceLayer::Overlay,
-            namespace: "knave-shell-quick-settings".into(),
-            ..Default::default()
-        },
-        QuickSettings::with_theme(theme),
-    )
-    .map_err(|e| e.to_string())
+    knave_wayland::run_application(surface_options(), QuickSettings::with_theme(theme))
+        .map_err(|e| e.to_string())
 }

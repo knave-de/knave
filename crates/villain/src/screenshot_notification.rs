@@ -4,20 +4,18 @@
 //! bounded request slot, and one signal watcher turns the default notification
 //! action into `xdg-open`. Clipboard captures have no file to open, so their
 //! notification is preview-only.
+//!
+//! One current-thread runtime drives both delivery and action signals.
 
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender, TrySendError},
-    },
     thread::{self, JoinHandle},
     time::Duration,
 };
 
 use futures_lite::StreamExt;
+use tokio::sync::mpsc::{self, Receiver, Sender, error::TrySendError};
 use zbus::{
     Connection, MatchRule, MessageStream,
     zvariant::{Array, Structure, Value},
@@ -29,7 +27,8 @@ const NOTIFICATION_INTERFACE: &str = "org.freedesktop.Notifications";
 const NOTIFICATION_PATH: &str = "/org/freedesktop/Notifications";
 /// The notification service caps decoded previews at this edge.
 const PREVIEW_EDGE: u32 = 320;
-const STOP_POLL: Duration = Duration::from_millis(500);
+/// Idle time after which an unused session-bus connection is released.
+const IDLE_TEARDOWN: Duration = Duration::from_secs(30);
 /// Bounds paths retained for live notifications if a daemon never closes them.
 const MAX_PENDING_ACTIONS: usize = 64;
 
@@ -104,9 +103,7 @@ impl ScreenshotNotice {
 /// One bounded request slot keeps rapid shortcuts from queueing unbounded work.
 #[derive(Default)]
 pub(crate) struct ScreenshotNotifier {
-    request: Option<SyncSender<ScreenshotNotice>>,
-    stop: Arc<AtomicBool>,
-    actions: Arc<Mutex<BTreeMap<u32, OpenTarget>>>,
+    request: Option<Sender<ScreenshotNotice>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -121,7 +118,7 @@ impl ScreenshotNotifier {
             Err(TrySendError::Full(_)) => {
                 tracing::debug!("screenshot notification queue is full; dropping request");
             }
-            Err(TrySendError::Disconnected(_)) => {
+            Err(TrySendError::Closed(_)) => {
                 tracing::warn!("screenshot notification worker is unavailable");
             }
         }
@@ -131,12 +128,15 @@ impl ScreenshotNotifier {
         if self.worker.is_some() {
             return;
         }
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let stop = Arc::clone(&self.stop);
-        let actions = Arc::clone(&self.actions);
+        let (sender, receiver) = mpsc::channel(1);
         match thread::Builder::new()
             .name("villain-screenshot-notifications".into())
-            .spawn(move || run(receiver, stop, actions))
+            .spawn(move || {
+                match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                    Ok(runtime) => runtime.block_on(run(receiver)),
+                    Err(error) => tracing::warn!(%error, "could not start the screenshot notification runtime"),
+                }
+            })
         {
             Ok(worker) => {
                 self.request = Some(sender);
@@ -151,7 +151,6 @@ impl ScreenshotNotifier {
 
 impl Drop for ScreenshotNotifier {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
         self.request.take();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -159,36 +158,40 @@ impl Drop for ScreenshotNotifier {
     }
 }
 
-fn run(
-    receiver: Receiver<ScreenshotNotice>,
-    stop: Arc<AtomicBool>,
-    actions: Arc<Mutex<BTreeMap<u32, OpenTarget>>>,
-) {
+async fn run(mut receiver: Receiver<ScreenshotNotice>) {
     let mut connection: Option<Connection> = None;
-    let mut watcher: Option<JoinHandle<()>> = None;
-    let mut watcher_stop: Option<Arc<AtomicBool>> = None;
+    let mut signals: Option<MessageStream> = None;
+    let mut actions = BTreeMap::new();
     loop {
-        if watcher.as_ref().is_some_and(JoinHandle::is_finished)
-            && let Some(finished) = watcher.take()
-        {
-            let _ = finished.join();
-            watcher_stop.take();
-        }
-        if stop.load(Ordering::Acquire) {
-            break;
-        }
-        let notice = match receiver.recv() {
-            Ok(notice) => notice,
-            Err(_) => break,
+        let notice = tokio::select! {
+            biased;
+            request = receiver.recv() => {
+                let Some(notice) = request else { break };
+                if receiver.is_closed() { break; }
+                notice
+            }
+            result = next_signal(&mut signals) => {
+                match result {
+                    Some(Ok(message)) => handle_signal(message, &mut actions),
+                    Some(Err(error)) => {
+                        tracing::warn!(%error, "screenshot notification signal failed");
+                        signals = None;
+                    }
+                    None => signals = None,
+                }
+                continue;
+            }
+            _ = tokio::time::sleep(IDLE_TEARDOWN), if connection.is_some() && actions.is_empty() => {
+                signals = None;
+                connection = None;
+                continue;
+            }
         };
-        if stop.load(Ordering::Acquire) {
-            break;
-        }
-        let reconnect = connection
-            .as_ref()
-            .is_none_or(|connection| connection.is_closed());
-        if reconnect {
-            connection = match zbus::block_on(Connection::session()) {
+
+        if connection.as_ref().is_none_or(Connection::is_closed) {
+            signals = None;
+            actions.clear();
+            connection = match connect().await {
                 Ok(connection) => Some(connection),
                 Err(error) => {
                     tracing::warn!(%error, "could not connect to the session bus for screenshots");
@@ -196,59 +199,63 @@ fn run(
                 }
             };
         }
-        let Some(connection) = connection.as_ref() else {
-            continue;
-        };
-        if reconnect || watcher.is_none() {
-            if let Some(previous_stop) = watcher_stop.take() {
-                previous_stop.store(true, Ordering::Release);
-            }
-            if let Some(previous) = watcher.take() {
-                let _ = previous.join();
-            }
-            let watcher_connection = connection.clone();
-            let watcher_global_stop = Arc::clone(&stop);
-            let watcher_own_stop = Arc::new(AtomicBool::new(false));
-            let watcher_actions = Arc::clone(&actions);
-            let own_stop = Arc::clone(&watcher_own_stop);
-            match thread::Builder::new()
-                .name("villain-screenshot-actions".into())
-                .spawn(move || {
-                    watch_actions(
-                        watcher_connection,
-                        watcher_global_stop,
-                        own_stop,
-                        watcher_actions,
-                    )
-                }) {
-                Ok(started) => {
-                    watcher = Some(started);
-                    watcher_stop = Some(watcher_own_stop);
-                }
+        let Some(bus) = &connection else { continue };
+        if notice.saved.is_some()
+            && signals.is_none()
+            && let Some(rule) = notification_rule()
+        {
+            match MessageStream::for_match_rule(rule, bus, Some(32)).await {
+                Ok(stream) => signals = Some(stream),
                 Err(error) => {
-                    tracing::warn!(%error, "could not start the screenshot action watcher");
+                    tracing::warn!(%error, "could not watch screenshot notification actions")
                 }
             }
         }
-        let id = match zbus::block_on(send(connection, &notice)) {
-            Ok(id) => id,
-            Err(error) => {
-                tracing::warn!(%error, "could not show the screenshot notification");
-                continue;
+        match send(bus, &notice).await {
+            Ok(id) => {
+                if let Some(target) = notice.saved {
+                    actions.insert(id, target);
+                    if actions.len() > MAX_PENDING_ACTIONS {
+                        actions.pop_first();
+                    }
+                }
             }
-        };
-        if let Some(target) = notice.saved
-            && let Ok(mut pending) = actions.lock()
-        {
-            pending.insert(id, target);
-            while pending.len() > MAX_PENDING_ACTIONS {
-                pending.pop_first();
-            }
+            Err(error) => tracing::warn!(%error, "could not show the screenshot notification"),
         }
     }
-    stop.store(true, Ordering::Release);
-    if let Some(watcher) = watcher {
-        let _ = watcher.join();
+}
+
+async fn connect() -> zbus::Result<Connection> {
+    zbus::connection::Builder::session()?
+        .method_timeout(Duration::from_secs(2))
+        .build()
+        .await
+}
+
+async fn next_signal(stream: &mut Option<MessageStream>) -> Option<zbus::Result<zbus::Message>> {
+    match stream {
+        Some(stream) => stream.next().await,
+        None => std::future::pending().await,
+    }
+}
+
+fn handle_signal(message: zbus::Message, actions: &mut BTreeMap<u32, OpenTarget>) {
+    let header = message.header();
+    match header.member().map(|name| name.as_str()) {
+        Some("NotificationClosed") => {
+            if let Ok((id, _)) = message.body().deserialize::<(u32, u32)>() {
+                actions.remove(&id);
+            }
+        }
+        Some("ActionInvoked") => {
+            if let Ok((id, action)) = message.body().deserialize::<(u32, String)>()
+                && (action == "default" || action == "open")
+                && let Some(target) = actions.remove(&id)
+            {
+                open_path(target.path.as_path(), &target.environment);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -304,59 +311,6 @@ async fn send(connection: &Connection, notice: &ScreenshotNotice) -> zbus::Resul
         )
         .await?;
     reply.body().deserialize::<u32>()
-}
-
-fn watch_actions(
-    connection: Connection,
-    stop: Arc<AtomicBool>,
-    own_stop: Arc<AtomicBool>,
-    actions: Arc<Mutex<BTreeMap<u32, OpenTarget>>>,
-) {
-    zbus::block_on(async move {
-        let Some(rule) = notification_rule() else {
-            return;
-        };
-        let Ok(mut stream) = MessageStream::for_match_rule(rule, &connection, Some(32)).await
-        else {
-            return;
-        };
-        loop {
-            if stop.load(Ordering::Acquire) || own_stop.load(Ordering::Acquire) {
-                return;
-            }
-            let event = futures_lite::future::or(async { stream.next().await }, async {
-                async_io::Timer::after(STOP_POLL).await;
-                None
-            })
-            .await;
-            match event {
-                Some(Ok(message)) => {
-                    let header = message.header();
-                    let member = header.member().map(|name| name.as_str());
-                    let Ok(mut pending) = actions.lock() else {
-                        return;
-                    };
-                    if member == Some("NotificationClosed") {
-                        if let Ok((id, _)) = message.body().deserialize::<(u32, u32)>() {
-                            pending.remove(&id);
-                        }
-                    } else if member == Some("ActionInvoked")
-                        && let Ok((id, action)) = message.body().deserialize::<(u32, String)>()
-                        && (action == "default" || action == "open")
-                        && let Some(target) = pending.remove(&id)
-                    {
-                        drop(pending);
-                        open_path(target.path.as_path(), &target.environment);
-                    }
-                }
-                Some(Err(error)) => {
-                    tracing::warn!(%error, "screenshot notification signal failed");
-                    return;
-                }
-                None => {}
-            }
-        }
-    });
 }
 
 fn notification_rule() -> Option<MatchRule<'static>> {
