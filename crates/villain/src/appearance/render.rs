@@ -91,6 +91,8 @@ struct SceneKey {
 struct CachedScene {
     key: SceneKey,
     pixels: i64,
+    /// Lets overview panes sample the composed scene without copying it.
+    source: GlesTexture,
     texture: TextureBuffer<GlesTexture>,
 }
 #[derive(Default)]
@@ -160,6 +162,27 @@ fn snapshot_layout(state: &Villain, workspace: usize) -> SnapshotLayout {
 /// Scene scale that lands a workspace of `source` logical size on a pane of
 /// `target` physical pixels without a larger intermediate. Never above the
 /// output scale, so enlarged panes keep output-resolution sources.
+/// The centered texel rectangle of `texture` that covers `target`, matching
+/// the Zoom placement used for composed pane content.
+pub(super) fn cover_crop(
+    texture: Size<i32, smithay::utils::Buffer>,
+    target: Size<i32, Physical>,
+) -> Rectangle<i32, Physical> {
+    if texture.w <= 0 || texture.h <= 0 || target.w <= 0 || target.h <= 0 {
+        return Rectangle::from_size((texture.w.max(0), texture.h.max(0)).into());
+    }
+    let zoom = f64::max(
+        f64::from(target.w) / f64::from(texture.w),
+        f64::from(target.h) / f64::from(texture.h),
+    );
+    let w = ((f64::from(target.w) / zoom).round() as i32).clamp(1, texture.w);
+    let h = ((f64::from(target.h) / zoom).round() as i32).clamp(1, texture.h);
+    Rectangle::new(
+        ((texture.w - w) / 2, (texture.h - h) / 2).into(),
+        (w, h).into(),
+    )
+}
+
 pub(super) fn thumbnail_scale(
     output_scale: f64,
     source: Size<i32, Logical>,
@@ -1014,10 +1037,10 @@ impl EffectsRenderer {
         }
         unmanaged.extend(elements);
         upper.extend(unmanaged);
-        let texture = render_scaled_texture(renderer, target, render_scale, &upper, background)?;
+        let source = render_scaled_texture(renderer, target, render_scale, &upper, background)?;
         let texture = TextureBuffer::from_texture(
             renderer,
-            texture,
+            source.clone(),
             1,
             Transform::Normal,
             Some(vec![Rectangle::from_size((target.w, target.h).into())]),
@@ -1035,6 +1058,7 @@ impl EffectsRenderer {
         self.scenes.push_back(CachedScene {
             key,
             pixels: target_pixels,
+            source,
             texture,
         });
         log_slow_scene_stage("effects_composition", effects_started, window_count);
@@ -1053,7 +1077,6 @@ impl EffectsRenderer {
         // Each pane texture has the same pixel dimensions as its destination.
         let scale = state.config.output_scale;
         let target = physical_rect(geometry, scale).size;
-        let full_target = Rectangle::from_size(target);
         let same_pane = |p: &CachedPane| {
             p.workspace == workspace
                 && p.geometry.size == geometry.size
@@ -1128,15 +1151,15 @@ impl EffectsRenderer {
         {
             self.panes.pop_front();
         }
-        let content = match scene {
+        let (content, crop) = match scene {
             Some((scene, scene_scale)) => {
-                self.pane_content(renderer, scene, source, target, scene_scale)?
+                self.pane_content(renderer, workspace, scene, source, target, scene_scale)?
             }
             None => {
                 let result = self
                     .pane_scene(state, renderer, workspace, scale, source, target)
                     .and_then(|(scene, scene_scale)| {
-                        self.pane_content(renderer, scene, source, target, scene_scale)
+                        self.pane_content(renderer, workspace, scene, source, target, scene_scale)
                     });
                 // The finished snapshot is the only retained copy.
                 self.scenes.retain(|entry| {
@@ -1147,20 +1170,23 @@ impl EffectsRenderer {
         };
         self.ensure_programs(renderer)
             .map_err(EffectError::Renderer)?;
-        // Shade the corners when drawing the pane onto the output.
+        // Shade the corners when drawing the pane onto the output. The radius
+        // is logical; a cropped scene has a different texel-to-pane ratio.
         let radius = f32::from(corner_radius)
             .min(geometry.size.w as f32 / 2.0)
-            .min(geometry.size.h as f32 / 2.0);
+            .min(geometry.size.h as f32 / 2.0)
+            * crop.size.w as f32
+            / target.w.max(1) as f32;
         let shader = PaneShader(Arc::new(texture_shader_at_scale(
             renderer,
             content,
             &self.programs.as_ref().expect("compiled pane shader").1,
             geometry,
-            full_target,
+            crop,
             scale,
             [radius; 4],
             1.0,
-            full_target,
+            crop,
         )));
         let cached = CachedPane {
             workspace,
@@ -1200,15 +1226,30 @@ impl EffectsRenderer {
         }
     }
 
-    /// Covers a pane-sized target with a workspace scene composed at `scene_scale`.
+    /// Covers a pane-sized target with a workspace scene composed at
+    /// `scene_scale`, returning the texture and the texel rectangle to draw.
     fn pane_content(
         &mut self,
         renderer: &mut GlesRenderer,
+        workspace: usize,
         scene: Vec<EffectElement>,
         source: Size<i32, Logical>,
         target: Size<i32, Physical>,
         scene_scale: f64,
-    ) -> Result<GlesTexture, EffectError> {
+    ) -> Result<(GlesTexture, Rectangle<i32, Physical>), EffectError> {
+        // An effects scene is one cached texture already at pane scale, so the
+        // pane samples it instead of holding a second pane-sized copy.
+        if let [EffectElement::Texture(_)] = scene.as_slice()
+            && let Some(entry) = self.scenes.back().filter(|entry| {
+                entry.key.workspace == workspace
+                    && entry.key.layers == SceneLayers::Preview
+                    && entry.key.scale == scene_scale.to_bits()
+            })
+        {
+            let texture = entry.source.clone();
+            let crop = cover_crop(texture.size(), target);
+            return Ok((texture, crop));
+        }
         use smithay::backend::renderer::element::utils::{
             ConstrainAlign, ConstrainScaleBehavior, constrain_render_elements,
         };
@@ -1224,13 +1265,14 @@ impl EffectsRenderer {
             Scale::from(scene_scale),
         )
         .collect();
-        render_scaled_texture(
+        let texture = render_scaled_texture(
             renderer,
             target,
             scene_scale,
             &elements,
             [0.0, 0.0, 0.0, 1.0],
-        )
+        )?;
+        Ok((texture, Rectangle::from_size(target)))
     }
     fn ensure_programs(&mut self, renderer: &mut GlesRenderer) -> Result<(), GlesError> {
         if self.programs.is_none() {

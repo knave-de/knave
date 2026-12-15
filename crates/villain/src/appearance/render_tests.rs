@@ -405,6 +405,24 @@ fn fractional_scale_effects_keep_physical_pixels() {
 }
 
 #[test]
+fn shared_scene_cover_crop_matches_each_pane() {
+    // The pane that sized the scene samples all of it.
+    assert_eq!(
+        cover_crop((1236, 695).into(), (1236, 695).into()),
+        Rectangle::from_size((1236, 695).into())
+    );
+    // A strip card with a different aspect samples a centered band.
+    assert_eq!(
+        cover_crop((1236, 695).into(), (128, 70).into()),
+        Rectangle::new((0, 9).into(), (1236, 676).into())
+    );
+    assert_eq!(
+        cover_crop((1236, 695).into(), (100, 100).into()),
+        Rectangle::new((270, 0).into(), (695, 695).into())
+    );
+}
+
+#[test]
 fn snapshot_thumbnails_compose_at_pane_resolution() {
     let output: Size<i32, Logical> = (1920, 1080).into();
     // A 128x72 strip card covers the 16:9 output exactly.
@@ -465,7 +483,7 @@ fn demotion_drops_live_textures_and_keeps_snapshots() {
         snapshot: snapshot.then(|| ((4, 4).into(), Vec::new())),
         shader,
     };
-    let scene = |workspace, texture| CachedScene {
+    let scene = |workspace, texture: TextureBuffer<GlesTexture>, source| CachedScene {
         key: SceneKey {
             workspace,
             layers: SceneLayers::Preview,
@@ -478,15 +496,19 @@ fn demotion_drops_live_textures_and_keeps_snapshots() {
             windows: Vec::new(),
         },
         pixels: 16,
+        source,
         texture,
     };
     for workspace in 1..=3 {
         effects
             .panes
             .push_back(pane(workspace, false, shader(&mut renderer)));
-        effects
-            .scenes
-            .push_back(scene(workspace, texture(&mut renderer)));
+        effects.scenes.push_back(scene(
+            workspace,
+            texture(&mut renderer),
+            Offscreen::<GlesTexture>::create_buffer(&mut renderer, Fourcc::Abgr8888, (4, 4).into())
+                .unwrap(),
+        ));
     }
     effects
         .panes
