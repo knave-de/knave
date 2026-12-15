@@ -20,9 +20,10 @@ the compositor's DRM selection, honors explicit graphics overrides, and keeps
 its automatic choice out of launched applications.
 
 For direct Intel sessions, the supervisor disables Mesa buffer-object reuse in
-Villain so deleted render targets can be released when rendering goes idle.
-The Shell and launched applications keep their normal driver settings. An
-explicit `bo_reuse` environment setting takes precedence.
+Villain and the Shell host so deleted render targets and hidden surfaces'
+swapchains can be released when rendering goes idle. Launched applications keep
+their normal driver settings. An explicit `bo_reuse` environment setting takes
+precedence.
 
 Startup commands run as executable/argument arrays after Shell starts. They
 inherit Knave's Wayland display and, if ready within five seconds, Villain's

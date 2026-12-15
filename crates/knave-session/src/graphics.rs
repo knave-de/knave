@@ -67,10 +67,6 @@ impl Route {
         // Pin the node that supplied the driver policy.
         command.env("VILLAIN_DRM_DEVICE", &self.device);
         self.shell(command);
-        if self.disable_bo_reuse {
-            // Iris can keep deleted render targets resident until later BO activity.
-            command.env(MESA_BO_REUSE, "0").env(AUTO_MESA_BO_REUSE, "1");
-        }
     }
 
     pub(super) fn shell(&self, command: &mut Command) {
@@ -78,6 +74,11 @@ impl Route {
             command
                 .env(EGL_VENDOR_FILENAMES, vendor)
                 .env(AUTO_EGL_VENDOR, "1");
+        }
+        if self.disable_bo_reuse {
+            // Iris can keep deleted render targets, such as a hidden surface's
+            // swapchain, resident until later BO activity.
+            command.env(MESA_BO_REUSE, "0").env(AUTO_MESA_BO_REUSE, "1");
         }
     }
 }
@@ -116,7 +117,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn buffer_reuse_policy_only_applies_to_the_compositor() {
+    fn buffer_reuse_policy_applies_to_owned_graphics_processes() {
         let route = Route {
             device: PathBuf::from("/dev/dri/card0"),
             vendor: None,
@@ -126,16 +127,17 @@ mod tests {
         let mut shell = Command::new("knave");
         route.compositor(&mut compositor);
         route.shell(&mut shell);
-        let settings: std::collections::BTreeMap<_, _> = compositor.get_envs().collect();
-        assert_eq!(
-            settings[std::ffi::OsStr::new(MESA_BO_REUSE)],
-            Some(std::ffi::OsStr::new("0"))
-        );
-        assert_eq!(
-            settings[std::ffi::OsStr::new(AUTO_MESA_BO_REUSE)],
-            Some(std::ffi::OsStr::new("1"))
-        );
-        assert_eq!(shell.get_envs().count(), 0);
+        for command in [&compositor, &shell] {
+            let settings: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+            assert_eq!(
+                settings[std::ffi::OsStr::new(MESA_BO_REUSE)],
+                Some(std::ffi::OsStr::new("0"))
+            );
+            assert_eq!(
+                settings[std::ffi::OsStr::new(AUTO_MESA_BO_REUSE)],
+                Some(std::ffi::OsStr::new("1"))
+            );
+        }
     }
 
     #[test]
