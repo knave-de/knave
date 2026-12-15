@@ -511,9 +511,8 @@ impl Default for CompositorConfig {
 
 /// Desktop dark/light preference shared by the shell, compositor and portal.
 ///
-/// `system` reports no preference; `dark` and `light` force the matching
-/// `org.freedesktop.appearance` `color-scheme`. This slice persists the
-/// preference only; consumers adopt it as their theme layers land.
+/// Knave has no authoritative system source, so `system` resolves to dark.
+/// Consumers use [`Theme::effective`] so every surface agrees on one scheme.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
@@ -533,13 +532,23 @@ impl Theme {
         }
     }
 
-    /// `color-scheme` value for `org.freedesktop.appearance` (0/1/2).
-    pub fn color_scheme(self) -> u8 {
+    /// Concrete scheme Knave renders: `system` resolves to dark.
+    pub fn effective(self) -> Theme {
         match self {
-            Self::System => 0,
-            Self::Dark => 1,
-            Self::Light => 2,
+            Self::Light => Self::Light,
+            Self::System | Self::Dark => Self::Dark,
         }
+    }
+
+    /// Whether the effective scheme is light.
+    pub fn is_light(self) -> bool {
+        self.effective() == Self::Light
+    }
+
+    /// `org.freedesktop.appearance` `color-scheme` of the effective scheme:
+    /// 1 (prefer dark) or 2 (prefer light), never 0 (no preference).
+    pub fn color_scheme(self) -> u8 {
+        if self.is_light() { 2 } else { 1 }
     }
 }
 
@@ -584,6 +593,17 @@ pub struct AppearanceConfig {
     pub theme_name: String,
     pub contrast: ContrastPreference,
     pub chroma: ChromaPreference,
+}
+
+impl AppearanceConfig {
+    /// Concrete dark/light scheme for every Knave surface and the portal.
+    pub fn effective_theme(&self) -> Theme {
+        self.theme.effective()
+    }
+
+    pub fn high_contrast(&self) -> bool {
+        self.contrast == ContrastPreference::High
+    }
 }
 
 impl Default for AppearanceConfig {
@@ -660,30 +680,19 @@ fn default_theme_name() -> String {
     "knave".into()
 }
 
-/// Appearance projection for the portal backend.
+/// Portal backend settings. Color scheme, contrast and accent mirror
+/// [`AppearanceConfig`] so the portal cannot disagree with Knave surfaces.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PortalConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
-    pub color_scheme: u8,
-    #[serde(default = "default_accent")]
-    pub accent_color: String,
-    #[serde(default)]
-    pub high_contrast: bool,
-    #[serde(default)]
     pub reduced_motion: bool,
-}
-fn default_accent() -> String {
-    "0.21,0.52,0.89".into()
 }
 impl Default for PortalConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            color_scheme: 0,
-            accent_color: default_accent(),
-            high_contrast: false,
             reduced_motion: false,
         }
     }
@@ -736,22 +745,6 @@ impl Config {
         }
         self.notifications.validate()?;
         self.quick_settings.validate()?;
-        let accent: Vec<_> = self
-            .portal
-            .accent_color
-            .split(',')
-            .map(str::trim)
-            .map(str::parse::<f64>)
-            .collect();
-        if self.portal.color_scheme > 2
-            || accent.len() != 3
-            || accent.iter().any(|n| {
-                n.as_ref()
-                    .map_or(true, |n| !n.is_finite() || !(0.0..=1.0).contains(n))
-            })
-        {
-            return Err(ConfigError::Invalid("portal appearance requires color_scheme 0..2 and three finite accent components in 0..1".into()));
-        }
         if self.session.startup.len() > 64 {
             return Err(ConfigError::Invalid(
                 "session.startup must contain at most 64 commands".into(),
@@ -1205,24 +1198,6 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
     document["appearance"]["theme"]["contrast"] = value(config.appearance.contrast.as_str());
     document["appearance"]["theme"]["chroma"] = value(config.appearance.chroma.as_str());
     set_table_value(document, "portal", "enabled", value(config.portal.enabled));
-    set_table_value(
-        document,
-        "portal",
-        "color_scheme",
-        value(i64::from(config.portal.color_scheme)),
-    );
-    set_table_value(
-        document,
-        "portal",
-        "accent_color",
-        value(config.portal.accent_color.clone()),
-    );
-    set_table_value(
-        document,
-        "portal",
-        "high_contrast",
-        value(config.portal.high_contrast),
-    );
     set_table_value(
         document,
         "portal",
@@ -1909,21 +1884,19 @@ mod tests {
         let mut document = ConfigDocument::load(&path).unwrap();
         assert_eq!(document.config().portal, PortalConfig::default());
         let mut config = document.config().clone();
-        config.portal.color_scheme = 1;
+        config.portal.reduced_motion = true;
         document.write(config.clone()).unwrap();
         assert!(document.source().contains("custom_option = 42"));
-        assert_eq!(
+        for removed in ["color_scheme", "accent_color", "high_contrast"] {
+            assert!(!document.source().contains(removed), "{removed}");
+        }
+        assert!(
             ConfigDocument::load(&path)
                 .unwrap()
                 .config()
                 .portal
-                .color_scheme,
-            1
+                .reduced_motion
         );
-        for invalid in ["NaN,0,1", "1.1,0,1", "0,1"] {
-            config.portal.accent_color = invalid.into();
-            assert!(config.validate().is_err());
-        }
     }
 
     #[test]
@@ -2036,8 +2009,13 @@ mod tests {
     }
 
     #[test]
-    fn theme_color_scheme_matches_portal_values() {
-        assert_eq!(Theme::System.color_scheme(), 0);
+    fn theme_effective_scheme_resolves_system_to_dark() {
+        assert_eq!(Theme::System.effective(), Theme::Dark);
+        assert_eq!(Theme::Dark.effective(), Theme::Dark);
+        assert_eq!(Theme::Light.effective(), Theme::Light);
+        assert!(!Theme::System.is_light());
+        assert!(Theme::Light.is_light());
+        assert_eq!(Theme::System.color_scheme(), 1);
         assert_eq!(Theme::Dark.color_scheme(), 1);
         assert_eq!(Theme::Light.color_scheme(), 2);
     }

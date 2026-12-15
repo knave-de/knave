@@ -262,18 +262,17 @@ blur = false
 
 [appearance.theme]
 # CSS files live under $XDG_DATA_HOME/knave/themes/<theme>/{light,dark}.css.
-# System currently resolves to dark for Knave UI; the portal reports no preference.
+# System currently resolves to dark for Knave UI and for portal apps, which
+# receive the same color scheme, contrast and accent as Knave surfaces.
 theme = "knave"
 mode = "system" # system, dark, or light
 contrast = "standard" # standard or high
 chroma = "full-color" # full-color or monochrome for UI chrome
 
 [portal]
+# The portal mirrors [appearance.theme] mode, contrast and accent; only these
+# keys configure it directly.
 enabled = true
-# 0 follows the theme, 1 prefers dark, 2 prefers light.
-color_scheme = 0
-accent_color = "0.21,0.52,0.89"
-high_contrast = false
 # Reports the preference to applications through the portal; it currently does
 # not disable Villain workspace transitions.
 reduced_motion = false

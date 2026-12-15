@@ -1,5 +1,5 @@
 //! Decoration palette resolved at configuration load, never during frame rendering.
-use knave_config::{AppearanceConfig, ChromaPreference, ContrastPreference, Theme as Preference};
+use knave_config::{AppearanceConfig, ChromaPreference, ContrastPreference};
 use knave_ui::toolkit::{
     Chroma, Contrast, Element, ElementId, Scene, Theme, ThemePolicy, Widget, theme_file,
 };
@@ -23,26 +23,26 @@ pub(crate) struct DecorationPalette {
 
 impl Default for DecorationPalette {
     fn default() -> Self {
-        Self::resolve(&AppearanceConfig::default(), 0, "").expect("bundled decoration palette")
+        Self::resolve(&AppearanceConfig::default(), "").expect("bundled decoration palette")
     }
 }
 
 impl DecorationPalette {
     pub fn load(config: &knave_config::Config) -> Result<Self, String> {
         let appearance = &config.appearance;
-        let theme = scheme(appearance.theme, config.portal.color_scheme);
+        let theme = scheme(appearance);
         let data = theme_file::data_home().map_err(|error| error.to_string())?;
         let path = theme_file::theme_css_path(data, &appearance.theme_name, theme)
             .map_err(|error| error.to_string())?;
         let css = theme_file::load_css(&path)
             .map_err(|error| error.to_string())?
             .unwrap_or_default();
-        Self::resolve(appearance, config.portal.color_scheme, &css)
+        Self::resolve(appearance, &css)
     }
 
-    fn resolve(appearance: &AppearanceConfig, fallback: u8, css: &str) -> Result<Self, String> {
+    fn resolve(appearance: &AppearanceConfig, css: &str) -> Result<Self, String> {
         let policy = ThemePolicy::new(
-            scheme(appearance.theme, fallback),
+            scheme(appearance),
             match appearance.contrast {
                 ContrastPreference::Standard => Contrast::Standard,
                 ContrastPreference::High => Contrast::High,
@@ -98,19 +98,19 @@ impl DecorationPalette {
 impl ThemeWindowStyle {
     pub fn load(config: &knave_config::Config) -> Result<Self, String> {
         let appearance = &config.appearance;
-        let theme = scheme(appearance.theme, config.portal.color_scheme);
+        let theme = scheme(appearance);
         let data = theme_file::data_home().map_err(|error| error.to_string())?;
         let path = theme_file::theme_css_path(data, &appearance.theme_name, theme)
             .map_err(|error| error.to_string())?;
         let css = theme_file::load_css(&path)
             .map_err(|error| error.to_string())?
             .unwrap_or_default();
-        Self::resolve(appearance, config.portal.color_scheme, &css)
+        Self::resolve(appearance, &css)
     }
 
-    fn resolve(appearance: &AppearanceConfig, fallback: u8, css: &str) -> Result<Self, String> {
+    fn resolve(appearance: &AppearanceConfig, css: &str) -> Result<Self, String> {
         let policy = ThemePolicy::new(
-            scheme(appearance.theme, fallback),
+            scheme(appearance),
             match appearance.contrast {
                 ContrastPreference::Standard => Contrast::Standard,
                 ContrastPreference::High => Contrast::High,
@@ -223,35 +223,33 @@ fn parse_box_shadows(value: &str) -> Result<Vec<knave_config::appearance::Shadow
         .collect()
 }
 
-fn scheme(preference: Preference, fallback: u8) -> Theme {
-    match preference {
-        Preference::Light => Theme::Light,
-        Preference::System if fallback == 2 => Theme::Light,
-        Preference::Dark | Preference::System => Theme::Dark,
+/// Toolkit scheme for Knave's effective theme, shared with every Knave surface.
+fn scheme(appearance: &AppearanceConfig) -> Theme {
+    if appearance.effective_theme().is_light() {
+        Theme::Light
+    } else {
+        Theme::Dark
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use knave_config::Theme as Preference;
     #[test]
     fn scheme_custom_palette_and_accessibility_are_resolved() {
         let mut appearance = AppearanceConfig::default();
-        let dark = DecorationPalette::resolve(&appearance, 0, "").unwrap();
+        let dark = DecorationPalette::resolve(&appearance, "").unwrap();
         appearance.theme = Preference::Light;
-        let light = DecorationPalette::resolve(&appearance, 0, "").unwrap();
+        let light = DecorationPalette::resolve(&appearance, "").unwrap();
         assert_ne!(dark.foreground, light.foreground);
         appearance.theme = Preference::System;
-        assert_eq!(
-            DecorationPalette::resolve(&appearance, 2, "").unwrap(),
-            light
-        );
-        let custom =
-            DecorationPalette::resolve(&appearance, 2, ":root { --text: #123456; }").unwrap();
+        assert_eq!(DecorationPalette::resolve(&appearance, "").unwrap(), dark);
+        appearance.theme = Preference::Light;
+        let custom = DecorationPalette::resolve(&appearance, ":root { --text: #123456; }").unwrap();
         assert_eq!(custom.foreground, [0x12, 0x34, 0x56, 255]);
         let translucent = DecorationPalette::resolve(
             &appearance,
-            2,
             ":root { --danger: #00000010; --on-danger: #ffffff; }",
         )
         .unwrap();
@@ -259,7 +257,6 @@ mod tests {
         assert_eq!(translucent.close_foreground, [255, 255, 255, 255]);
         let titlebar = DecorationPalette::resolve(
             &appearance,
-            2,
             ":root { --surface: #111122; --surface-hover: #223344; --text: #123456; }",
         )
         .unwrap();
@@ -268,9 +265,9 @@ mod tests {
         assert_eq!(titlebar.foreground, [0x12, 0x34, 0x56, 255]);
         appearance.contrast = ContrastPreference::High;
         appearance.chroma = ChromaPreference::Monochrome;
-        let accessible = DecorationPalette::resolve(&appearance, 2, "").unwrap();
+        let accessible = DecorationPalette::resolve(&appearance, "").unwrap();
         assert_eq!(accessible.foreground, [0, 0, 0, 255]);
-        assert!(DecorationPalette::resolve(&appearance, 0, "panel { invalid: value; }").is_err());
+        assert!(DecorationPalette::resolve(&appearance, "panel { invalid: value; }").is_err());
     }
 
     #[test]
@@ -308,12 +305,12 @@ mod tests {
                 chroma,
                 ..AppearanceConfig::default()
             };
-            let style = ThemeWindowStyle::resolve(&appearance, 0, "").unwrap();
+            let style = ThemeWindowStyle::resolve(&appearance, "").unwrap();
             assert_eq!(style.focused_outline.as_ref().unwrap().top, outline);
             assert_eq!(style.active_border.top, active_border);
             assert!(style.focused_shadows.is_empty());
         }
-        let standard = ThemeWindowStyle::resolve(&AppearanceConfig::default(), 0, "").unwrap();
+        let standard = ThemeWindowStyle::resolve(&AppearanceConfig::default(), "").unwrap();
         assert!(standard.focused_outline.is_none());
     }
 

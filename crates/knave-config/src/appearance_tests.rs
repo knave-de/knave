@@ -193,3 +193,29 @@ fn shipped_appearance_examples_validate() {
     let config: Config = toml::from_str(sample).unwrap();
     config.validate().unwrap();
 }
+
+#[test]
+fn appearance_helpers_report_effective_theme_and_contrast() {
+    let mut appearance = AppearanceConfig::default();
+    assert_eq!(appearance.theme, Theme::System);
+    assert_eq!(appearance.effective_theme(), Theme::Dark);
+    assert!(!appearance.high_contrast());
+    appearance.theme = Theme::Light;
+    appearance.contrast = ContrastPreference::High;
+    assert_eq!(appearance.effective_theme(), Theme::Light);
+    assert!(appearance.high_contrast());
+    appearance.theme = Theme::Dark;
+    assert_eq!(appearance.effective_theme(), Theme::Dark);
+}
+
+#[test]
+fn default_config_write_omits_portal_theme_overrides() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    let document = ConfigDocument::write_default_at(&path).unwrap();
+    let source: toml::Value = toml::from_str(&document.source()).unwrap();
+    let portal = source["portal"].as_table().unwrap();
+    let mut keys: Vec<_> = portal.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["enabled", "reduced_motion"]);
+}

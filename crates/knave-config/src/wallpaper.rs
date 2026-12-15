@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{AppearanceConfig, ChromaPreference, Config, ContrastPreference, Theme, WallpaperFit};
+use crate::{AppearanceConfig, ChromaPreference, Config, ContrastPreference, WallpaperFit};
 
 /// Theme whose wallpapers are used when the selected theme ships none.
 const FALLBACK_THEME: &str = "knave";
@@ -104,7 +104,7 @@ fn workspace_share() -> Option<PathBuf> {
 /// File stem of the default wallpaper for an appearance. `system` follows the
 /// documented dark fallback; monochrome already meets high contrast.
 pub fn theme_variant(appearance: &AppearanceConfig) -> &'static str {
-    let light = appearance.theme == Theme::Light;
+    let light = appearance.effective_theme().is_light();
     match (light, appearance.chroma, appearance.contrast) {
         (false, ChromaPreference::Monochrome, _) => "dark-monochrome",
         (true, ChromaPreference::Monochrome, _) => "light-monochrome",
@@ -160,6 +160,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Theme;
     use std::fs;
 
     fn install(root: &Path, theme: &str, variant: &str) -> PathBuf {
