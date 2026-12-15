@@ -403,3 +403,87 @@ fn fractional_scale_effects_keep_physical_pixels() {
         }
     }
 }
+
+#[test]
+fn snapshot_thumbnails_compose_at_pane_resolution() {
+    let output: Size<i32, Logical> = (1920, 1080).into();
+    // A 128x72 strip card covers the 16:9 output exactly.
+    let scale = thumbnail_scale(1.0, output, (128, 72).into());
+    assert!((scale - 128.0 / 1920.0).abs() < 1e-9);
+    assert_eq!(
+        physical_rect(Rectangle::from_size(output), scale).size,
+        (128, 72).into()
+    );
+    // Cover scaling follows the axis that must fill the card.
+    let tall = thumbnail_scale(2.0, output, (128, 128).into());
+    assert!((tall - 2.0 * 128.0 / 2160.0).abs() < 1e-9);
+    // Panes at or above output resolution keep the output scale.
+    assert_eq!(thumbnail_scale(1.5, output, (2880, 1620).into()), 1.5);
+    assert_eq!(thumbnail_scale(1.0, output, (4000, 100).into()), 1.0);
+    assert_eq!(thumbnail_scale(1.25, (0, 0).into(), (128, 72).into()), 1.25);
+}
+
+#[test]
+#[ignore = "requires EGL_MESA_platform_surfaceless and a GLES renderer"]
+fn demotion_drops_live_textures_and_keeps_snapshots() {
+    // Surfaceless EGL owns this display and context for the duration of the test.
+    let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay).unwrap() };
+    let context = EGLContext::new(&display).unwrap();
+    let mut renderer = unsafe { GlesRenderer::new(context).unwrap() };
+    let texture = |renderer: &mut GlesRenderer| {
+        let texture =
+            Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, (4, 4).into())
+                .unwrap();
+        TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None)
+    };
+    let mut effects = EffectsRenderer::default();
+    let pane = |workspace, snapshot: bool, texture| CachedPane {
+        workspace,
+        geometry: Rectangle::from_size((4, 4).into()),
+        target: (4, 4).into(),
+        corner_radius: 0,
+        sources: Vec::new(),
+        snapshot: snapshot.then(|| ((4, 4).into(), Vec::new())),
+        texture,
+    };
+    let scene = |workspace, texture| CachedScene {
+        key: SceneKey {
+            workspace,
+            layers: SceneLayers::Preview,
+            size: (4, 4).into(),
+            scale: 1.0f64.to_bits(),
+            appearance: WindowAppearance::default(),
+            theme_focused_shadows: Vec::new(),
+            theme_focused_outline: None,
+            sources: Vec::new(),
+            windows: Vec::new(),
+        },
+        pixels: 16,
+        texture,
+    };
+    for workspace in 1..=3 {
+        effects
+            .panes
+            .push_back(pane(workspace, false, texture(&mut renderer)));
+        effects
+            .scenes
+            .push_back(scene(workspace, texture(&mut renderer)));
+    }
+    effects
+        .panes
+        .push_back(pane(5, true, texture(&mut renderer)));
+    assert!(!effects.set_overview_live(Some(1..=3)));
+    // Selecting workspace 3 demotes workspace 1 and promotes workspace 4.
+    assert!(effects.set_overview_live(Some(2..=4)));
+    let panes: Vec<_> = effects.panes.iter().map(|pane| pane.workspace).collect();
+    assert_eq!(panes, [2, 3, 5]);
+    let scenes: Vec<_> = effects
+        .scenes
+        .iter()
+        .map(|scene| scene.key.workspace)
+        .collect();
+    assert_eq!(scenes, [2, 3]);
+    assert!(!effects.set_overview_live(Some(2..=4)));
+    assert!(effects.release_overview_cache());
+    assert!(effects.panes.is_empty() && effects.overview_live.is_none());
+}
