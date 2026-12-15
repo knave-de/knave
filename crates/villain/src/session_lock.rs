@@ -125,6 +125,7 @@ impl Villain {
             }),
         )?;
         let mut command = Command::new("swaylock");
+        crate::unrestrict_application_egl(&mut command);
         if let Some(image) = knave_config::DataDirectories::from_environment()
             .0
             .into_iter()

@@ -28,6 +28,7 @@ use thiserror::Error;
 
 use crate::wallpaper_assignment::AssignmentSlot;
 
+mod graphics;
 mod gtk_settings;
 mod wallpaper_assignment;
 
@@ -69,12 +70,20 @@ pub enum SessionError {
 }
 
 /// Load the canonical configuration and run the desktop session.
-pub fn run_default() -> Result<(), SessionError> {
+pub fn run_default(
+    direct_device: impl FnOnce(&SessionBackend) -> Option<PathBuf>,
+) -> Result<(), SessionError> {
     let document =
         ConfigDocument::for_startup().map_err(|error| SessionError::Process(error.to_string()))?;
     let executable =
         env::current_exe().map_err(|error| SessionError::Process(error.to_string()))?;
-    supervise(document.config().clone(), &executable, Some(document))
+    let route = direct_device(&document.config().session.backend).and_then(graphics::Route::detect);
+    supervise(
+        document.config().clone(),
+        &executable,
+        Some(document),
+        route.as_ref(),
+    )
 }
 
 /// Start, supervise, and cleanly stop the compositor and shell processes.
@@ -88,13 +97,14 @@ pub fn run(config: Config) -> Result<(), SessionError> {
 /// isolated lifecycle fixtures). Production always uses `current_exe`.
 #[doc(hidden)]
 pub fn run_with_executable(config: Config, executable: &Path) -> Result<(), SessionError> {
-    supervise(config, executable, None)
+    supervise(config, executable, None, None)
 }
 
 fn supervise(
     config: Config,
     executable: &Path,
     startup: Option<ConfigDocument>,
+    graphics: Option<&graphics::Route>,
 ) -> Result<(), SessionError> {
     SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
     install_signal_handlers();
@@ -124,8 +134,14 @@ fn supervise(
         Some(settings.gtk_config_dirs().to_owned()),
     ));
     let _slot_guard = SlotGuard(Arc::clone(&slot));
-    let (mut compositor, mut display, mut shells) =
-        start_components(&config, &runtime, executable, profile, gtk_config_dirs)?;
+    let (mut compositor, mut display, mut shells) = start_components(
+        &config,
+        &runtime,
+        executable,
+        profile,
+        gtk_config_dirs,
+        graphics,
+    )?;
     let mut started = Instant::now();
     if let Err(error) = slot.reset(&config, &display) {
         shells.extend(slot.take_for_shutdown());
@@ -211,9 +227,15 @@ fn supervise(
                 slot.shutdown();
                 return Ok(());
             }
-            let (new_compositor, new_display, new_shells) =
-                start_components(&config, &runtime, executable, profile, gtk_config_dirs)
-                    .inspect_err(|_| slot.shutdown())?;
+            let (new_compositor, new_display, new_shells) = start_components(
+                &config,
+                &runtime,
+                executable,
+                profile,
+                gtk_config_dirs,
+                graphics,
+            )
+            .inspect_err(|_| slot.shutdown())?;
             compositor = new_compositor;
             started = Instant::now();
             display = new_display;
@@ -439,17 +461,30 @@ fn start_components(
     executable: &Path,
     profile: Option<&Path>,
     gtk_config_dirs: Option<&OsStr>,
+    graphics: Option<&graphics::Route>,
 ) -> Result<(Child, SessionDisplay, Vec<ManagedChild>), SessionError> {
     let before = wayland_sockets(runtime)?;
-    let mut compositor = spawn_compositor(config, executable, profile, gtk_config_dirs)?;
+    let mut compositor = spawn_compositor(config, executable, profile, gtk_config_dirs, graphics)?;
     let display = match wait_for_display(runtime, &before, &mut compositor) {
         Ok(display) => display,
+        Err(SessionError::EarlyExit { .. }) if graphics.is_some() => {
+            terminate_child(&mut compositor);
+            eprintln!("knave-session: retrying compositor with unrestricted EGL discovery");
+            return start_components(config, runtime, executable, profile, gtk_config_dirs, None);
+        }
         Err(error) => {
             terminate_child(&mut compositor);
             return Err(error);
         }
     };
-    let shells = match spawn_shells(config, &display, executable, profile, gtk_config_dirs) {
+    let shells = match spawn_shells(
+        config,
+        &display,
+        executable,
+        profile,
+        gtk_config_dirs,
+        graphics,
+    ) {
         Ok(shells) => shells,
         Err(error) => {
             terminate_child(&mut compositor);
@@ -480,10 +515,14 @@ fn spawn_compositor(
     executable: &Path,
     profile: Option<&Path>,
     gtk_config_dirs: Option<&OsStr>,
+    graphics: Option<&graphics::Route>,
 ) -> Result<Child, SessionError> {
     let mut command = Command::new(executable);
     gtk_settings::configure(&mut command, profile, gtk_config_dirs);
     command.args(["--internal", "compositor"]);
+    if let Some(graphics) = graphics {
+        graphics.compositor(&mut command);
+    }
     if let Some(profile) = profile {
         command.env(
             "KNAVE_SESSION_TARGET",
@@ -521,6 +560,7 @@ fn spawn_shells(
     executable: &Path,
     profile: Option<&Path>,
     gtk_config_dirs: Option<&OsStr>,
+    graphics: Option<&graphics::Route>,
 ) -> Result<Vec<ManagedChild>, SessionError> {
     let has_secondary = display.has_secondary;
     let display = &display.name;
@@ -580,6 +620,7 @@ fn spawn_shells(
             executable,
             profile,
             gtk_config_dirs,
+            graphics,
         ) {
             Ok(shell) => shells.push(shell),
             Err(error) => return Err(cleanup_shell_startup(shells, error)),
@@ -634,6 +675,7 @@ fn spawn_shell_host(
     executable: &Path,
     profile: Option<&Path>,
     gtk_config_dirs: Option<&OsStr>,
+    graphics: Option<&graphics::Route>,
 ) -> Result<ManagedChild, SessionError> {
     let mut command = shell_command(
         config,
@@ -644,6 +686,9 @@ fn spawn_shell_host(
         gtk_config_dirs,
     );
     command.args(host_roles);
+    if let Some(graphics) = graphics {
+        graphics.shell(&mut command);
+    }
     if host_roles.contains(&"overview") {
         command.env("KNAVE_OVERVIEW_SERVICE", "1");
     }

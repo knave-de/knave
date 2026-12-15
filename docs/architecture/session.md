@@ -14,6 +14,11 @@ services (`quick-settings-service`). Villain toggles Overview through the
 desktop contract. Direct sessions also run the native Polkit agent for the
 current logind session.
 
+On recognized Mesa/NVIDIA hybrid systems with a Mesa-driven direct display,
+the supervisor uses Mesa EGL for Villain and the resident Shell host. It keeps
+the compositor's DRM selection, honors explicit graphics overrides, and keeps
+its automatic choice out of launched applications.
+
 Startup commands run as executable/argument arrays after Shell starts. They
 inherit Knave's Wayland display and, if ready within five seconds, Villain's
 XWayland display. Spawn errors are logged. Commands that exit are reaped, and

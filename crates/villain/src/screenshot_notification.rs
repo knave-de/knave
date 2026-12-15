@@ -321,6 +321,7 @@ fn notification_rule() -> Option<MatchRule<'static>> {
 
 fn open_path(path: &Path, environment: &BTreeMap<String, String>) {
     let mut command = std::process::Command::new("xdg-open");
+    crate::unrestrict_application_egl(&mut command);
     command
         .arg(path)
         // Match the environment Villain gives launched applications instead

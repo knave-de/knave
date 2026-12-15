@@ -785,6 +785,7 @@ pub(crate) fn run_host_runtime(
         );
         slots.push(SurfaceSlot {
             harness_ready,
+            harness_frame: Default::default(),
             role,
             secondary,
             bar_hovered: false,
@@ -945,6 +946,7 @@ pub(crate) fn run_host_runtime(
 
 struct SurfaceSlot {
     harness_ready: harness_ready::ReadySignal,
+    harness_frame: harness_ready::ReadySignal,
     role: ShellRole,
     secondary: bool,
     bar_hovered: bool,
@@ -1966,6 +1968,13 @@ impl Runtime {
             viewport,
             render_list,
         );
+        if !slot.surface_buffer_attached {
+            let namespace = slot
+                .options
+                .as_ref()
+                .map_or(slot.role.namespace(), |options| options.namespace.as_str());
+            slot.harness_frame = harness_ready::ReadySignal::overview_frame(namespace);
+        }
         slot.frame_pending = true;
         slot.layer
             .wl_surface()
@@ -2598,6 +2607,10 @@ impl CompositorHandler for Runtime {
         };
         if self.slots[slot_index].surface_buffer_attached {
             self.notify_harness_ready_slot(slot_index);
+            if let Err(error) = self.slots[slot_index].harness_frame.notify() {
+                self.harness_error = Some(error);
+                self.exit = true;
+            }
         }
         self.slots[slot_index].frame_pending = false;
         self.request_draw_slot(slot_index, qh);

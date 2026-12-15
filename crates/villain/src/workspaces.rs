@@ -1139,6 +1139,7 @@ impl Villain {
         self.reap_children();
         let workspace = self.active_workspace;
         let mut command = Command::new(program);
+        crate::unrestrict_application_egl(&mut command);
         command
             .args(arguments)
             // A shell started from a desktop terminal can inherit the host's

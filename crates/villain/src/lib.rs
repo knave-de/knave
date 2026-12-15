@@ -48,6 +48,31 @@ mod xwayland;
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 use state::Villain;
 
+/// Report the DRM device a supervised compositor would open for this backend.
+pub fn direct_device_for_backend(
+    backend: &knave_config::SessionBackend,
+) -> Option<std::path::PathBuf> {
+    let direct = match backend {
+        knave_config::SessionBackend::Auto => backend_selection::default_is_direct(),
+        knave_config::SessionBackend::Tty => true,
+        knave_config::SessionBackend::Winit => false,
+    };
+    if !direct {
+        return None;
+    }
+    let seat = std::env::var("XDG_SEAT").unwrap_or_else(|_| "seat0".into());
+    tty::device_for_seat(&seat).ok().flatten()
+}
+
+fn unrestrict_application_egl(command: &mut std::process::Command) {
+    use knave_desktop_api::{AUTO_EGL_VENDOR, EGL_VENDOR_FILENAMES};
+    if std::env::var_os(AUTO_EGL_VENDOR).is_some() {
+        command
+            .env_remove(AUTO_EGL_VENDOR)
+            .env_remove(EGL_VENDOR_FILENAMES);
+    }
+}
+
 pub fn run(args: impl IntoIterator<Item = String>) -> Result<(), Box<dyn std::error::Error>> {
     init_logging();
 
