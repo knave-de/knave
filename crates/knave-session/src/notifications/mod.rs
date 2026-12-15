@@ -24,11 +24,37 @@ struct Engine {
 }
 impl Engine {
     fn save(&mut self) -> Result<(), String> {
-        self.store.save(
+        self.store.save_with_image_updates(
             &self.model.durable(),
+            &[],
             self.model.snapshot.dnd,
             self.model.next,
         )
+    }
+    fn hydrate_snapshot(&mut self, include_archived: bool) -> NotificationSnapshot {
+        let mut snapshot = self.model.snapshot.clone();
+        if !include_archived && !snapshot.center_open {
+            snapshot.notifications.retain(|n| n.banner);
+        }
+        let ids: Vec<u64> = snapshot
+            .notifications
+            .iter()
+            .filter(|n| n.image.is_none())
+            .map(|n| n.id)
+            .collect();
+        let mut images = match self.store.load_images(&ids) {
+            Ok(images) => images,
+            Err(error) => {
+                eprintln!("knave-session: notification image cache unavailable: {error}");
+                return snapshot;
+            }
+        };
+        for notification in &mut snapshot.notifications {
+            if notification.image.is_none() {
+                notification.image = images.remove(&notification.id);
+            }
+        }
+        snapshot
     }
     fn change<T>(
         &mut self,
@@ -37,11 +63,40 @@ impl Engine {
         let before = self.model.clone();
         match f(&mut self.model).and_then(|result| {
             self.model.snapshot.error = None;
-            if self.model.durable() != before.durable()
+            let durable = self.model.durable();
+            let mut image_updates: Vec<(u64, Option<NotificationImage>)> = Vec::new();
+            for id in self.model.cleared_images.drain(..) {
+                if !image_updates.iter().any(|(existing, _)| *existing == id) {
+                    image_updates.push((id, None));
+                }
+            }
+            for entry in &durable {
+                if let Some(image) = &entry.image {
+                    image_updates.retain(|(existing, _)| *existing != entry.id);
+                    image_updates.push((entry.id, Some(image.clone())));
+                }
+            }
+            if !image_updates.is_empty()
+                || durable != before.durable()
                 || self.model.snapshot.dnd != before.snapshot.dnd
                 || self.model.next != before.next
             {
-                self.save()?;
+                self.store.save_with_image_updates(
+                    &durable,
+                    &image_updates,
+                    self.model.snapshot.dnd,
+                    self.model.next,
+                )?;
+            }
+            for notification in &mut self.model.snapshot.notifications {
+                let is_transient = self
+                    .model
+                    .live
+                    .get(&notification.id)
+                    .is_some_and(|live| live.transient);
+                if !is_transient {
+                    notification.image = None;
+                }
             }
             Ok(result)
         }) {
@@ -244,7 +299,12 @@ struct Control(Service);
 #[interface(name = "org.knave.Notifications")]
 impl Control {
     async fn snapshot(&self) -> fdo::Result<String> {
-        serde_json::to_string(&self.0.engine.lock().await.model.snapshot).map_err(failure)
+        let snapshot = self.0.engine.lock().await.hydrate_snapshot(true);
+        serde_json::to_string(&snapshot).map_err(failure)
+    }
+    async fn visible(&self) -> fdo::Result<String> {
+        let snapshot = self.0.engine.lock().await.hydrate_snapshot(false);
+        serde_json::to_string(&snapshot).map_err(failure)
     }
     async fn summary(&self) -> fdo::Result<String> {
         let mut snapshot = self.0.engine.lock().await.model.snapshot.clone();
@@ -409,7 +469,7 @@ async fn setup_on(
         .map_err(|e| e.to_string())?;
 
     let store = store::Store::open(&path)?;
-    let (entries, dnd, next) = store.load()?;
+    let (entries, dnd, next) = store.load_metadata()?;
     let mut model = Model::new(config, entries, dnd, next);
     model.tick(now_ms());
     let mut engine = Engine { model, store };

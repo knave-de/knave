@@ -6,7 +6,7 @@
 
 use knave_config::{ConfigDocument, DataDirectories, WallpaperFit};
 use knave_desktop_api::{DesktopEvent, DesktopSubscription, SubscriptionCancel};
-use knave_ui::{ImageFit, UiImage};
+use knave_ui::ImageFit;
 use knave_wayland::Waker;
 use std::{
     path::{Path, PathBuf},
@@ -33,16 +33,16 @@ enum Desired {
 /// A change the render loop has not applied yet.
 #[derive(Debug)]
 pub enum ReloadUpdate {
-    /// Swap the image; `None` renders the black background.
+    /// Swap the image path; `None` renders the black background.
     Image {
         fit: ImageFit,
-        image: Option<UiImage>,
+        path: Option<PathBuf>,
     },
     /// The configured path is unchanged; only the fit moved.
     FitChange { fit: ImageFit },
 }
 
-type LoadImage = fn(&Path) -> Result<UiImage, String>;
+type ValidateImage = fn(&Path) -> Result<(), String>;
 
 struct Shared {
     applied: AppliedWallpaper,
@@ -60,7 +60,7 @@ pub struct ReloadWorker {
 impl ReloadWorker {
     /// `applied` is the wallpaper surfaced from the startup arguments; later
     /// changes come only through reload events.
-    pub fn start(waker: Waker, applied: AppliedWallpaper, load: LoadImage) -> Self {
+    pub fn start(waker: Waker, applied: AppliedWallpaper, validate: ValidateImage) -> Self {
         let shared = Arc::new((
             Mutex::new(Shared {
                 applied,
@@ -104,7 +104,7 @@ impl ReloadWorker {
                                             &path,
                                             &DataDirectories::from_environment(),
                                             thread_shared.as_ref(),
-                                            load,
+                                            validate,
                                             &notify,
                                         );
                                     }
@@ -205,7 +205,7 @@ fn evaluate(
     config: &Path,
     data: &DataDirectories,
     shared: &(Mutex<Shared>, Condvar),
-    load: LoadImage,
+    validate: ValidateImage,
     notify: &dyn Fn(),
 ) {
     let desired = match desired_at(config, data) {
@@ -238,26 +238,21 @@ fn evaluate(
                     return;
                 }
             }
-            let image = match load(Path::new(&path)) {
-                Ok(image) => image,
-                Err(error) => {
-                    eprintln!(
-                        "knave-shell: wallpaper reload {path}: {error}; keeping previous image"
-                    );
-                    return;
-                }
-            };
+            if let Err(error) = validate(Path::new(&path)) {
+                eprintln!("knave-shell: wallpaper reload {path}: {error}; keeping previous image");
+                return;
+            }
             let mut state = shared.0.lock().unwrap();
             if state.stopped {
                 return;
             }
             state.applied = AppliedWallpaper {
-                path: Some(path),
+                path: Some(path.clone()),
                 fit,
             };
             state.pending = Some(ReloadUpdate::Image {
                 fit,
-                image: Some(image),
+                path: Some(PathBuf::from(path)),
             });
             drop(state);
             notify();
@@ -273,7 +268,7 @@ fn evaluate(
             };
             state.pending = Some(ReloadUpdate::Image {
                 fit: ImageFit::Cover,
-                image: None,
+                path: None,
             });
             drop(state);
             notify();
@@ -282,12 +277,12 @@ fn evaluate(
 }
 
 #[cfg(test)]
-fn must_not_load(_: &Path) -> Result<UiImage, String> {
+fn must_not_load(_: &Path) -> Result<(), String> {
     panic!("fit-only changes and unchanged wallpaper must not decode")
 }
 
 #[cfg(test)]
-fn failing_load(_: &Path) -> Result<UiImage, String> {
+fn failing_load(_: &Path) -> Result<(), String> {
     Err("invalid image".into())
 }
 
@@ -372,7 +367,7 @@ mod tests {
         let mut state = shared.0.lock().unwrap();
         assert!(state.applied.path.is_none());
         match state.pending.take() {
-            Some(ReloadUpdate::Image { image, .. }) => assert!(image.is_none()),
+            Some(ReloadUpdate::Image { path, .. }) => assert!(path.is_none()),
             other => panic!("expected a clear update: {other:?}"),
         }
         drop(state);
@@ -426,16 +421,16 @@ mod tests {
             &config,
             &DataDirectories::default(),
             &shared,
-            wallpaper::load,
+            wallpaper::validate_png,
             &wake,
         );
         let mut state = shared.0.lock().unwrap();
         assert_eq!(state.applied.path.as_deref(), Some(image.to_str().unwrap()));
         assert!(matches!(state.applied.fit, ImageFit::Contain));
         match state.pending.take() {
-            Some(ReloadUpdate::Image { fit, image }) => {
+            Some(ReloadUpdate::Image { fit, path }) => {
                 assert!(matches!(fit, ImageFit::Contain));
-                assert!(image.is_some());
+                assert_eq!(path.as_deref(), Some(image.as_path()));
             }
             other => panic!("expected an image update: {other:?}"),
         }
@@ -446,7 +441,7 @@ mod tests {
             &config,
             &DataDirectories::default(),
             &shared,
-            wallpaper::load,
+            wallpaper::validate_png,
             &wake,
         );
         let state = shared.0.lock().unwrap();
@@ -472,13 +467,13 @@ mod tests {
         let wake = || {};
         for (mode, variant) in [("dark", "dark-standard"), ("light", "light-standard")] {
             std::fs::write(&config, format!("[appearance.theme]\nmode = \"{mode}\"\n")).unwrap();
-            evaluate(&config, &data, &shared, wallpaper::load, &wake);
+            evaluate(&config, &data, &shared, wallpaper::validate_png, &wake);
             let mut state = shared.0.lock().unwrap();
             let expected = wallpapers.join(format!("{variant}.png"));
             assert_eq!(state.applied.path.as_deref(), expected.to_str());
             assert!(matches!(
                 state.pending.take(),
-                Some(ReloadUpdate::Image { image: Some(_), .. })
+                Some(ReloadUpdate::Image { path: Some(_), .. })
             ));
         }
     }
@@ -533,7 +528,7 @@ mod tests {
             &config,
             &DataDirectories::default(),
             &shared,
-            wallpaper::load,
+            wallpaper::validate_png,
             &wake,
         );
         config_document(&directory, Some(&image), "stretch");
@@ -548,11 +543,11 @@ mod tests {
         let mut state = shared.0.lock().unwrap();
         assert_eq!(state.applied.fit, ImageFit::Stretch);
         match state.pending.take() {
-            Some(ReloadUpdate::Image { fit, image }) => {
+            Some(ReloadUpdate::Image { fit, path }) => {
                 assert_eq!(fit, ImageFit::Stretch);
-                assert!(image.is_some());
+                assert_eq!(path.as_deref(), Some(image.as_path()));
             }
-            other => panic!("expected the decoded image update to remain pending: {other:?}"),
+            other => panic!("expected the pending image update to remain pending: {other:?}"),
         }
         drop(state);
         assert!(receiver.try_recv().is_ok());
@@ -609,7 +604,7 @@ mod tests {
         let mut state = shared.0.lock().unwrap();
         assert!(state.applied.path.is_none());
         match state.pending.take() {
-            Some(ReloadUpdate::Image { image, .. }) => assert!(image.is_none()),
+            Some(ReloadUpdate::Image { path, .. }) => assert!(path.is_none()),
             other => panic!("expected a clear update: {other:?}"),
         }
         drop(state);

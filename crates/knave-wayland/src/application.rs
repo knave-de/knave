@@ -211,6 +211,70 @@ pub trait Application {
     }
     /// Called after the host detaches a mapped surface's buffer.
     fn surface_unmapped(&mut self) {}
+    /// Whether the host may tear down the shared GPU context while all
+    /// surfaces remain unmapped (useful for rare dialogs like polkit).
+    fn release_gpu_on_unmap(&self) -> bool {
+        false
+    }
+}
+
+/// One layer surface managed inside a single-process [`run_host`] event loop.
+pub struct HostSurface {
+    pub(super) role: super::ShellRole,
+    pub(super) output: super::OutputTarget,
+    pub(super) options: Option<SurfaceOptions>,
+    pub(super) app: Option<Box<dyn Application>>,
+}
+
+impl HostSurface {
+    /// Creates a managed built-in shell surface (for example primary or
+    /// secondary status bar).
+    pub fn role(role: super::ShellRole, output: super::OutputTarget) -> Self {
+        Self {
+            role,
+            output,
+            options: None,
+            app: None,
+        }
+    }
+
+    /// Creates a managed [`Application`] surface on the compositor output.
+    pub fn application(options: SurfaceOptions, app: impl Application + 'static) -> Self {
+        Self::application_on_output(options, app, super::OutputTarget::Compositor)
+    }
+
+    /// Creates a managed [`Application`] surface on the selected output.
+    pub fn application_on_output(
+        options: SurfaceOptions,
+        app: impl Application + 'static,
+        output: super::OutputTarget,
+    ) -> Self {
+        Self {
+            role: super::ShellRole::Overview,
+            output,
+            options: Some(options),
+            app: Some(Box::new(app)),
+        }
+    }
+}
+
+/// Hosts one or more layer surfaces in a single Wayland client and shared GPU
+/// context.
+pub fn run_host(
+    surfaces: Vec<HostSurface>,
+    theme: knave_ui::toolkit::Theme,
+) -> Result<(), super::WaylandError> {
+    if surfaces.is_empty() {
+        return Err(super::WaylandError::InvalidOptions(
+            "host requires at least one surface",
+        ));
+    }
+    for surface in &surfaces {
+        if let Some(options) = &surface.options {
+            validate_options(options)?;
+        }
+    }
+    super::run_host_runtime(surfaces, theme)
 }
 
 pub fn run_application(
@@ -235,16 +299,13 @@ pub fn run_application_on_output(
     theme: knave_ui::toolkit::Theme,
     output: super::OutputTarget,
 ) -> Result<(), super::WaylandError> {
-    validate_options(&options)?;
-    super::run_internal(
-        super::ShellRole::Overview,
-        Some((options, Box::new(app))),
+    run_host(
+        vec![HostSurface::application_on_output(options, app, output)],
         theme,
-        output,
     )
 }
 
-fn validate_options(options: &SurfaceOptions) -> Result<(), super::WaylandError> {
+pub(super) fn validate_options(options: &SurfaceOptions) -> Result<(), super::WaylandError> {
     if options
         .size
         .is_some_and(|size| size.iter().any(|v| *v == 0 || *v > 16384))
@@ -305,31 +366,50 @@ pub(super) fn key(raw: u32) -> knave_ui::toolkit::Key {
 }
 
 impl super::Runtime {
-    pub(super) fn application_requests(&mut self, qh: &wayland_client::QueueHandle<Self>) {
-        match self.app.as_mut().and_then(|app| app.take_request()) {
+    pub(super) fn application_requests(
+        &mut self,
+        slot_index: usize,
+        qh: &wayland_client::QueueHandle<Self>,
+    ) {
+        let request = self
+            .slots
+            .get_mut(slot_index)
+            .and_then(|slot| slot.app.as_mut())
+            .and_then(|app| app.take_request());
+        match request {
             Some(HostRequest::ToggleQuickSettings) => {
-                self.dispatch_ui_action(knave_shell_ui::UiAction::ToggleQuickSettings)
+                self.dispatch_ui_action(slot_index, knave_shell_ui::UiAction::ToggleQuickSettings)
             }
             Some(HostRequest::ToggleNotifications) => {
-                self.dispatch_ui_action(knave_shell_ui::UiAction::ToggleNotifications)
+                self.dispatch_ui_action(slot_index, knave_shell_ui::UiAction::ToggleNotifications)
             }
             Some(HostRequest::Applet(id)) => {
-                self.dispatch_ui_action(knave_shell_ui::UiAction::Applet(id))
+                self.dispatch_ui_action(slot_index, knave_shell_ui::UiAction::Applet(id))
             }
-            Some(HostRequest::Copy(text)) => self.copy_text(text, qh),
-            Some(HostRequest::Paste(target)) => self.request_paste(target, qh),
+            Some(HostRequest::Copy(text)) => self.copy_text(slot_index, text, qh),
+            Some(HostRequest::Paste(target)) => self.request_paste(slot_index, target, qh),
             Some(HostRequest::Desktop(command)) => {
                 let result = self
                     .action_worker
                     .as_ref()
                     .ok_or_else(|| "Desktop service is not enabled".to_owned())
                     .and_then(|worker| worker.dispatch(command));
-                if let Err(error) = result
-                    && let Some(app) = &mut self.app
-                {
-                    app.desktop_action_finished(Err(error));
-                    self.exit |= app.should_close();
-                    self.scene_dirty = true;
+                match result {
+                    Ok(()) => {
+                        self.last_action_slot = Some(slot_index);
+                    }
+                    Err(error) => {
+                        if let Some(slot) = self.slots.get_mut(slot_index)
+                            && let Some(app) = &mut slot.app
+                        {
+                            app.desktop_action_finished(Err(error));
+                            let closed = app.should_close();
+                            slot.scene_dirty = true;
+                            if closed {
+                                self.close_slot(slot_index);
+                            }
+                        }
+                    }
                 }
             }
             None => {}

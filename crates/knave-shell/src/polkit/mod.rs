@@ -279,6 +279,20 @@ impl Application for Agent {
     fn needs_frame(&self) -> bool {
         self.dirty || self.scene.needs_frame()
     }
+    fn release_gpu_on_unmap(&self) -> bool {
+        true
+    }
+    fn surface_unmapped(&mut self) {
+        let policy = self.scene.theme_policy();
+        let css = self.scene.user_theme_stylesheet().to_owned();
+        self.scene = Scene::new(Element::new(0, Widget::Panel)).expect("valid empty scene");
+        let _ = self.scene.set_theme_policy_stylesheets(
+            policy,
+            knave_shell_ui::styles::STYLESHEET,
+            &css,
+        );
+        self.dirty = true;
+    }
     fn frame(&mut self, size: [f32; 2], text: &mut dyn TextMeasurer) -> &DisplayList {
         if self.dirty {
             self.scene

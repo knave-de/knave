@@ -4,25 +4,29 @@ mod application;
 mod clipboard;
 mod cursor;
 mod focused_app;
+mod gpu;
 mod harness_ready;
 mod ime;
 pub mod notifications;
 pub mod quick_settings;
+mod shm_layer;
 mod snapshot;
 mod theme;
 pub mod tray;
 pub mod tray_menu;
 pub use application::{
-    Application, HostRequest, KeyboardMode, SurfaceLayer, SurfaceOptions, SurfacePosition, Waker,
-    run_application, run_application_on_output, run_application_with_theme,
+    Application, HostRequest, HostSurface, KeyboardMode, SurfaceLayer, SurfaceOptions,
+    SurfacePosition, Waker, run_application, run_application_on_output, run_application_with_theme,
+    run_host,
 };
+use gpu::GpuContext;
 use knave_ui::toolkit::{Input, KeyModifiers};
+pub use shm_layer::{ShmLayerApp, run_shm_layer, run_shm_layer_on_output};
 use snapshot::SnapshotWorker;
 
 use std::{
     io::Cursor,
     num::NonZeroU32,
-    ptr::NonNull,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -37,7 +41,7 @@ use knave_desktop_api::{
     ClientError, DesktopClient, DesktopCommand, DesktopQuery, DesktopRequest, DesktopResponse,
     DesktopSnapshot, OverviewPane, WorkspaceId, WorkspacePreview,
 };
-use knave_renderer::{RenderList, WgpuPainter, WgpuRenderer};
+use knave_renderer::{RenderList, WgpuPainter};
 use knave_shell_ui::{MAX_SEARCH_QUERY, UiAction, UiScene, WorkspacePreviewImage};
 use knave_ui::UiImage;
 use smithay_client_toolkit::reexports::{
@@ -67,7 +71,7 @@ use smithay_client_toolkit::{
     shm::{Shm, ShmHandler},
 };
 use wayland_client::{
-    Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
+    Connection, Dispatch, QueueHandle, delegate_noop,
     globals::registry_queue_init,
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
 };
@@ -75,7 +79,6 @@ use wayland_protocols::wp::{
     fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1},
     viewporter::client::{wp_viewport, wp_viewporter},
 };
-use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShellRole {
@@ -607,19 +610,18 @@ pub fn run_on_output(
     theme: knave_ui::toolkit::Theme,
     output: OutputTarget,
 ) -> Result<(), WaylandError> {
-    run_internal(role, None, theme, output)
+    run_host(vec![HostSurface::role(role, output)], theme)
 }
 
-fn run_internal(
-    role: ShellRole,
-    application: Option<(SurfaceOptions, Box<dyn Application>)>,
+pub(crate) fn run_host_runtime(
+    surfaces: Vec<HostSurface>,
     theme: knave_ui::toolkit::Theme,
-    output_target: OutputTarget,
 ) -> Result<(), WaylandError> {
-    let (options, mut app) = match application {
-        Some((options, app)) => (Some(options), Some(app)),
-        None => (None, None),
-    };
+    if surfaces.is_empty() {
+        return Err(WaylandError::InvalidOptions(
+            "host requires at least one surface",
+        ));
+    }
 
     let connection = Connection::connect_to_env().map_err(|error| {
         WaylandError::Connect(format!(
@@ -648,52 +650,15 @@ fn run_internal(
         .bind::<wp_viewporter::WpViewporter, _, _>(&queue_handle, 1..=1, ())
         .ok();
 
-    // Bind seats before configuring the layer: capabilities must be dispatched
+    // Bind seats before configuring any layer: capabilities must be dispatched
     // before configure can map the first buffer under an already-present pointer.
     let seat_state = SeatState::new(&globals, &queue_handle);
     let output_state = OutputState::new(&globals, &queue_handle);
-    let output = match output_target {
-        OutputTarget::Compositor => None,
-        OutputTarget::Secondary => Some(
-            // Villain creates its output globals in layout order.
-            output_state
-                .outputs()
-                .nth(1)
-                .ok_or_else(|| WaylandError::Globals("the second output is unavailable".into()))?,
-        ),
-        OutputTarget::Index(index) => {
-            Some(output_state.outputs().nth(index).ok_or_else(|| {
-                WaylandError::Globals("the requested output is unavailable".into())
-            })?)
-        }
-    };
 
-    let surface = compositor.create_surface(&queue_handle);
-    let (fractional_scale, viewport) = match (
-        fractional_scale_manager.as_ref(),
-        viewporter_manager.as_ref(),
-    ) {
-        (Some(scale_manager), Some(viewport_manager)) => (
-            Some(scale_manager.get_fractional_scale(&surface, &queue_handle, ())),
-            Some(viewport_manager.get_viewport(&surface, &queue_handle, ())),
-        ),
-        _ => (None, None),
-    };
-    let layer = layer_shell.create_layer_surface(
-        &queue_handle,
-        surface,
-        options
-            .as_ref()
-            .map_or_else(|| role.layer(), |options| options.layer.wayland()),
-        Some(
-            options
-                .as_ref()
-                .map_or(role.namespace(), |o| o.namespace.as_str()),
-        ),
-        output.as_ref(),
-    );
-    let uses_theme = app.as_ref().is_none_or(|app| app.uses_theme());
-    let selected_theme = match if uses_theme {
+    let any_uses_theme = surfaces
+        .iter()
+        .any(|surface| surface.app.as_ref().is_none_or(|app| app.uses_theme()));
+    let selected_theme = match if any_uses_theme {
         theme::Selection::startup()
     } else {
         Ok(theme::Selection::fallback(theme))
@@ -704,51 +669,6 @@ fn run_internal(
             theme::Selection::fallback(theme)
         }
     };
-    let secondary = matches!(
-        output_target,
-        OutputTarget::Secondary | OutputTarget::Index(1..)
-    );
-    apply_layer_settings(&layer, role, options.as_ref());
-    if role == ShellRole::Bar && options.is_none() {
-        apply_bar(&layer, &selected_theme.bar, secondary, false);
-    }
-    if fractional_scale.is_some() && viewport.is_some() {
-        layer.wl_surface().set_buffer_scale(1);
-    }
-    layer.commit();
-
-    let renderer = WgpuRenderer::new();
-    let raw_display_handle = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
-        NonNull::new(connection.backend().display_ptr() as *mut _)
-            .expect("Wayland connection returned a null display pointer"),
-    ));
-    let raw_window_handle = RawWindowHandle::Wayland(WaylandWindowHandle::new(
-        NonNull::new(layer.wl_surface().id().as_ptr() as *mut _)
-            .expect("Wayland surface returned a null object pointer"),
-    ));
-    let surface = unsafe {
-        renderer
-            .instance()
-            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle: Some(raw_display_handle),
-                raw_window_handle,
-            })
-            .map_err(|error| WaylandError::Connect(error.to_string()))?
-    };
-
-    let adapter = pollster::block_on(renderer.instance().request_adapter(
-        &wgpu::RequestAdapterOptions {
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        },
-    ))
-    .map_err(|error| WaylandError::Adapter(error.to_string()))?;
-    let supports_surface_view_formats = adapter
-        .get_downlevel_capabilities()
-        .flags
-        .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-        .map_err(|error| WaylandError::Device(error.to_string()))?;
 
     let mut event_loop: EventLoop<Runtime> =
         EventLoop::try_new().map_err(|error| WaylandError::Dispatch(error.to_string()))?;
@@ -760,21 +680,160 @@ fn run_internal(
     event_loop
         .handle()
         .insert_source(wake_channel, move |event, _, state| match event {
-            channel::Event::Msg(RuntimeWake::Redraw) => state.request_draw(&wake_queue_handle),
+            channel::Event::Msg(RuntimeWake::Redraw) => state.request_draw_all(&wake_queue_handle),
             channel::Event::Closed => state.exit = true,
         })
         .map_err(|error| WaylandError::Dispatch(error.to_string()))?;
 
-    if let Some(app) = &mut app {
-        app.bar_config_changed(&selected_theme.bar);
-        app.theme_policy_changed(selected_theme.policy, &selected_theme.css)
-            .map_err(|error| WaylandError::Dispatch(format!("theme: {error}")))?;
+    let any_desktop = surfaces.iter().any(|surface| {
+        surface.options.is_none() || surface.app.as_ref().is_some_and(|app| app.uses_desktop())
+    });
+    let any_legacy_overview = surfaces
+        .iter()
+        .any(|surface| surface.options.is_none() && surface.role == ShellRole::Overview);
+    let any_app_overview = surfaces
+        .iter()
+        .any(|surface| surface.app.is_some() && surface.role == ShellRole::Overview);
+    let has_bar = surfaces.iter().any(|surface| {
+        (surface.options.is_none() && surface.role == ShellRole::Bar)
+            || surface
+                .app
+                .as_ref()
+                .is_some_and(|app| app.uses_status_bar())
+    });
+    let notification_bar = has_bar
+        && std::env::var_os("KNAVE_NOTIFICATIONS_ENABLED").as_deref()
+            != Some(std::ffi::OsStr::new("0"));
+    let tray_bar = has_bar;
+
+    let mut slots = Vec::with_capacity(surfaces.len());
+    for (slot_index, surface_spec) in surfaces.into_iter().enumerate() {
+        let HostSurface {
+            role,
+            output: output_target,
+            options,
+            mut app,
+        } = surface_spec;
+        let output = match output_target {
+            OutputTarget::Compositor => None,
+            OutputTarget::Secondary => Some(
+                // Villain creates its output globals in layout order.
+                output_state.outputs().nth(1).ok_or_else(|| {
+                    WaylandError::Globals("the second output is unavailable".into())
+                })?,
+            ),
+            OutputTarget::Index(index) => {
+                Some(output_state.outputs().nth(index).ok_or_else(|| {
+                    WaylandError::Globals("the requested output is unavailable".into())
+                })?)
+            }
+        };
+        let wl_surface = compositor.create_surface(&queue_handle);
+        let (fractional_scale, viewport) = match (
+            fractional_scale_manager.as_ref(),
+            viewporter_manager.as_ref(),
+        ) {
+            (Some(scale_manager), Some(viewport_manager)) => (
+                Some(scale_manager.get_fractional_scale(&wl_surface, &queue_handle, slot_index)),
+                Some(viewport_manager.get_viewport(&wl_surface, &queue_handle, ())),
+            ),
+            _ => (None, None),
+        };
+        let layer = layer_shell.create_layer_surface(
+            &queue_handle,
+            wl_surface,
+            options
+                .as_ref()
+                .map_or_else(|| role.layer(), |options| options.layer.wayland()),
+            Some(
+                options
+                    .as_ref()
+                    .map_or(role.namespace(), |o| o.namespace.as_str()),
+            ),
+            output.as_ref(),
+        );
+        let secondary = matches!(
+            output_target,
+            OutputTarget::Secondary | OutputTarget::Index(1..)
+        );
+        apply_layer_settings(&layer, role, options.as_ref());
+        if role == ShellRole::Bar && options.is_none() {
+            apply_bar(&layer, &selected_theme.bar, secondary, false);
+        }
+        if fractional_scale.is_some() && viewport.is_some() {
+            layer.wl_surface().set_buffer_scale(1);
+        }
+        layer.commit();
+
+        if let Some(app) = &mut app {
+            app.bar_config_changed(&selected_theme.bar);
+            if app.uses_theme() {
+                app.theme_policy_changed(selected_theme.policy, &selected_theme.css)
+                    .map_err(|error| WaylandError::Dispatch(format!("theme: {error}")))?;
+            }
+            if app.uses_status_bar() {
+                app.notifications_enabled(notification_bar);
+            }
+            app.set_waker(application::Waker::new(wake_sender.clone()));
+        }
+
+        let harness_ready = harness_ready::ReadySignal::from_env(
+            options
+                .as_ref()
+                .map_or(role.namespace(), |options| options.namespace.as_str()),
+            output_target,
+        );
+        slots.push(SurfaceSlot {
+            harness_ready,
+            harness_frame: Default::default(),
+            role,
+            secondary,
+            bar_hovered: false,
+            options,
+            app,
+            wgpu_surface: None,
+            surface_format: None,
+            wgpu_configured: false,
+            layer,
+            fractional_scale,
+            viewport,
+            surface_output: None,
+            app_input_region: None,
+            app_keyboard_mode: None,
+            integer_scale: 1,
+            preferred_scale: 1.0,
+            focused_icon_key: None,
+            focused_icon_token: 0,
+            focused_icon_request: None,
+            focused_app_icon: None,
+            pane_in_flight: false,
+            pane_requested: None,
+            pane_acknowledged: None,
+            previews: Vec::new(),
+            preview_generation: 0,
+            preview_requested: Vec::new(),
+            preview_size: [0, 0],
+            preview_refresh: true,
+            search_query: String::new(),
+            search_index: 0,
+            scene: UiScene::new(0),
+            render_list: RenderList::default(),
+            scene_dirty: true,
+            width: 1,
+            height: 1,
+            revision: 0,
+            frame_pending: false,
+            configured: false,
+            surface_buffer_attached: false,
+            closed: false,
+        });
     }
+
     // Recheck after watch registration so an edit during startup cannot be missed.
-    let theme_pending = Arc::new(AtomicBool::new(uses_theme));
+    let theme_pending = Arc::new(AtomicBool::new(any_uses_theme));
     let pending = theme_pending.clone();
     let theme_wake = Waker::new(wake_sender.clone());
-    let theme_watcher = uses_theme
+    let theme_watcher = any_uses_theme
         .then(|| {
             knave_ui::toolkit::theme_file::FileWatcher::start(theme::watch_paths, move || {
                 pending.store(true, Ordering::Release);
@@ -785,62 +844,45 @@ fn run_internal(
         })
         .flatten();
 
-    let desktop_role = options.is_none() || app.as_ref().is_some_and(|app| app.uses_desktop());
-    let application_overview = app.is_some() && role == ShellRole::Overview;
     let clipboard_manager =
         smithay_client_toolkit::data_device_manager::DataDeviceManagerState::bind(
             &globals,
             &queue_handle,
         )
         .ok();
-    let ime_manager=globals.bind::<wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,_,_>(&queue_handle,1..=1,()).ok();
-    let has_bar = (options.is_none() && role == ShellRole::Bar)
-        || app.as_ref().is_some_and(|app| app.uses_status_bar());
-    let notification_bar = has_bar
-        && std::env::var_os("KNAVE_NOTIFICATIONS_ENABLED").as_deref()
-            != Some(std::ffi::OsStr::new("0"));
-    if let Some(app) = &mut app {
-        app.notifications_enabled(notification_bar);
-    }
-    let tray_bar = (options.is_none() && role == ShellRole::Bar)
-        || app.as_ref().is_some_and(|app| app.uses_status_bar());
+    let ime_manager = globals
+        .bind::<wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3, _, _>(&queue_handle, 1..=1, ())
+        .ok();
+
     let mut state = Runtime {
-        harness_ready: harness_ready::ReadySignal::from_env(
-            options
-                .as_ref()
-                .map_or(role.namespace(), |options| options.namespace.as_str()),
-            output_target,
-        ),
         harness_error: None,
         wake_sender: wake_sender.clone(),
+        slots,
+        gpu: None,
         connection: connection.clone(),
         compositor,
         shm,
         _fractional_scale_manager: fractional_scale_manager,
         _viewporter_manager: viewporter_manager,
-        fractional_scale,
-        viewport,
         cursor: cursor::CursorState::default(),
-        clipboard: clipboard::Clipboard::new(clipboard_manager),
         ime: ime::Ime::new(ime_manager),
+        clipboard: clipboard::Clipboard::new(clipboard_manager),
         loop_handle: event_loop.handle(),
         registry_state: RegistryState::new(&globals),
         output_state,
-        surface_output: None,
         seat_state,
         active_seat: None,
         keyboard: None,
         pointer: None,
-        role,
-        secondary,
-        bar_hovered: false,
+        pointer_slot: None,
+        keyboard_slot: None,
+        last_action_slot: None,
+        modifiers: KeyModifiers::default(),
         bar_config: selected_theme.bar,
         theme_policy: selected_theme.policy,
         user_theme_css: selected_theme.css,
         theme_pending,
         _theme_watcher: theme_watcher,
-        app,
-        options,
         notification_client: notification_bar.then(|| {
             notifications::NotificationClient::start_summary(Waker::new(wake_sender.clone()))
         }),
@@ -850,69 +892,36 @@ fn run_internal(
         tray_client: tray_bar.then(|| tray::TrayClient::start(Waker::new(wake_sender.clone()))),
         system_status: Default::default(),
         applets: Vec::new(),
-        app_input_region: None,
-        app_keyboard_mode: None,
-        integer_scale: 1,
-        preferred_scale: 1.0,
-        modifiers: KeyModifiers::default(),
-        layer,
-        surface,
-        adapter,
-        supports_surface_view_formats,
-        device,
-        queue,
-        width: 1,
-        height: 1,
-        revision: 0,
-        frame_pending: false,
-        snapshot_worker: desktop_role.then(|| SnapshotWorker::start(wake_sender.clone())),
+        snapshot_worker: any_desktop.then(|| SnapshotWorker::start(wake_sender.clone())),
         focused_icon_worker: tray_bar
             .then(|| focused_app::Worker::start(Waker::new(wake_sender.clone()))),
-        focused_icon_key: None,
-        focused_icon_token: 0,
-        focused_icon_request: None,
-        focused_app_icon: None,
-        action_worker: desktop_role.then(|| ActionWorker::start(wake_sender.clone())),
-        preview_worker: (desktop_role && role == ShellRole::Overview && !application_overview)
-            .then(|| PreviewWorker::start(wake_sender.clone())),
-        pane_worker: (desktop_role && application_overview)
+        action_worker: any_desktop.then(|| ActionWorker::start(wake_sender.clone())),
+        preview_worker: any_legacy_overview.then(|| PreviewWorker::start(wake_sender.clone())),
+        pane_worker: (any_desktop && any_app_overview)
             .then(|| PaneWorker::start(wake_sender.clone())),
-        pane_in_flight: false,
-        pane_requested: None,
-        pane_acknowledged: None,
         snapshot: None,
-        previews: Vec::new(),
-        preview_generation: 0,
-        preview_requested: Vec::new(),
-        preview_size: [0, 0],
-        preview_refresh: true,
-        search_query: String::new(),
-        search_index: 0,
-        scene: UiScene::new(0),
-        render_list: RenderList::default(),
-        scene_dirty: true,
-        painter: None,
-        painter_format: None,
-        configured: false,
-        surface_buffer_attached: false,
         exit: false,
     };
 
-    if let Some(app) = &mut state.app {
-        app.set_waker(application::Waker::new(wake_sender.clone()));
-    }
     let mut last_minute = None;
     while !state.exit {
         // Hidden Overview gets a fresh clock when it maps again.
-        let visible = has_bar && state.app.as_ref().is_none_or(|app| app.surface_visible());
-        let timeout = if visible {
+        let visible_clock = state
+            .slots
+            .iter()
+            .any(|slot| !slot.closed && slot.is_status_bar() && slot.is_visible());
+        let timeout = if visible_clock {
             let elapsed = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default();
             let minute = elapsed.as_secs() / 60;
             if last_minute.replace(minute).is_some_and(|old| old != minute) {
-                state.scene_dirty = true;
-                state.request_draw(&queue_handle);
+                for slot in &mut state.slots {
+                    if !slot.closed && slot.is_status_bar() {
+                        slot.scene_dirty = true;
+                    }
+                }
+                state.request_draw_all(&queue_handle);
                 continue;
             }
             Some(
@@ -935,71 +944,33 @@ fn run_internal(
     Ok(())
 }
 
-struct Runtime {
+struct SurfaceSlot {
     harness_ready: harness_ready::ReadySignal,
-    harness_error: Option<std::io::Error>,
-    // Keep the wake source alive even when no desktop workers are needed.
-    wake_sender: WakeSender,
-    connection: Connection,
-    compositor: CompositorState,
-    shm: Shm,
-    _fractional_scale_manager: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
-    _viewporter_manager: Option<wp_viewporter::WpViewporter>,
-    fractional_scale: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
-    viewport: Option<wp_viewport::WpViewport>,
-    cursor: cursor::CursorState,
-    ime: ime::Ime,
-    clipboard: clipboard::Clipboard,
-    loop_handle: smithay_client_toolkit::reexports::calloop::LoopHandle<'static, Self>,
-    registry_state: RegistryState,
-    output_state: OutputState,
-    /// Output the layer surface entered; the bar marks the workspace it displays.
-    surface_output: Option<wl_output::WlOutput>,
-    seat_state: SeatState,
-    active_seat: Option<wl_seat::WlSeat>,
-    keyboard: Option<wl_keyboard::WlKeyboard>,
-    pointer: Option<ThemedPointer>,
+    harness_frame: harness_ready::ReadySignal,
     role: ShellRole,
     secondary: bool,
     bar_hovered: bool,
-    bar_config: knave_config::bar::BarConfig,
-    theme_policy: knave_ui::toolkit::ThemePolicy,
-    user_theme_css: String,
-    theme_pending: Arc<AtomicBool>,
-    _theme_watcher: Option<knave_ui::toolkit::theme_file::FileWatcher>,
-    app: Option<Box<dyn Application>>,
     options: Option<SurfaceOptions>,
-    notification_client: Option<notifications::NotificationClient>,
-    quick_settings_client: Option<quick_settings::QuickSettingsClient>,
-    notification_snapshot: Option<knave_desktop_api::notifications::NotificationSnapshot>,
-    tray_client: Option<tray::TrayClient>,
-    system_status: knave_shell_ui::status_icons::SystemStatus,
-    applets: Vec<knave_shell_ui::status_bar::Applet>,
+    app: Option<Box<dyn Application>>,
+    // Drop the GPU surface before destroying the backing Wayland layer surface.
+    wgpu_surface: Option<wgpu::Surface<'static>>,
+    surface_format: Option<wgpu::TextureFormat>,
+    wgpu_configured: bool,
+    layer: LayerSurface,
+    fractional_scale: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
+    viewport: Option<wp_viewport::WpViewport>,
+    surface_output: Option<wl_output::WlOutput>,
     app_input_region: Option<Vec<knave_ui::Rect>>,
     app_keyboard_mode: Option<KeyboardMode>,
     integer_scale: u32,
     preferred_scale: f64,
-    modifiers: KeyModifiers,
-    layer: LayerSurface,
-    surface: wgpu::Surface<'static>,
-    adapter: wgpu::Adapter,
-    supports_surface_view_formats: bool,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    painter: Option<WgpuPainter>,
-    snapshot_worker: Option<SnapshotWorker>,
-    focused_icon_worker: Option<focused_app::Worker>,
     focused_icon_key: Option<focused_app::Identity>,
     focused_icon_token: u64,
     focused_icon_request: Option<focused_app::Request>,
     focused_app_icon: Option<UiImage>,
-    action_worker: Option<ActionWorker>,
-    preview_worker: Option<PreviewWorker>,
-    pane_worker: Option<PaneWorker>,
     pane_in_flight: bool,
     pane_requested: Option<Vec<OverviewPane>>,
     pane_acknowledged: Option<Vec<OverviewPane>>,
-    snapshot: Option<DesktopSnapshot>,
     previews: Vec<WorkspacePreviewImage>,
     preview_generation: u64,
     preview_requested: Vec<WorkspaceId>,
@@ -1012,11 +983,152 @@ struct Runtime {
     scene_dirty: bool,
     width: u32,
     height: u32,
-    painter_format: Option<wgpu::TextureFormat>,
     revision: u64,
     frame_pending: bool,
     configured: bool,
     surface_buffer_attached: bool,
+    closed: bool,
+}
+
+impl SurfaceSlot {
+    fn uses_desktop(&self) -> bool {
+        self.options.is_none() || self.app.as_ref().is_some_and(|app| app.uses_desktop())
+    }
+
+    fn is_status_bar(&self) -> bool {
+        (self.options.is_none() && self.role == ShellRole::Bar)
+            || self.app.as_ref().is_some_and(|app| app.uses_status_bar())
+    }
+
+    fn is_legacy_bar(&self) -> bool {
+        self.options.is_none() && self.role == ShellRole::Bar
+    }
+
+    fn is_legacy_overview(&self) -> bool {
+        self.options.is_none() && self.role == ShellRole::Overview
+    }
+
+    fn uses_pane_worker(&self) -> bool {
+        self.uses_desktop() && self.role == ShellRole::Overview && self.app.is_some()
+    }
+
+    fn uses_preview_worker(&self) -> bool {
+        self.uses_desktop() && self.role == ShellRole::Overview && self.app.is_none()
+    }
+
+    fn is_visible(&self) -> bool {
+        !self.closed && self.app.as_ref().is_none_or(|app| app.surface_visible())
+    }
+
+    fn releases_gpu_on_unmap(&self) -> bool {
+        self.app
+            .as_ref()
+            .is_some_and(|app| app.release_gpu_on_unmap())
+    }
+
+    fn fractional_scaling(&self) -> bool {
+        self.fractional_scale.is_some() && self.viewport.is_some()
+    }
+
+    fn render_scale(&self) -> f64 {
+        if self.fractional_scaling() {
+            self.preferred_scale
+        } else {
+            f64::from(self.integer_scale)
+        }
+    }
+
+    fn set_viewport_destination(&self) {
+        if let Some(viewport) = &self.viewport {
+            viewport.set_destination(
+                i32::try_from(self.width).unwrap_or(i32::MAX),
+                i32::try_from(self.height).unwrap_or(i32::MAX),
+            );
+        }
+    }
+
+    fn surface_output_name(&self, output_state: &OutputState) -> Option<String> {
+        self.surface_output
+            .as_ref()
+            .and_then(|output| output_state.info(output))
+            .and_then(|info| info.name)
+    }
+
+    fn surface_output_index(&self, output_state: &OutputState) -> usize {
+        self.surface_output
+            .as_ref()
+            .and_then(|output| {
+                output_state
+                    .outputs()
+                    .position(|candidate| &candidate == output)
+            })
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn cursor_shape(
+        &self,
+        pointer_position: [f32; 2],
+    ) -> knave_ui::toolkit::CursorShape {
+        self.app.as_ref().map_or_else(
+            || {
+                if self
+                    .scene
+                    .hit_test(pointer_position[0], pointer_position[1])
+                    .is_some()
+                {
+                    knave_ui::toolkit::CursorShape::Pointer
+                } else {
+                    knave_ui::toolkit::CursorShape::Default
+                }
+            },
+            |app| app.cursor(),
+        )
+    }
+}
+
+struct Runtime {
+    harness_error: Option<std::io::Error>,
+    // Keep the wake source alive even when no desktop workers are needed.
+    wake_sender: WakeSender,
+    // Drop layer surfaces before the GPU context and Wayland connection.
+    slots: Vec<SurfaceSlot>,
+    gpu: Option<GpuContext>,
+    connection: Connection,
+    compositor: CompositorState,
+    shm: Shm,
+    _fractional_scale_manager: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
+    _viewporter_manager: Option<wp_viewporter::WpViewporter>,
+    cursor: cursor::CursorState,
+    ime: ime::Ime,
+    clipboard: clipboard::Clipboard,
+    loop_handle: smithay_client_toolkit::reexports::calloop::LoopHandle<'static, Self>,
+    registry_state: RegistryState,
+    output_state: OutputState,
+    seat_state: SeatState,
+    active_seat: Option<wl_seat::WlSeat>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    pointer: Option<ThemedPointer>,
+    pointer_slot: Option<usize>,
+    keyboard_slot: Option<usize>,
+    last_action_slot: Option<usize>,
+    modifiers: KeyModifiers,
+    bar_config: knave_config::bar::BarConfig,
+    theme_policy: knave_ui::toolkit::ThemePolicy,
+    user_theme_css: String,
+    theme_pending: Arc<AtomicBool>,
+    _theme_watcher: Option<knave_ui::toolkit::theme_file::FileWatcher>,
+    notification_client: Option<notifications::NotificationClient>,
+    notification_snapshot: Option<knave_desktop_api::notifications::NotificationSnapshot>,
+    quick_settings_client: Option<quick_settings::QuickSettingsClient>,
+    tray_client: Option<tray::TrayClient>,
+    system_status: knave_shell_ui::status_icons::SystemStatus,
+    applets: Vec<knave_shell_ui::status_bar::Applet>,
+    snapshot_worker: Option<SnapshotWorker>,
+    focused_icon_worker: Option<focused_app::Worker>,
+    action_worker: Option<ActionWorker>,
+    preview_worker: Option<PreviewWorker>,
+    pane_worker: Option<PaneWorker>,
+    snapshot: Option<DesktopSnapshot>,
     exit: bool,
 }
 
@@ -1080,54 +1192,102 @@ fn apply_layer_settings(layer: &LayerSurface, role: ShellRole, options: Option<&
 }
 
 impl Runtime {
-    fn fractional_scaling(&self) -> bool {
-        self.fractional_scale.is_some() && self.viewport.is_some()
+    fn slot_for_surface(&self, surface: &wl_surface::WlSurface) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|slot| !slot.closed && slot.layer.wl_surface() == surface)
     }
 
-    fn render_scale(&self) -> f64 {
-        if self.fractional_scaling() {
-            self.preferred_scale
-        } else {
-            f64::from(self.integer_scale)
-        }
-    }
-
-    fn set_viewport_destination(&self) {
-        if let Some(viewport) = &self.viewport {
-            viewport.set_destination(
-                i32::try_from(self.width).unwrap_or(i32::MAX),
-                i32::try_from(self.height).unwrap_or(i32::MAX),
-            );
-        }
-    }
-
-    fn preferred_scale_changed(&mut self, scale_120ths: u32, qh: &QueueHandle<Self>) {
-        let scale = fractional_scale_from_protocol(scale_120ths);
-        if self.preferred_scale == scale {
+    fn close_slot(&mut self, slot_index: usize) {
+        if self.slots.len() <= 1 {
+            self.exit = true;
             return;
         }
-        self.preferred_scale = scale;
+        let Some(slot) = self.slots.get_mut(slot_index) else {
+            return;
+        };
+        if slot.closed {
+            return;
+        }
+        slot.closed = true;
+        if let Some(surface) = slot.wgpu_surface.take() {
+            drop(surface);
+            slot.wgpu_configured = false;
+            if let Some(gpu) = &self.gpu {
+                gpu.poll_cleanup();
+            }
+        }
+        if slot.surface_buffer_attached {
+            slot.layer.wl_surface().attach(None, 0, 0);
+            slot.layer.wl_surface().commit();
+            slot.surface_buffer_attached = false;
+        }
+        slot.render_list = RenderList::default();
+        slot.app_keyboard_mode = None;
+        slot.app_input_region = None;
+        if let Some(app) = &mut slot.app {
+            app.surface_unmapped();
+        }
+        if self.pointer_slot == Some(slot_index) {
+            self.pointer_slot = None;
+        }
+        if self.keyboard_slot == Some(slot_index) {
+            self.keyboard_slot = None;
+        }
+        if self.slots.iter().all(|candidate| candidate.closed) {
+            self.exit = true;
+        }
+    }
+
+    fn sync_tray_scale(&self) {
         if let Some(tray) = &self.tray_client {
-            tray.set_scale(self.render_scale());
+            let max_scale = self
+                .slots
+                .iter()
+                .filter(|slot| !slot.closed && slot.is_status_bar())
+                .map(SurfaceSlot::render_scale)
+                .fold(1.0_f64, f64::max);
+            tray.set_scale(max_scale);
         }
-        if !self.configured {
-            return;
-        }
-        if let Some(config) = self.configure_surface(self.width, self.height) {
-            self.surface.configure(&self.device, &config);
-        }
-        self.set_viewport_destination();
-        self.scene_dirty = true;
-        self.request_draw(qh);
     }
 
-    fn update_focused_app(&mut self) {
+    fn preferred_scale_changed(
+        &mut self,
+        slot_index: usize,
+        scale_120ths: u32,
+        qh: &QueueHandle<Self>,
+    ) {
+        let scale = fractional_scale_from_protocol(scale_120ths);
+        let Some(slot) = self.slots.get_mut(slot_index) else {
+            return;
+        };
+        if slot.closed || slot.preferred_scale == scale {
+            return;
+        }
+        slot.preferred_scale = scale;
+        slot.wgpu_configured = false;
+        slot.scene_dirty = true;
+        slot.set_viewport_destination();
+        let configured = slot.configured;
+        self.sync_tray_scale();
+        if configured {
+            self.request_draw_slot(slot_index, qh);
+        }
+    }
+
+    fn update_focused_app_slot(&mut self, slot_index: usize) {
         use knave_shell_ui::status_bar::CurrentWorkspace;
-        let output = self.surface_output_name();
-        let current = if self.app.is_none() && self.role == ShellRole::Bar {
+        let Some(slot) = self.slots.get_mut(slot_index) else {
+            return;
+        };
+        if slot.closed {
+            return;
+        }
+        let output = slot.surface_output_name(&self.output_state);
+        let current = if slot.app.is_none() && slot.role == ShellRole::Bar {
             CurrentWorkspace::Output(
                 output.as_deref(),
-                self.focused_icon_key.as_ref().map(|key| key.0),
+                slot.focused_icon_key.as_ref().map(|key| key.0),
             )
         } else {
             CurrentWorkspace::Focused
@@ -1136,132 +1296,116 @@ impl Runtime {
             .snapshot
             .as_ref()
             .and_then(|snapshot| focused_app::identity_for(snapshot, current));
-        if next == self.focused_icon_key {
+        if next == slot.focused_icon_key {
             return;
         }
-        self.focused_icon_key = next;
-        self.focused_icon_token = self.focused_icon_token.wrapping_add(1);
+        slot.focused_icon_key = next;
+        slot.focused_icon_token = slot.focused_icon_token.wrapping_add(1);
         if let Some(worker) = &self.focused_icon_worker {
-            worker.cancel_before(self.focused_icon_token);
+            worker.cancel_slot_before(slot_index, slot.focused_icon_token);
         }
-        self.focused_app_icon = None;
-        self.focused_icon_request =
-            focused_app::request(self.focused_icon_key.as_ref(), self.focused_icon_token);
-        if let Some(app) = &mut self.app {
+        slot.focused_app_icon = None;
+        slot.focused_icon_request =
+            focused_app::request(slot.focused_icon_key.as_ref(), slot.focused_icon_token);
+        if let Some(app) = &mut slot.app {
             app.focused_app_icon(None, None);
         }
-        self.scene_dirty = true;
+        slot.scene_dirty = true;
     }
 
-    fn configure_surface(&self, width: u32, height: u32) -> Option<wgpu::SurfaceConfiguration> {
-        let scale = self.render_scale();
-        let mut config = self.surface.get_default_config(
-            &self.adapter,
-            scaled_buffer_dimension(width.max(1), scale),
-            scaled_buffer_dimension(height.max(1), scale),
-        )?;
-        let Some(format) = self
-            .surface
-            .get_capabilities(&self.adapter)
-            .formats
-            .into_iter()
-            .find(|format| format.is_srgb())
-        else {
-            eprintln!("knave-shell: GPU surface does not support an sRGB output format");
-            return None;
-        };
-        config.format = format;
-        if self.supports_surface_view_formats {
-            let Some(text_view_format) = WgpuPainter::paired_text_format(config.format) else {
-                eprintln!("knave-shell: sRGB output format has no compatible Unorm text view");
-                return None;
-            };
-            config.view_formats = vec![text_view_format];
-        }
-        if self
-            .surface
-            .get_capabilities(&self.adapter)
-            .alpha_modes
-            .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
-        {
-            config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
-        }
-        Some(config)
-    }
-
-    fn request_draw(&mut self, qh: &QueueHandle<Self>) {
-        if self.configured && !self.frame_pending {
-            self.draw(qh);
-        }
-    }
-
-    fn draw(&mut self, qh: &QueueHandle<Self>) {
-        if !self.configured {
-            return;
-        }
+    fn process_shared_updates(&mut self, qh: &QueueHandle<Self>) {
         if self.exit {
             return;
         }
         if self.theme_pending.swap(false, Ordering::AcqRel) {
             let result = theme::Selection::load().and_then(|selected| {
-                if let Some(app) = &mut self.app {
-                    app.theme_policy_changed(selected.policy, &selected.css)
-                        .map_err(|error| error.to_string())?;
+                let bar_changed = self.bar_config != selected.bar;
+                if bar_changed {
+                    self.bar_config = selected.bar.clone();
                 }
-                if self.bar_config != selected.bar {
-                    self.bar_config = selected.bar;
-                    if let Some(app) = &mut self.app {
-                        app.bar_config_changed(&self.bar_config);
+                for slot in &mut self.slots {
+                    if slot.closed {
+                        continue;
                     }
-                    if self.role == ShellRole::Bar && self.options.is_none() {
+                    if let Some(app) = &mut slot.app {
+                        if app.uses_theme() {
+                            app.theme_policy_changed(selected.policy, &selected.css)
+                                .map_err(|error| error.to_string())?;
+                        }
+                        if bar_changed {
+                            app.bar_config_changed(&self.bar_config);
+                        }
+                    } else if bar_changed && slot.is_legacy_bar() {
                         apply_bar(
-                            &self.layer,
+                            &slot.layer,
                             &self.bar_config,
-                            self.secondary,
-                            self.bar_hovered,
+                            slot.secondary,
+                            slot.bar_hovered,
                         );
-                        self.layer.commit();
+                        slot.layer.commit();
                     }
+                    slot.scene_dirty = true;
                 }
                 self.theme_policy = selected.policy;
                 self.user_theme_css = selected.css;
-                self.scene_dirty = true;
                 Ok(())
             });
             if let Err(error) = result {
                 eprintln!("knave-shell: theme reload: {error}; keeping previous theme");
             }
         }
-        if let Some(error) = self.pane_worker.as_ref().and_then(PaneWorker::latest_error)
-            && let Some(app) = &mut self.app
-        {
-            app.host_error(&format!("Live workspace preview unavailable: {error}"));
-            self.pane_in_flight = false;
-            self.pane_acknowledged = self.pane_requested.take();
-            self.scene_dirty = true;
+
+        if let Some(error) = self.pane_worker.as_ref().and_then(PaneWorker::latest_error) {
+            for slot in &mut self.slots {
+                if !slot.closed
+                    && slot.uses_pane_worker()
+                    && let Some(app) = &mut slot.app
+                {
+                    app.host_error(&format!("Live workspace preview unavailable: {error}"));
+                    slot.pane_in_flight = false;
+                    slot.pane_acknowledged = slot.pane_requested.take();
+                    slot.scene_dirty = true;
+                }
+            }
         }
         if let Some(ack) = self.pane_worker.as_ref().and_then(PaneWorker::latest_ack) {
-            self.pane_in_flight = false;
-            self.pane_acknowledged = self
-                .pane_requested
-                .take()
-                .filter(|requested| *requested == ack);
-            self.scene_dirty = true;
+            for slot in &mut self.slots {
+                if !slot.closed && slot.uses_pane_worker() {
+                    slot.pane_in_flight = false;
+                    slot.pane_acknowledged = slot
+                        .pane_requested
+                        .take()
+                        .filter(|requested| *requested == ack);
+                    slot.scene_dirty = true;
+                }
+            }
         }
-        if let Some(app) = &mut self.app {
-            app.update();
+
+        for slot_index in 0..self.slots.len() {
+            if let Some(slot) = self.slots.get_mut(slot_index)
+                && !slot.closed
+                && let Some(app) = &mut slot.app
+            {
+                app.update();
+            }
         }
+
         if let Some(update) = self
             .notification_client
             .as_ref()
             .and_then(notifications::NotificationClient::latest)
         {
             self.notification_snapshot = update.ok();
-            if let Some(app) = &mut self.app {
-                app.notification_snapshot(self.notification_snapshot.as_ref());
+            for slot in &mut self.slots {
+                if !slot.closed && slot.is_status_bar() {
+                    if let Some(app) = &mut slot.app {
+                        app.notification_snapshot(self.notification_snapshot.as_ref());
+                    }
+                    slot.scene_dirty = true;
+                }
             }
-            self.scene_dirty = true;
         }
+
         if let Some(update) = self
             .quick_settings_client
             .as_ref()
@@ -1273,12 +1417,17 @@ impl Runtime {
                 .unwrap_or_default();
             if self.system_status != status {
                 self.system_status = status;
-                if let Some(app) = &mut self.app {
-                    app.system_status(status);
+                for slot in &mut self.slots {
+                    if !slot.closed && slot.is_status_bar() {
+                        if let Some(app) = &mut slot.app {
+                            app.system_status(status);
+                        }
+                        slot.scene_dirty = true;
+                    }
                 }
-                self.scene_dirty = true;
             }
         }
+
         if let Some(update) = self.tray_client.as_ref().and_then(tray::TrayClient::latest) {
             self.applets = match update {
                 Ok(items) => items,
@@ -1287,13 +1436,16 @@ impl Runtime {
                     Vec::new()
                 }
             };
-            if let Some(app) = &mut self.app {
-                app.applets(&self.applets);
+            for slot in &mut self.slots {
+                if !slot.closed && slot.is_status_bar() {
+                    if let Some(app) = &mut slot.app {
+                        app.applets(&self.applets);
+                    }
+                    slot.scene_dirty = true;
+                }
             }
-            self.scene_dirty = true;
         }
-        let mut should_render =
-            self.scene_dirty || self.app.as_ref().is_some_and(|app| app.needs_frame());
+
         if let Some(update) = self
             .snapshot_worker
             .as_ref()
@@ -1301,229 +1453,391 @@ impl Runtime {
         {
             match update {
                 Ok(snapshot) => {
-                    if let Some(app) = &mut self.app {
-                        app.desktop_snapshot(&snapshot);
+                    for slot in &mut self.slots {
+                        if !slot.closed && slot.uses_desktop() {
+                            if let Some(app) = &mut slot.app {
+                                app.desktop_snapshot(&snapshot);
+                            }
+                            // Every frame is a change or reconnect initialization. A restarted
+                            // compositor may reuse identical metadata with different pixels.
+                            slot.preview_refresh = true;
+                            slot.scene_dirty = true;
+                        }
                     }
-                    // Every frame is a change or reconnect initialization. A restarted
-                    // compositor may reuse identical metadata with different pixels.
-                    self.preview_refresh = true;
                     self.snapshot = Some(snapshot);
                 }
                 Err(_) => {
                     self.snapshot = None;
-                    self.preview_refresh = true;
-                    self.pane_requested = None;
-                    self.pane_acknowledged = None;
-                    if let Some(app) = &mut self.app {
-                        app.desktop_unavailable();
+                    for slot in &mut self.slots {
+                        if !slot.closed && slot.uses_desktop() {
+                            slot.preview_refresh = true;
+                            slot.pane_requested = None;
+                            slot.pane_acknowledged = None;
+                            if let Some(app) = &mut slot.app {
+                                app.desktop_unavailable();
+                            }
+                            slot.scene_dirty = true;
+                        }
                     }
                 }
             }
-            self.scene_dirty = true;
-            should_render = true;
         }
-        if self.scene_dirty && self.focused_icon_worker.is_some() {
-            self.update_focused_app();
-        }
-        if let Some(result) = self
-            .focused_icon_worker
-            .as_ref()
-            .and_then(focused_app::Worker::take)
-            && focused_app::matches(
-                self.focused_icon_key.as_ref(),
-                self.focused_icon_token,
-                &result,
-            )
-        {
-            self.focused_app_icon = result.image;
-            if let Some(app) = &mut self.app {
-                app.focused_app_icon(Some(&result.app_id), self.focused_app_icon.as_ref());
+
+        if self.focused_icon_worker.is_some() {
+            for slot_index in 0..self.slots.len() {
+                if !self.slots[slot_index].closed
+                    && self.slots[slot_index].is_status_bar()
+                    && self.slots[slot_index].scene_dirty
+                {
+                    self.update_focused_app_slot(slot_index);
+                }
             }
-            self.scene_dirty = true;
-            should_render = true;
+            if let Some(worker) = &self.focused_icon_worker {
+                for (slot_index, result) in worker.drain() {
+                    if let Some(slot) = self.slots.get_mut(slot_index)
+                        && !slot.closed
+                        && focused_app::matches(
+                            slot.focused_icon_key.as_ref(),
+                            slot.focused_icon_token,
+                            &result,
+                        )
+                    {
+                        slot.focused_app_icon = result.image;
+                        if let Some(app) = &mut slot.app {
+                            app.focused_app_icon(
+                                Some(&result.app_id),
+                                slot.focused_app_icon.as_ref(),
+                            );
+                        }
+                        slot.scene_dirty = true;
+                    }
+                }
+            }
+            for slot_index in 0..self.slots.len() {
+                let slot = &mut self.slots[slot_index];
+                if !slot.closed
+                    && let Some(request) = slot.focused_icon_request.take()
+                    && !self
+                        .focused_icon_worker
+                        .as_ref()
+                        .is_some_and(|worker| worker.submit_slot(slot_index, request.clone()))
+                {
+                    slot.focused_icon_request = Some(request);
+                }
+            }
         }
-        if let Some(request) = self.focused_icon_request.take()
-            && !self
-                .focused_icon_worker
-                .as_ref()
-                .is_some_and(|worker| worker.submit(request.clone()))
-        {
-            self.focused_icon_request = Some(request);
-        }
+
         if let Some(result) = self.action_worker.as_ref().and_then(ActionWorker::latest)
-            && let Some(app) = &mut self.app
+            && let Some(slot_index) = self.last_action_slot.take()
+            && let Some(slot) = self.slots.get_mut(slot_index)
+            && !slot.closed
+            && let Some(app) = &mut slot.app
         {
             app.desktop_action_finished(result);
-            self.exit |= app.should_close();
-            self.scene_dirty = true;
-            should_render = true;
+            let closed = app.should_close();
+            slot.scene_dirty = true;
+            if closed {
+                self.close_slot(slot_index);
+            }
         }
+
         if self.exit {
             return;
         }
-        // Lifecycle requests must progress even when the application is unmapped.
-        self.application_requests(qh);
-        if self.app.as_ref().is_some_and(|app| !app.surface_visible()) {
-            self.pane_requested = None;
-            self.pane_acknowledged = None;
-            if self.surface_buffer_attached {
-                self.layer.wl_surface().attach(None, 0, 0);
-                self.layer.wl_surface().commit();
-                self.surface_buffer_attached = false;
-                self.frame_pending = false;
-                self.configured = false;
-                self.app_keyboard_mode = None;
-                // Unmapping resets the layer role. Reapply its settings in a
-                // bufferless commit and wait for configure before presenting.
-                apply_layer_settings(&self.layer, self.role, self.options.as_ref());
-                self.layer.commit();
-                if let Some(app) = &mut self.app {
-                    app.surface_unmapped();
-                }
+        // Lifecycle requests must progress even when surfaces are unmapped.
+        for slot_index in 0..self.slots.len() {
+            if !self.slots[slot_index].closed {
+                self.application_requests(slot_index, qh);
             }
-            self.scene_dirty = false;
-            self.notify_harness_ready();
+        }
+    }
+
+    fn request_draw_all(&mut self, qh: &QueueHandle<Self>) {
+        self.process_shared_updates(qh);
+        for slot_index in 0..self.slots.len() {
+            if self.exit {
+                break;
+            }
+            self.draw_slot(slot_index, qh);
+        }
+    }
+
+    fn request_draw_slot(&mut self, slot_index: usize, qh: &QueueHandle<Self>) {
+        self.process_shared_updates(qh);
+        for idx in 0..self.slots.len() {
+            if self.exit {
+                break;
+            }
+            if idx == slot_index || self.slots[idx].scene_dirty || !self.slots[idx].is_visible() {
+                self.draw_slot(idx, qh);
+            }
+        }
+    }
+
+    fn draw_slot(&mut self, slot_index: usize, qh: &QueueHandle<Self>) {
+        if self.exit || slot_index >= self.slots.len() {
             return;
         }
+        if self.slots[slot_index].closed
+            || !self.slots[slot_index].configured
+            || self.slots[slot_index].frame_pending
+        {
+            return;
+        }
+
+        if !self.slots[slot_index].is_visible() {
+            let slot = &mut self.slots[slot_index];
+            slot.pane_requested = None;
+            slot.pane_acknowledged = None;
+            let had_surface = slot.surface_buffer_attached || slot.wgpu_surface.is_some();
+            if let Some(surface) = slot.wgpu_surface.take() {
+                drop(surface);
+                slot.wgpu_configured = false;
+                if let Some(gpu) = &self.gpu {
+                    gpu.poll_cleanup();
+                }
+            }
+            if slot.surface_buffer_attached {
+                slot.layer.wl_surface().attach(None, 0, 0);
+                slot.layer.wl_surface().commit();
+                slot.surface_buffer_attached = false;
+                slot.frame_pending = false;
+                slot.configured = false;
+                slot.app_keyboard_mode = None;
+                slot.app_input_region = None;
+                // Unmapping resets the layer role. Reapply its settings in a
+                // bufferless commit and wait for configure before presenting.
+                apply_layer_settings(&slot.layer, slot.role, slot.options.as_ref());
+                slot.layer.commit();
+                if let Some(app) = &mut slot.app {
+                    app.surface_unmapped();
+                }
+            } else if had_surface && let Some(app) = &mut slot.app {
+                app.surface_unmapped();
+            }
+            slot.render_list = RenderList::default();
+            let release_gpu = slot.releases_gpu_on_unmap();
+            slot.scene_dirty = false;
+            if release_gpu && self.slots.iter().all(|s| s.wgpu_surface.is_none()) {
+                self.gpu = None;
+            }
+            self.notify_harness_ready_slot(slot_index);
+            return;
+        }
+
+        let slot = &mut self.slots[slot_index];
         // Output configure and desktop snapshots arrive on separate transports.
         // Wait for both before painting Overview or publishing pane coordinates.
-        if self.pane_worker.is_some()
+        if slot.uses_pane_worker()
             && self
                 .snapshot
                 .as_ref()
                 .and_then(|snapshot| snapshot.overview_layout.as_ref())
                 .is_some_and(|layout| {
-                    layout.width != self.width as i32 || layout.height != self.height as i32
+                    layout.width != slot.width as i32 || layout.height != slot.height as i32
                 })
         {
             return;
         }
-        let mut desired = self
-            .app
-            .as_ref()
-            .and_then(|app| app.preview_workspaces())
-            .unwrap_or_else(|| {
-                self.snapshot.as_ref().map_or_else(Vec::new, |s| {
-                    s.workspaces
-                        .iter()
-                        .take(MAX_PREVIEWS)
-                        .map(|w| w.workspace)
-                        .collect()
-                })
-            });
-        desired.truncate(MAX_PREVIEWS);
-        let preview_scale = self.render_scale();
-        let preview_size = [
-            scaled_buffer_dimension(self.width, preview_scale),
-            scaled_buffer_dimension(self.height, preview_scale),
-        ];
-        if (self.preview_refresh
-            || desired != self.preview_requested
-            || preview_size != self.preview_size)
+
+        if slot.uses_preview_worker()
             && let Some(worker) = &self.preview_worker
         {
-            let generation = self.preview_generation.wrapping_add(1);
-            // On a full queue retry when the existing job wakes us; never lose the newest selection.
-            if worker.request_refresh(generation, desired.clone(), preview_size) {
-                self.preview_generation = generation;
-                self.preview_requested = desired;
-                self.preview_size = preview_size;
-                self.preview_refresh = false;
+            let mut desired = slot
+                .app
+                .as_ref()
+                .and_then(|app| app.preview_workspaces())
+                .unwrap_or_else(|| {
+                    self.snapshot.as_ref().map_or_else(Vec::new, |s| {
+                        s.workspaces
+                            .iter()
+                            .take(MAX_PREVIEWS)
+                            .map(|w| w.workspace)
+                            .collect()
+                    })
+                });
+            desired.truncate(MAX_PREVIEWS);
+            let preview_scale = slot.render_scale();
+            let preview_size = [
+                scaled_buffer_dimension(slot.width, preview_scale),
+                scaled_buffer_dimension(slot.height, preview_scale),
+            ];
+            if slot.preview_refresh
+                || desired != slot.preview_requested
+                || preview_size != slot.preview_size
+            {
+                let generation = slot.preview_generation.wrapping_add(1);
+                // On a full queue retry when the existing job wakes us; never lose the newest selection.
+                if worker.request_refresh(generation, desired.clone(), preview_size) {
+                    slot.preview_generation = generation;
+                    slot.preview_requested = desired;
+                    slot.preview_size = preview_size;
+                    slot.preview_refresh = false;
+                }
+            }
+            if let Some(update) = worker.latest()
+                && slot.preview_generation == update.generation
+            {
+                slot.previews = update.previews;
+                if let Some(app) = &mut slot.app {
+                    app.workspace_previews(&slot.previews);
+                }
+                slot.scene_dirty = true;
             }
         }
-        if let Some(worker) = &self.preview_worker
-            && let Some(update) = worker.latest()
-            && self.preview_generation == update.generation
-        {
-            self.previews = update.previews;
-            if let Some(app) = &mut self.app {
-                app.workspace_previews(&self.previews);
-            }
-            self.scene_dirty = true;
-            should_render = true;
-        }
-        if self.app.is_none() && self.scene_dirty {
-            if self.role == ShellRole::Bar {
-                let output_name = self.surface_output_name();
+
+        let mut should_render = slot.scene_dirty
+            || slot.wgpu_surface.is_none()
+            || !slot.wgpu_configured
+            || slot.app.as_ref().is_some_and(|app| app.needs_frame());
+
+        if slot.app.is_none() && slot.scene_dirty {
+            if slot.role == ShellRole::Bar {
+                let output_name = slot.surface_output_name(&self.output_state);
                 let mut bar = knave_shell_ui::status_bar::StatusBar::with_config(
-                    self.revision,
-                    self.width as f32,
-                    self.height as f32,
+                    slot.revision,
+                    slot.width as f32,
+                    slot.height as f32,
                     self.snapshot.as_ref(),
                     self.notification_client.is_some(),
                     self.notification_snapshot.as_ref(),
                     &self.applets,
-                    self.focused_app_icon.as_ref(),
+                    slot.focused_app_icon.as_ref(),
                     knave_shell_ui::status_bar::CurrentWorkspace::Output(
                         output_name.as_deref(),
-                        self.focused_icon_key.as_ref().map(|key| key.0),
+                        slot.focused_icon_key.as_ref().map(|key| key.0),
                     ),
                     self.system_status,
                     &self.bar_config,
                 );
                 bar.set_user_policy(self.theme_policy, &self.user_theme_css)
                     .expect("bundled shell theme stylesheet is valid");
-                self.scene = bar.scene;
-                self.render_list = bar.display;
+                slot.scene = bar.scene;
+                slot.render_list = bar.display;
             } else {
-                let mut scene = self.role.scene(
-                    self.revision,
-                    self.width as f32,
-                    self.height as f32,
+                let mut scene = slot.role.scene(
+                    slot.revision,
+                    slot.width as f32,
+                    slot.height as f32,
                     SceneInput {
                         snapshot: self.snapshot.as_ref(),
-                        query: &self.search_query,
-                        selected: self.search_index,
-                        previews: &self.previews,
+                        query: &slot.search_query,
+                        selected: slot.search_index,
+                        previews: &slot.previews,
                     },
                 );
                 scene.set_theme_policy(self.theme_policy);
-                self.scene = scene;
-                self.render_list = self.scene.display_list();
+                slot.scene = scene;
+                slot.render_list = slot.scene.display_list();
             }
-            self.scene_dirty = false;
+            slot.scene_dirty = false;
+            should_render = true;
         }
         if !should_render {
             return;
         }
-        if let Some(app) = &mut self.app {
-            if app.should_close() {
+
+        // Lazily initialize the shared GPU context and per-slot surface only when
+        // a slot actually maps and needs to render.
+        let gpu = match &mut self.gpu {
+            Some(gpu) => gpu,
+            None => match GpuContext::open(&self.connection, slot.layer.wl_surface()) {
+                Ok((gpu, wgpu_surface)) => {
+                    slot.wgpu_surface = Some(wgpu_surface);
+                    slot.wgpu_configured = false;
+                    self.gpu.insert(gpu)
+                }
+                Err(error) => {
+                    eprintln!("knave-shell: cannot initialize GPU context: {error}");
+                    self.exit = true;
+                    return;
+                }
+            },
+        };
+        if slot.wgpu_surface.is_none() {
+            match gpu.create_surface(slot.layer.wl_surface()) {
+                Ok(wgpu_surface) => {
+                    slot.wgpu_surface = Some(wgpu_surface);
+                    slot.wgpu_configured = false;
+                }
+                Err(error) => {
+                    eprintln!("knave-shell: cannot create GPU surface: {error}");
+                    self.exit = true;
+                    return;
+                }
+            }
+        }
+        if !slot.wgpu_configured {
+            let scale = slot.render_scale();
+            let pixel_w = scaled_buffer_dimension(slot.width.max(1), scale);
+            let pixel_h = scaled_buffer_dimension(slot.height.max(1), scale);
+            let Some(surface) = slot.wgpu_surface.as_ref() else {
+                return;
+            };
+            let Some(config) = gpu.surface_config(surface, pixel_w, pixel_h) else {
+                self.exit = true;
+                return;
+            };
+            surface.configure(&gpu.device, &config);
+            if let Err(error) = gpu.ensure_painter(config.format) {
+                eprintln!("knave-shell: {error}");
                 self.exit = true;
                 return;
             }
-            if let Some(painter) = &mut self.painter {
-                self.render_list = app
-                    .frame([self.width as f32, self.height as f32], painter)
-                    .clone();
-            }
-            self.scene_dirty = false;
+            slot.surface_format = Some(config.format);
+            slot.wgpu_configured = true;
+            slot.scene_dirty = true;
         }
-        if let Some(panes) = self.app.as_ref().and_then(|app| app.overview_panes())
+
+        if let Some(app) = &mut slot.app {
+            if app.should_close() {
+                self.close_slot(slot_index);
+                return;
+            }
+            if let Some(format) = slot.surface_format {
+                match gpu.ensure_painter(format) {
+                    Ok(painter) => {
+                        slot.render_list = app
+                            .frame([slot.width as f32, slot.height as f32], painter)
+                            .clone();
+                    }
+                    Err(error) => {
+                        eprintln!("knave-shell: {error}");
+                        self.exit = true;
+                        return;
+                    }
+                }
+            }
+            slot.scene_dirty = false;
+        }
+
+        let slot = &mut self.slots[slot_index];
+        if let Some(panes) = slot.app.as_ref().and_then(|app| app.overview_panes())
             && let Some(worker) = &self.pane_worker
-            && (self.pane_in_flight || self.pane_acknowledged.as_ref() != Some(&panes))
+            && (slot.pane_in_flight || slot.pane_acknowledged.as_ref() != Some(&panes))
         {
             // Only one layout may be in flight. After its acknowledgement,
             // rebuild against the latest snapshot before committing any buffer.
-            if !self.pane_in_flight && worker.update(panes.clone()) {
-                self.pane_in_flight = true;
-                self.pane_requested = Some(panes);
+            if !slot.pane_in_flight && worker.update(panes.clone()) {
+                slot.pane_in_flight = true;
+                slot.pane_requested = Some(panes);
             }
             return;
         }
-        if let Some(app) = &self.app {
+        if let Some(app) = &slot.app {
             let mode = app.keyboard_mode();
-            if mode != self.app_keyboard_mode {
+            if mode != slot.app_keyboard_mode {
                 if let Some(mode) = mode {
-                    self.layer.set_keyboard_interactivity(match mode {
+                    slot.layer.set_keyboard_interactivity(match mode {
                         KeyboardMode::None => KeyboardInteractivity::None,
                         KeyboardMode::OnDemand => KeyboardInteractivity::OnDemand,
                         KeyboardMode::Exclusive => KeyboardInteractivity::Exclusive,
                     });
                 }
-                self.app_keyboard_mode = mode;
+                slot.app_keyboard_mode = mode;
             }
             let input = app.input_region();
-            if input != self.app_input_region {
+            if input != slot.app_input_region {
                 if let Some(rects) = &input {
                     match smithay_client_toolkit::compositor::Region::new(&self.compositor) {
                         Ok(region) => {
@@ -1535,7 +1849,7 @@ impl Runtime {
                                     r.height.ceil() as i32,
                                 );
                             }
-                            self.layer
+                            slot.layer
                                 .wl_surface()
                                 .set_input_region(Some(region.wl_region()));
                         }
@@ -1546,21 +1860,26 @@ impl Runtime {
                         }
                     }
                 } else {
-                    self.layer.wl_surface().set_input_region(None);
+                    slot.layer.wl_surface().set_input_region(None);
                 }
-                self.app_input_region = input;
+                slot.app_input_region = input;
             }
         }
         self.sync_ime();
         self.sync_cursor();
-        self.application_requests(qh);
-        let scale = self.render_scale();
+        self.application_requests(slot_index, qh);
+
+        let slot = &mut self.slots[slot_index];
+        let Some(gpu) = &mut self.gpu else {
+            return;
+        };
+        let scale = slot.render_scale();
         let scaled;
         let render_list = if scale > 1.0 {
-            scaled = scale_list(&self.render_list, scale as f32);
+            scaled = scale_list(&slot.render_list, scale as f32);
             &scaled
         } else {
-            &self.render_list
+            &slot.render_list
         };
         let [red, green, blue, alpha] = render_list.clear_color.to_linear_rgba();
         let clear_color = wgpu::Color {
@@ -1570,18 +1889,26 @@ impl Runtime {
             a: f64::from(alpha),
         };
 
-        let frame = match self.surface.get_current_texture() {
+        let Some(wgpu_surface) = slot.wgpu_surface.as_ref() else {
+            return;
+        };
+        let frame = match wgpu_surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.scene_dirty = true;
-                if let Some(config) = self.configure_surface(self.width, self.height) {
-                    self.surface.configure(&self.device, &config);
+                slot.scene_dirty = true;
+                slot.wgpu_configured = false;
+                let pixel_w = scaled_buffer_dimension(slot.width.max(1), scale);
+                let pixel_h = scaled_buffer_dimension(slot.height.max(1), scale);
+                if let Some(config) = gpu.surface_config(wgpu_surface, pixel_w, pixel_h) {
+                    wgpu_surface.configure(&gpu.device, &config);
+                    slot.surface_format = Some(config.format);
+                    slot.wgpu_configured = true;
                 }
                 return;
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                self.scene_dirty = true;
+                slot.scene_dirty = true;
                 return;
             }
             wgpu::CurrentSurfaceTexture::Validation => {
@@ -1595,8 +1922,8 @@ impl Runtime {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let opaque_root = render_list.clear_color.alpha == u8::MAX;
-        let text_view = if opaque_root && self.supports_surface_view_formats {
-            self.painter_format
+        let text_view = if opaque_root && gpu.supports_surface_view_formats() {
+            slot.surface_format
                 .and_then(WgpuPainter::paired_text_format)
                 .map(|format| {
                     frame.texture.create_view(&wgpu::TextureViewDescriptor {
@@ -1607,7 +1934,7 @@ impl Runtime {
         } else {
             None
         };
-        let mut encoder = self
+        let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("knave-shell-frame"),
@@ -1630,104 +1957,113 @@ impl Runtime {
                 multiview_mask: None,
             });
         }
-        if let Some(painter) = &mut self.painter {
-            let viewport = (
-                scaled_buffer_dimension(self.width, scale),
-                scaled_buffer_dimension(self.height, scale),
-            );
-            let result = if let Some(text_view) = &text_view {
-                painter.encode_targets(
-                    &self.device,
-                    &self.queue,
-                    &mut encoder,
-                    &view,
-                    text_view,
-                    viewport,
-                    render_list,
-                )
-            } else {
-                painter.encode(
-                    &self.device,
-                    &self.queue,
-                    &mut encoder,
-                    &view,
-                    viewport,
-                    render_list,
-                )
-            };
-            if let Err(error) = result {
-                eprintln!("knave-shell: renderer failed to prepare frame: {error}");
-            }
+        let viewport = (
+            scaled_buffer_dimension(slot.width, scale),
+            scaled_buffer_dimension(slot.height, scale),
+        );
+        gpu.encode_frame(
+            &mut encoder,
+            &view,
+            text_view.as_ref(),
+            viewport,
+            render_list,
+        );
+        if !slot.surface_buffer_attached {
+            let namespace = slot
+                .options
+                .as_ref()
+                .map_or(slot.role.namespace(), |options| options.namespace.as_str());
+            slot.harness_frame = harness_ready::ReadySignal::overview_frame(namespace);
         }
-        self.frame_pending = true;
-        self.layer
+        slot.frame_pending = true;
+        slot.layer
             .wl_surface()
-            .frame(qh, FrameCallbackData(self.layer.wl_surface().clone()));
-        self.queue.submit(Some(encoder.finish()));
-        self.queue.present(frame);
-        self.surface_buffer_attached = true;
-        self.revision = self.revision.wrapping_add(1);
+            .frame(qh, FrameCallbackData(slot.layer.wl_surface().clone()));
+        gpu.queue.submit(Some(encoder.finish()));
+        gpu.queue.present(frame);
+        slot.surface_buffer_attached = true;
+        slot.revision = slot.revision.wrapping_add(1);
     }
 }
 
 impl Runtime {
-    fn notify_harness_ready(&mut self) {
-        if self.configured
-            && self.painter.is_some()
-            && (self.snapshot.is_some() || self.app.as_ref().is_some_and(|app| !app.uses_desktop()))
-            && let Err(error) = self.harness_ready.notify()
+    fn notify_harness_ready_slot(&mut self, slot_index: usize) {
+        let Some(slot) = self.slots.get_mut(slot_index) else {
+            return;
+        };
+        if slot.closed {
+            return;
+        }
+        let painter_ready = self
+            .gpu
+            .as_ref()
+            .is_some_and(|gpu| gpu.painter_format().is_some());
+        if harness_ready_satisfied(
+            slot.configured,
+            slot.is_visible(),
+            slot.surface_buffer_attached,
+            slot.uses_desktop(),
+            self.snapshot.is_some(),
+            painter_ready,
+        ) && let Err(error) = slot.harness_ready.notify()
         {
             self.harness_error = Some(error);
             self.exit = true;
         }
     }
 
-    fn handle_key(&mut self, qh: &QueueHandle<Self>, event: KeyEvent) {
-        if self.role != ShellRole::Overview {
+    fn handle_key(&mut self, slot_index: usize, qh: &QueueHandle<Self>, event: KeyEvent) {
+        let Some(slot) = self.slots.get_mut(slot_index) else {
+            return;
+        };
+        if slot.closed || slot.role != ShellRole::Overview {
             return;
         }
 
         let raw_keysym = event.keysym.raw();
         match raw_keysym {
             0xff1b => {
-                self.exit = true;
+                self.close_slot(slot_index);
                 return;
             }
             0xff0d => {
-                if let Some(action) = self.scene.search_action(self.search_index) {
-                    self.dispatch_ui_action(action);
+                if let Some(action) = slot.scene.search_action(slot.search_index) {
+                    self.dispatch_ui_action(slot_index, action);
                 }
                 return;
             }
             0xff51 | 0xff52 => {
-                self.search_index = self.search_index.saturating_sub(1);
-                self.scene_dirty = true;
-                self.request_draw(qh);
+                slot.search_index = slot.search_index.saturating_sub(1);
+                slot.scene_dirty = true;
+                self.request_draw_slot(slot_index, qh);
                 return;
             }
             0xff53 | 0xff54 => {
-                let result_count = self.scene.search_result_count();
+                let result_count = slot.scene.search_result_count();
                 if result_count > 0 {
-                    self.search_index = (self.search_index + 1).min(result_count - 1);
+                    slot.search_index = (slot.search_index + 1).min(result_count - 1);
                 }
-                self.scene_dirty = true;
-                self.request_draw(qh);
+                slot.scene_dirty = true;
+                self.request_draw_slot(slot_index, qh);
                 return;
             }
             0xff08 => {
-                if self.search_query.pop().is_some() {
-                    self.search_index = 0;
-                    self.scene_dirty = true;
-                    self.request_draw(qh);
+                if slot.search_query.pop().is_some() {
+                    slot.search_index = 0;
+                    slot.scene_dirty = true;
+                    self.request_draw_slot(slot_index, qh);
                 }
                 return;
             }
-            0x31..=0x39 if self.search_query.is_empty() => {
-                self.dispatch_ui_action(UiAction::FocusWorkspace(WorkspaceId(raw_keysym - 0x30)));
+            0x31..=0x39 if slot.search_query.is_empty() => {
+                self.dispatch_ui_action(
+                    slot_index,
+                    UiAction::FocusWorkspace(WorkspaceId(raw_keysym - 0x30)),
+                );
                 return;
             }
-            0x30 if self.search_query.is_empty() => {
-                self.dispatch_ui_action(UiAction::FocusWorkspace(WorkspaceId(10)));
+            0x30 if slot.search_query.is_empty() => {
+                self.dispatch_ui_action(slot_index, UiAction::FocusWorkspace(WorkspaceId(10)));
                 return;
             }
             _ => {}
@@ -1736,49 +2072,35 @@ impl Runtime {
         if let Some(text) = event.utf8 {
             let mut changed = false;
             for character in text.chars().filter(|character| !character.is_control()) {
-                if self.search_query.chars().count() >= MAX_SEARCH_QUERY {
+                if slot.search_query.chars().count() >= MAX_SEARCH_QUERY {
                     break;
                 }
-                self.search_query.push(character);
+                slot.search_query.push(character);
                 changed = true;
             }
             if changed {
-                self.search_index = 0;
-                self.scene_dirty = true;
-                self.request_draw(qh);
+                slot.search_index = 0;
+                slot.scene_dirty = true;
+                self.request_draw_slot(slot_index, qh);
             }
         }
     }
 }
 
 impl Runtime {
-    fn surface_output_name(&self) -> Option<String> {
-        self.surface_output
-            .as_ref()
-            .and_then(|output| self.output_state.info(output))
-            .and_then(|info| info.name)
-    }
-
-    fn surface_output_index(&self) -> usize {
-        self.surface_output
-            .as_ref()
-            .and_then(|output| {
-                self.output_state
-                    .outputs()
-                    .position(|candidate| &candidate == output)
-            })
-            .unwrap_or(0)
-    }
-
-    fn dispatch_ui_action(&mut self, action: UiAction) {
+    fn dispatch_ui_action(&mut self, slot_index: usize, action: UiAction) {
+        let Some(slot) = self.slots.get(slot_index) else {
+            return;
+        };
         let command = match action {
             UiAction::Applet(id) => {
-                if let Some((bounds, _)) = self
+                if let Some((bounds, _)) = slot
                     .scene
                     .hit_targets()
                     .find(|(_, action)| *action == UiAction::Applet(id))
                 {
                     self.tray_action(
+                        slot_index,
                         id,
                         tray::Action::Activate,
                         (bounds.x + bounds.width / 2.) as i32,
@@ -1788,23 +2110,25 @@ impl Runtime {
                 return;
             }
             UiAction::ToggleQuickSettings => {
+                let output_name = slot.surface_output_name(&self.output_state);
                 if let Some(client) = &self.quick_settings_client
-                    && let Err(error) = client.toggle_on_output(self.surface_output_name())
+                    && let Err(error) = client.toggle_on_output(output_name)
                 {
                     eprintln!("knave-shell: {error}");
                 }
                 return;
             }
             UiAction::ToggleNotifications => {
+                let output_name = slot.surface_output_name(&self.output_state);
                 if let Some(client) = &self.notification_client
-                    && let Err(error) = client.toggle_on_output(self.surface_output_name())
+                    && let Err(error) = client.toggle_on_output(output_name)
                 {
                     eprintln!("knave-shell: {error}");
                 }
                 return;
             }
             UiAction::CloseOverview => {
-                self.exit = true;
+                self.close_slot(slot_index);
                 return;
             }
             UiAction::OpenOverview => DesktopCommand::SetOverviewVisible {
@@ -1817,6 +2141,7 @@ impl Runtime {
             UiAction::FocusWindow(window) => DesktopCommand::FocusWindow { window },
             UiAction::RestoreWindow(window) => DesktopCommand::RestoreWindow { window },
         };
+        let legacy_overview = slot.is_legacy_overview();
         match self
             .action_worker
             .as_ref()
@@ -1824,24 +2149,34 @@ impl Runtime {
             .dispatch(command)
         {
             Ok(()) => {
-                if self.role == ShellRole::Overview {
-                    self.exit = true;
+                self.last_action_slot = Some(slot_index);
+                if legacy_overview {
+                    self.close_slot(slot_index);
                 }
             }
             Err(error) => eprintln!("knave-shell: shell action rejected: {error}"),
         }
     }
 
-    fn tray_action(&self, id: u64, action: tray::Action, x: i32, y: i32) {
+    fn tray_action(&self, slot_index: usize, id: u64, action: tray::Action, x: i32, y: i32) {
+        let output_index = self
+            .slots
+            .get(slot_index)
+            .map_or(0, |slot| slot.surface_output_index(&self.output_state));
         if let Some(client) = &self.tray_client
-            && let Err(error) = client.command(id, action, x, y, self.surface_output_index())
+            && let Err(error) = client.command(id, action, x, y, output_index)
         {
             eprintln!("knave-shell: {error}");
         }
     }
-    fn handle_pointer(&mut self, x: f32, y: f32) {
-        if let Some(action) = self.scene.hit_test(x, y) {
-            self.dispatch_ui_action(action);
+
+    fn handle_pointer(&mut self, slot_index: usize, x: f32, y: f32) {
+        if let Some(action) = self
+            .slots
+            .get(slot_index)
+            .and_then(|slot| slot.scene.hit_test(x, y))
+        {
+            self.dispatch_ui_action(slot_index, action);
         }
     }
 }
@@ -1875,14 +2210,23 @@ impl SeatHandler for Runtime {
             if let Some(manager) = &self.clipboard.manager {
                 self.clipboard.device = Some(manager.get_data_device(qh, &seat));
             }
-            let keyboard = if self.app.is_some() {
+            let keyboard = if self.slots.iter().any(|slot| slot.app.is_some()) {
                 let repeat_qh = qh.clone();
                 self.seat_state.get_keyboard_with_repeat(
                     qh,
                     &seat,
                     None,
                     self.loop_handle.clone(),
-                    Box::new(move |state, _, event| state.app_key(&repeat_qh, event, true, true)),
+                    Box::new(move |state, _, event| {
+                        if let Some(slot_index) = state.keyboard_slot
+                            && state
+                                .slots
+                                .get(slot_index)
+                                .is_some_and(|slot| !slot.closed && slot.app.is_some())
+                        {
+                            state.app_key(slot_index, &repeat_qh, event, true, true);
+                        }
+                    }),
                 )
             } else {
                 self.seat_state.get_keyboard(qh, &seat, None)
@@ -1920,9 +2264,11 @@ impl SeatHandler for Runtime {
         if self.active_seat.as_ref() != Some(&seat) {
             return;
         }
-        self.app_input(Input::Cancel);
         if capability == Capability::Keyboard {
-            self.app_input(Input::FocusLost);
+            if let Some(slot_index) = self.keyboard_slot.take() {
+                self.app_input_slot(slot_index, Input::Cancel);
+                self.app_input_slot(slot_index, Input::FocusLost);
+            }
             self.cancel_clipboard();
             self.clipboard.clear_seat();
             self.ime.clear_seat();
@@ -1932,10 +2278,13 @@ impl SeatHandler for Runtime {
             }
         }
         if capability == Capability::Pointer {
+            if let Some(slot_index) = self.pointer_slot.take() {
+                self.app_input_slot(slot_index, Input::Cancel);
+            }
             self.pointer = None; // ThemedPointer owns pointer, shape-device and cursor-surface cleanup.
             self.cursor = cursor::CursorState::default();
         }
-        self.request_draw(qh);
+        self.request_draw_all(qh);
     }
 
     fn remove_seat(&mut self, conn: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
@@ -1953,12 +2302,15 @@ impl KeyboardHandler for Runtime {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
-        _surface: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _serial: u32,
         _raw: &[u32],
         _keysyms: &[smithay_client_toolkit::seat::keyboard::Keysym],
     ) {
-        self.app_input(Input::FocusGained);
+        self.keyboard_slot = self.slot_for_surface(surface);
+        if let Some(slot_index) = self.keyboard_slot {
+            self.app_input_slot(slot_index, Input::FocusGained);
+        }
         self.sync_ime();
     }
 
@@ -1967,11 +2319,17 @@ impl KeyboardHandler for Runtime {
         _conn: &Connection,
         qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
-        _surface: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _serial: u32,
     ) {
-        self.app_input(Input::FocusLost);
-        self.request_draw(qh);
+        let left_slot = self.slot_for_surface(surface).or(self.keyboard_slot);
+        if self.keyboard_slot == left_slot {
+            self.keyboard_slot = None;
+        }
+        if let Some(slot_index) = left_slot {
+            self.app_input_slot(slot_index, Input::FocusLost);
+            self.request_draw_slot(slot_index, qh);
+        }
     }
 
     fn press_key(
@@ -1983,10 +2341,17 @@ impl KeyboardHandler for Runtime {
         event: KeyEvent,
     ) {
         self.clipboard.serial = Some(serial);
-        if self.app.is_some() {
-            self.app_key(qh, event, true, false);
+        let Some(slot_index) = self.keyboard_slot else {
+            return;
+        };
+        if self
+            .slots
+            .get(slot_index)
+            .is_some_and(|slot| slot.app.is_some())
+        {
+            self.app_key(slot_index, qh, event, true, false);
         } else {
-            self.handle_key(qh, event);
+            self.handle_key(slot_index, qh, event);
         }
     }
 
@@ -1998,10 +2363,18 @@ impl KeyboardHandler for Runtime {
         _serial: u32,
         event: KeyEvent,
     ) {
-        if self.app.is_some() {
-            self.app_key(qh, event, true, true);
+        let Some(slot_index) = self.keyboard_slot else {
+            return;
+        };
+        if self
+            .slots
+            .get(slot_index)
+            .is_some_and(|slot| slot.app.is_some())
+        {
+            self.app_key(slot_index, qh, event, true, true);
         }
     }
+
     fn release_key(
         &mut self,
         _conn: &Connection,
@@ -2010,10 +2383,18 @@ impl KeyboardHandler for Runtime {
         _serial: u32,
         event: KeyEvent,
     ) {
-        if self.app.is_some() {
-            self.app_key(qh, event, false, false);
+        let Some(slot_index) = self.keyboard_slot else {
+            return;
+        };
+        if self
+            .slots
+            .get(slot_index)
+            .is_some_and(|slot| slot.app.is_some())
+        {
+            self.app_key(slot_index, qh, event, false, false);
         }
     }
+
     fn update_modifiers(
         &mut self,
         _conn: &Connection,
@@ -2041,11 +2422,12 @@ impl PointerHandler for Runtime {
         _pointer: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
-        let surface = self.layer.wl_surface().clone();
+        let mut dirty_slots = Vec::new();
         for event in events {
-            if event.surface != surface {
+            let Some(slot_index) = self.slot_for_surface(&event.surface) else {
                 continue;
-            }
+            };
+            self.pointer_slot = Some(slot_index);
             self.cursor.pointer_event(
                 &event.kind,
                 [event.position.0 as f32, event.position.1 as f32],
@@ -2054,21 +2436,22 @@ impl PointerHandler for Runtime {
                 self.clipboard.serial = Some(*serial);
             }
             let p = [event.position.0 as f32, event.position.1 as f32];
-            if self.role == ShellRole::Bar && self.options.is_none() && self.bar_config.autohide {
+            let slot = &mut self.slots[slot_index];
+            if slot.is_legacy_bar() && self.bar_config.autohide {
                 let hovered = match event.kind {
                     PointerEventKind::Enter { .. } => true,
                     PointerEventKind::Leave { .. } => false,
-                    _ => self.bar_hovered,
+                    _ => slot.bar_hovered,
                 };
-                if hovered != self.bar_hovered {
-                    self.bar_hovered = hovered;
-                    apply_bar(&self.layer, &self.bar_config, self.secondary, hovered);
-                    self.layer.commit();
+                if hovered != slot.bar_hovered {
+                    slot.bar_hovered = hovered;
+                    apply_bar(&slot.layer, &self.bar_config, slot.secondary, hovered);
+                    slot.layer.commit();
                 }
             }
-            let applet = if let Some(app) = &self.app {
+            let applet = if let Some(app) = &slot.app {
                 app.bar_applet_at(p)
-            } else if let Some(UiAction::Applet(id)) = self.scene.hit_test(p[0], p[1]) {
+            } else if let Some(UiAction::Applet(id)) = slot.scene.hit_test(p[0], p[1]) {
                 Some(id)
             } else {
                 None
@@ -2093,14 +2476,20 @@ impl PointerHandler for Runtime {
                     _ => None,
                 };
                 if let Some(action) = action {
-                    self.tray_action(id, action, p[0] as i32, p[1] as i32);
+                    self.tray_action(slot_index, id, action, p[0] as i32, p[1] as i32);
+                    if matches!(event.kind, PointerEventKind::Leave { .. })
+                        && self.pointer_slot == Some(slot_index)
+                    {
+                        self.pointer_slot = None;
+                    }
                     continue;
                 }
                 if matches!(event.kind, PointerEventKind::Release { .. }) {
                     continue;
                 }
             }
-            if self.app.is_some() {
+            let is_app = self.slots[slot_index].app.is_some();
+            if is_app {
                 let input = match &event.kind {
                     PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                         Some(Input::PointerMove(p))
@@ -2126,19 +2515,32 @@ impl PointerHandler for Runtime {
                     _ => None,
                 };
                 if let Some(input) = input {
-                    self.app_input(input);
+                    self.app_input_slot(slot_index, input);
+                    if !dirty_slots.contains(&slot_index) {
+                        dirty_slots.push(slot_index);
+                    }
                 }
             } else if let PointerEventKind::Press { button, .. } = &event.kind
                 && *button == BTN_LEFT
             {
-                self.handle_pointer(p[0], p[1]);
+                self.handle_pointer(slot_index, p[0], p[1]);
+                if !dirty_slots.contains(&slot_index) {
+                    dirty_slots.push(slot_index);
+                }
+            }
+            if matches!(event.kind, PointerEventKind::Leave { .. })
+                && self.pointer_slot == Some(slot_index)
+            {
+                self.pointer_slot = None;
             }
         }
         self.sync_cursor();
-        if self.app.is_some() {
+        if !dirty_slots.is_empty() {
             self.sync_ime();
-            self.application_requests(qh);
-            self.request_draw(qh);
+            for &slot_index in &dirty_slots {
+                self.application_requests(slot_index, qh);
+            }
+            self.request_draw_all(qh);
         }
     }
 }
@@ -2160,28 +2562,26 @@ impl CompositorHandler for Runtime {
             self.sync_cursor();
             return;
         }
-        if surface != self.layer.wl_surface() {
+        let Some(slot_index) = self.slot_for_surface(surface) else {
+            return;
+        };
+        let slot = &mut self.slots[slot_index];
+        let old_scale = slot.render_scale();
+        slot.integer_scale = new_factor.clamp(1, 8) as u32;
+        if slot.fractional_scaling() {
+            slot.layer.wl_surface().set_buffer_scale(1);
             return;
         }
-        let old_scale = self.render_scale();
-        self.integer_scale = new_factor.clamp(1, 8) as u32;
-        if self.fractional_scaling() {
-            self.layer.wl_surface().set_buffer_scale(1);
-            return;
-        }
-        self.layer
+        slot.layer
             .wl_surface()
-            .set_buffer_scale(self.integer_scale as i32);
-        if old_scale != self.render_scale() {
-            if let Some(tray) = &self.tray_client {
-                tray.set_scale(self.render_scale());
-            }
-            if self.configured {
-                if let Some(config) = self.configure_surface(self.width, self.height) {
-                    self.surface.configure(&self.device, &config);
-                }
-                self.scene_dirty = true;
-                self.request_draw(qh);
+            .set_buffer_scale(slot.integer_scale as i32);
+        if old_scale != slot.render_scale() {
+            slot.wgpu_configured = false;
+            slot.scene_dirty = true;
+            let configured = slot.configured;
+            self.sync_tray_scale();
+            if configured {
+                self.request_draw_slot(slot_index, qh);
             }
         }
     }
@@ -2199,14 +2599,21 @@ impl CompositorHandler for Runtime {
         &mut self,
         _conn: &Connection,
         qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _time: u32,
     ) {
-        if self.surface_buffer_attached && _surface == self.layer.wl_surface() {
-            self.notify_harness_ready();
+        let Some(slot_index) = self.slot_for_surface(surface) else {
+            return;
+        };
+        if self.slots[slot_index].surface_buffer_attached {
+            self.notify_harness_ready_slot(slot_index);
+            if let Err(error) = self.slots[slot_index].harness_frame.notify() {
+                self.harness_error = Some(error);
+                self.exit = true;
+            }
         }
-        self.frame_pending = false;
-        self.draw(qh);
+        self.slots[slot_index].frame_pending = false;
+        self.request_draw_slot(slot_index, qh);
     }
 
     fn surface_enter(
@@ -2216,13 +2623,14 @@ impl CompositorHandler for Runtime {
         surface: &wl_surface::WlSurface,
         output: &wl_output::WlOutput,
     ) {
-        if self.role == ShellRole::Bar
-            && surface == self.layer.wl_surface()
-            && self.surface_output.as_ref() != Some(output)
-        {
-            self.surface_output = Some(output.clone());
-            self.scene_dirty = true;
-            self.request_draw(qh);
+        let Some(slot_index) = self.slot_for_surface(surface) else {
+            return;
+        };
+        let slot = &mut self.slots[slot_index];
+        if slot.role == ShellRole::Bar && slot.surface_output.as_ref() != Some(output) {
+            slot.surface_output = Some(output.clone());
+            slot.scene_dirty = true;
+            self.request_draw_slot(slot_index, qh);
         }
     }
 
@@ -2233,10 +2641,14 @@ impl CompositorHandler for Runtime {
         surface: &wl_surface::WlSurface,
         output: &wl_output::WlOutput,
     ) {
-        if surface == self.layer.wl_surface() && self.surface_output.as_ref() == Some(output) {
-            self.surface_output = None;
-            self.scene_dirty = true;
-            self.request_draw(qh);
+        let Some(slot_index) = self.slot_for_surface(surface) else {
+            return;
+        };
+        let slot = &mut self.slots[slot_index];
+        if slot.surface_output.as_ref() == Some(output) {
+            slot.surface_output = None;
+            slot.scene_dirty = true;
+            self.request_draw_slot(slot_index, qh);
         }
     }
 }
@@ -2262,9 +2674,15 @@ impl OutputHandler for Runtime {
         output: wl_output::WlOutput,
     ) {
         // The bar resolves its output name on each rebuild.
-        if self.surface_output.as_ref() == Some(&output) {
-            self.scene_dirty = true;
-            self.request_draw(qh);
+        let mut any_dirty = false;
+        for slot in &mut self.slots {
+            if !slot.closed && slot.surface_output.as_ref() == Some(&output) {
+                slot.scene_dirty = true;
+                any_dirty = true;
+            }
+        }
+        if any_dirty {
+            self.request_draw_all(qh);
         }
     }
 
@@ -2274,74 +2692,74 @@ impl OutputHandler for Runtime {
         qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
-        if self.surface_output.as_ref() == Some(&output) {
-            self.surface_output = None;
-            self.scene_dirty = true;
-            self.request_draw(qh);
+        let mut any_dirty = false;
+        for slot in &mut self.slots {
+            if !slot.closed && slot.surface_output.as_ref() == Some(&output) {
+                slot.surface_output = None;
+                slot.scene_dirty = true;
+                any_dirty = true;
+            }
+        }
+        if any_dirty {
+            self.request_draw_all(qh);
         }
     }
 }
 
 impl LayerShellHandler for Runtime {
-    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _layer: &LayerSurface) {
-        self.exit = true;
+    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
+        if let Some(slot_index) = self.slot_for_surface(layer.wl_surface()) {
+            self.close_slot(slot_index);
+        }
     }
 
     fn configure(
         &mut self,
         _conn: &Connection,
         qh: &QueueHandle<Self>,
-        _layer: &LayerSurface,
+        layer: &LayerSurface,
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
-        let requested = self
+        let Some(slot_index) = self.slot_for_surface(layer.wl_surface()) else {
+            return;
+        };
+        let slot = &mut self.slots[slot_index];
+        if slot.closed {
+            return;
+        }
+        let requested = slot
             .options
             .as_ref()
             .and_then(|o| o.size)
             .map(|s| (s[0], s[1]))
-            .unwrap_or_else(|| self.role.requested_size());
-        self.pane_requested = None;
-        self.pane_acknowledged = None;
-        self.width =
+            .unwrap_or_else(|| slot.role.requested_size());
+        slot.pane_requested = None;
+        slot.pane_acknowledged = None;
+        slot.width =
             NonZeroU32::new(configure.new_size.0).map_or(requested.0.max(1), NonZeroU32::get);
-        self.height =
+        slot.height =
             NonZeroU32::new(configure.new_size.1).map_or(requested.1.max(1), NonZeroU32::get);
-
-        let Some(config) = self.configure_surface(self.width, self.height) else {
-            self.exit = true;
-            return;
-        };
-        self.surface.configure(&self.device, &config);
-        self.set_viewport_destination();
-        if self.painter_format != Some(config.format) {
-            match WgpuPainter::new(&self.device, &self.queue, config.format) {
-                Ok(painter) => self.painter = Some(painter),
-                Err(error) => {
-                    eprintln!("knave-shell: cannot create renderer: {error}");
-                    self.exit = true;
-                    return;
-                }
-            }
-            self.painter_format = Some(config.format);
-        }
-        self.scene_dirty = true;
-        self.configured = true;
-        self.draw(qh);
+        slot.set_viewport_destination();
+        slot.wgpu_configured = false;
+        slot.scene_dirty = true;
+        slot.configured = true;
+        self.process_shared_updates(qh);
+        self.draw_slot(slot_index, qh);
     }
 }
 
-impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, ()> for Runtime {
+impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, usize> for Runtime {
     fn event(
         state: &mut Self,
         _proxy: &wp_fractional_scale_v1::WpFractionalScaleV1,
         event: wp_fractional_scale_v1::Event,
-        _data: &(),
+        slot_index: &usize,
         _conn: &Connection,
         qh: &QueueHandle<Self>,
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
-            state.preferred_scale_changed(scale, qh);
+            state.preferred_scale_changed(*slot_index, scale, qh);
         }
     }
 }
@@ -2363,22 +2781,43 @@ impl ProvidesRegistryState for Runtime {
 smithay_client_toolkit::delegate_dispatch2!(Runtime);
 
 impl Runtime {
-    fn app_input(&mut self, event: Input) {
-        if let Some(app) = &mut self.app {
+    pub(crate) fn app_input_slot(&mut self, slot_index: usize, event: Input) {
+        let Some(slot) = self.slots.get_mut(slot_index) else {
+            return;
+        };
+        if slot.closed {
+            return;
+        }
+        let mut closed = false;
+        if let Some(app) = &mut slot.app {
             app.input(event);
-            if app.should_close() {
-                self.exit = true;
-            }
+            closed = app.should_close();
+        }
+        if closed {
+            self.close_slot(slot_index);
         }
     }
-    fn app_key(&mut self, qh: &QueueHandle<Self>, event: KeyEvent, pressed: bool, repeat: bool) {
-        self.app_input(Input::Key {
-            key: application::key(event.keysym.raw()),
-            pressed,
-            repeat,
-            modifiers: self.modifiers,
-        });
-        if let Some(app) = &mut self.app
+
+    fn app_key(
+        &mut self,
+        slot_index: usize,
+        qh: &QueueHandle<Self>,
+        event: KeyEvent,
+        pressed: bool,
+        repeat: bool,
+    ) {
+        self.app_input_slot(
+            slot_index,
+            Input::Key {
+                key: application::key(event.keysym.raw()),
+                pressed,
+                repeat,
+                modifiers: self.modifiers,
+            },
+        );
+        if let Some(slot) = self.slots.get_mut(slot_index)
+            && !slot.closed
+            && let Some(app) = &mut slot.app
             && app.wants_raw_keys()
         {
             let keysym =
@@ -2392,13 +2831,33 @@ impl Runtime {
             && let Some(text) = event.utf8
             && text.chars().any(|c| !c.is_control())
         {
-            self.app_input(Input::Text(text));
+            self.app_input_slot(slot_index, Input::Text(text));
         }
         self.sync_ime();
         self.sync_cursor();
-        self.application_requests(qh);
-        self.request_draw(qh);
+        self.application_requests(slot_index, qh);
+        self.request_draw_slot(slot_index, qh);
     }
+}
+
+fn harness_ready_satisfied(
+    configured: bool,
+    visible: bool,
+    buffer_attached: bool,
+    uses_desktop: bool,
+    snapshot_ready: bool,
+    painter_ready: bool,
+) -> bool {
+    if !configured {
+        return false;
+    }
+    if uses_desktop && !snapshot_ready {
+        return false;
+    }
+    if !visible {
+        return true;
+    }
+    buffer_attached && painter_ready
 }
 fn fractional_scale_from_protocol(scale_120ths: u32) -> f64 {
     f64::from(scale_120ths.clamp(120, 480)) / 120.0
@@ -2522,5 +2981,68 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn run_host_rejects_empty_and_invalid_surfaces_before_connecting() {
+        assert!(matches!(
+            run_host(Vec::new(), knave_ui::toolkit::Theme::Dark),
+            Err(WaylandError::InvalidOptions(_))
+        ));
+
+        struct DummyApp;
+        impl Application for DummyApp {
+            fn input(&mut self, _event: Input) {}
+            fn needs_frame(&self) -> bool {
+                false
+            }
+            fn frame(
+                &mut self,
+                _size: [f32; 2],
+                _text: &mut dyn knave_ui::toolkit::TextMeasurer,
+            ) -> &knave_ui::DisplayList {
+                unimplemented!()
+            }
+        }
+        let invalid = SurfaceOptions {
+            namespace: String::new(),
+            layer: SurfaceLayer::Top,
+            position: SurfacePosition::Center,
+            keyboard: KeyboardMode::None,
+            size: Some([100, 100]),
+        };
+        assert!(matches!(
+            run_host(
+                vec![HostSurface::application(invalid, DummyApp)],
+                knave_ui::toolkit::Theme::Dark
+            ),
+            Err(WaylandError::InvalidOptions(_))
+        ));
+    }
+
+    #[test]
+    fn hidden_configured_surfaces_signal_ready_without_gpu_or_buffer() {
+        assert!(!harness_ready_satisfied(
+            false, false, false, false, false, false
+        ));
+        // Hidden app without desktop dependency is ready once configured.
+        assert!(harness_ready_satisfied(
+            true, false, false, false, false, false
+        ));
+        // Hidden app with desktop dependency waits for snapshot only, not GPU.
+        assert!(!harness_ready_satisfied(
+            true, false, false, true, false, false
+        ));
+        assert!(harness_ready_satisfied(
+            true, false, false, true, true, false
+        ));
+        // Visible surface requires buffer attached + GPU painter ready + snapshot.
+        assert!(!harness_ready_satisfied(
+            true, true, false, true, true, true
+        ));
+        assert!(!harness_ready_satisfied(
+            true, true, true, true, true, false
+        ));
+        assert!(harness_ready_satisfied(true, true, true, true, true, true));
     }
 }

@@ -81,7 +81,7 @@ fn start_fixture_with_config(
     let quoted = executable.to_str().unwrap().replace('\'', "'\\''");
     fs::write(
         &wrapper,
-        format!("#!/bin/sh\nshift; [ \"$1\" = shell ] && shift\nexport KNAVE_LIFECYCLE_TEST_ROLE=\"$1\"\nexec '{quoted}' --ignored --exact component --nocapture\n"),
+        format!("#!/bin/sh\nshift; [ \"$1\" = shell ] && shift\nexport KNAVE_LIFECYCLE_TEST_ROLE=\"$1\"\nexport KNAVE_LIFECYCLE_TEST_ARGS=\"$*\"\nexec '{quoted}' --ignored --exact component --nocapture\n"),
     )
     .unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
@@ -134,10 +134,8 @@ fn start_fixture_with_config(
     );
     wait_until(|| root.join("shells").exists());
     wait_until(|| root.join("polkit-agent-started").exists());
-    wait_until(|| root.join("bar-started").exists());
-    if secondary {
-        wait_until(|| root.join("bar-secondary-started").exists());
-    }
+    wait_until(|| root.join("host-started").exists());
+    wait_until(|| root.join("host-args").exists());
     Fixture {
         directory,
         user_gtk_settings,
@@ -186,27 +184,38 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool, seconda
                 .ok()
         };
         let agent = pid("polkit-agent").unwrap();
-        let secondary_bar = pid("bar-secondary").unwrap();
+        let host_args = fs::read_to_string(root.join("host-args")).unwrap();
+        assert_eq!(
+            host_args
+                .split_whitespace()
+                .any(|arg| arg == "bar-secondary"),
+            secondary
+        );
         for attempt in 0..=if restart { 3 } else { 0 } {
-            let bar = pid("bar").unwrap();
-            assert_eq!(unsafe { libc::kill(bar, libc::SIGKILL) }, 0);
-            wait_until(|| !Path::new(&format!("/proc/{bar}")).exists());
+            let host = pid("host").unwrap();
+            assert_eq!(unsafe { libc::kill(host, libc::SIGKILL) }, 0);
+            wait_until(|| !Path::new(&format!("/proc/{host}")).exists());
             if restart && attempt < 3 {
-                wait_until(|| pid("bar").is_some_and(|new| new != bar));
+                wait_until(|| pid("host").is_some_and(|new| new != host));
             } else {
                 thread::sleep(Duration::from_millis(650));
-                assert_eq!(pid("bar"), Some(bar));
+                assert_eq!(pid("host"), Some(host));
             }
         }
         assert!(fixture.session.0.try_wait().unwrap().is_none());
         assert_eq!(pid("polkit-agent"), Some(agent));
-        assert_eq!(pid("bar-secondary"), Some(secondary_bar));
     }
     fs::write(root.join("quit"), "").unwrap();
     assert_eq!(fixture.session.wait().success(), success);
     assert_policy_cleaned(&fixture);
     assert_eq!(recorded_pids(&root, "compositors").len(), launches);
-    assert_eq!(root.join("bar-secondary-started").exists(), secondary);
+    let host_args = fs::read_to_string(root.join("host-args")).unwrap();
+    assert_eq!(
+        host_args
+            .split_whitespace()
+            .any(|arg| arg == "bar-secondary"),
+        secondary
+    );
     for pid in recorded_pids(&root, "shells") {
         assert!(
             !Path::new(&format!("/proc/{pid}")).exists(),
@@ -381,8 +390,12 @@ fn component() {
     }
     if let Some(display) = shell {
         let role = env::var("KNAVE_LIFECYCLE_TEST_ROLE").unwrap();
-        if matches!(role.as_str(), "polkit-agent" | "bar" | "bar-secondary") {
+        let args = env::var("KNAVE_LIFECYCLE_TEST_ARGS").unwrap_or_default();
+        if matches!(role.as_str(), "polkit-agent" | "host") {
             fs::write(root.join(format!("{role}-started")), pid.to_string()).unwrap();
+            if role == "host" {
+                fs::write(root.join("host-args"), args).unwrap();
+            }
         }
         fs::write(root.join(display).with_extension("ready"), "").unwrap();
         thread::sleep(Duration::from_secs(15));

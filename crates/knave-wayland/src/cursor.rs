@@ -38,20 +38,12 @@ impl CursorState {
 
 impl Runtime {
     pub(super) fn sync_cursor(&mut self) {
-        let shape = self.app.as_ref().map_or_else(
-            || {
-                if self
-                    .scene
-                    .hit_test(self.cursor.position[0], self.cursor.position[1])
-                    .is_some()
-                {
-                    CursorShape::Pointer
-                } else {
-                    CursorShape::Default
-                }
-            },
-            |app| app.cursor(),
-        );
+        let shape = self
+            .pointer_slot
+            .and_then(|slot_index| self.slots.get(slot_index))
+            .map_or(CursorShape::Default, |slot| {
+                slot.cursor_shape(self.cursor.position)
+            });
         if !self.cursor.request(shape) {
             return;
         }
@@ -65,7 +57,10 @@ impl Runtime {
         if let Err(error) = result {
             let message = format!("could not set {shape:?} cursor: {error}");
             eprintln!("knave-shell: {message}");
-            if let Some(app) = &mut self.app {
+            if let Some(slot_index) = self.pointer_slot
+                && let Some(slot) = self.slots.get_mut(slot_index)
+                && let Some(app) = &mut slot.app
+            {
                 app.host_error(&message);
             }
             if shape != CursorShape::Default

@@ -8,7 +8,6 @@ use std::{
     collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
         mpsc::{self, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -54,16 +53,22 @@ pub(super) fn matches(identity: Option<&Identity>, token: u64, result: &ResultIc
     token == result.token && identity.is_some_and(|(_, _, app_id)| app_id == &result.app_id)
 }
 
+#[derive(Clone, Debug)]
+struct QueuedRequest {
+    slot: usize,
+    request: Request,
+}
+
 #[derive(Default)]
 struct Completion {
     closed: bool,
-    result: Option<ResultIcon>,
+    results: Vec<(usize, ResultIcon)>,
 }
 
 pub(super) struct Worker {
-    jobs: Option<SyncSender<Request>>,
+    jobs: Option<SyncSender<QueuedRequest>>,
     result: Arc<Mutex<Completion>>,
-    current_token: Arc<AtomicU64>,
+    slot_tokens: Arc<Mutex<Vec<u64>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -94,16 +99,25 @@ impl Worker {
         waker: Waker,
         mut resolve: impl FnMut(&str) -> (Option<UiImage>, bool) + Send + 'static,
     ) -> Self {
-        let (jobs, receiver) = mpsc::sync_channel::<Request>(QUEUE);
+        let (jobs, receiver) = mpsc::sync_channel::<QueuedRequest>(QUEUE);
         let result = Arc::new(Mutex::new(Completion::default()));
         let results = result.clone();
-        let current_token = Arc::new(AtomicU64::new(0));
-        let active_token = current_token.clone();
+        let slot_tokens = Arc::new(Mutex::new(Vec::<u64>::new()));
+        let active_tokens = slot_tokens.clone();
+        let is_current = move |slot: usize, token: u64| {
+            active_tokens
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(slot)
+                .copied()
+                .unwrap_or(0)
+                == token
+        };
         let thread = thread::spawn(move || {
             let mut cache = HashMap::<String, Option<UiImage>>::new();
             let mut order = VecDeque::<String>::new();
-            while let Ok(request) = receiver.recv() {
-                if active_token.load(Ordering::Acquire) != request.token {
+            while let Ok(QueuedRequest { slot, request }) = receiver.recv() {
+                if !is_current(slot, request.token) {
                     let completion = results.lock().unwrap_or_else(PoisonError::into_inner);
                     if completion.closed {
                         break;
@@ -115,7 +129,7 @@ impl Worker {
                     image.clone()
                 } else {
                     let (image, cacheable) = resolve(&request.app_id);
-                    if active_token.load(Ordering::Acquire) != request.token {
+                    if !is_current(slot, request.token) {
                         let completion = results.lock().unwrap_or_else(PoisonError::into_inner);
                         if completion.closed {
                             break;
@@ -134,7 +148,7 @@ impl Worker {
                     }
                     image
                 };
-                if active_token.load(Ordering::Acquire) != request.token {
+                if !is_current(slot, request.token) {
                     let completion = results.lock().unwrap_or_else(PoisonError::into_inner);
                     if completion.closed {
                         break;
@@ -146,39 +160,77 @@ impl Worker {
                 if completion.closed {
                     break;
                 }
-                completion.result = Some(ResultIcon {
+                let entry = ResultIcon {
                     token: request.token,
                     app_id: request.app_id,
                     image,
-                });
-                // A single slot means consumers cannot accumulate completed images.
+                };
+                if let Some(existing) = completion
+                    .results
+                    .iter_mut()
+                    .find(|(existing_slot, _)| *existing_slot == slot)
+                {
+                    existing.1 = entry;
+                } else {
+                    completion.results.push((slot, entry));
+                }
+                // Retain at most one completed image per slot so consumers cannot accumulate images.
                 waker.wake();
             }
         });
         Self {
             jobs: Some(jobs),
             result,
-            current_token,
+            slot_tokens,
             thread: Some(thread),
         }
     }
 
+    #[cfg(test)]
     pub fn cancel_before(&self, token: u64) {
-        self.current_token.store(token, Ordering::Release);
+        self.cancel_slot_before(0, token);
     }
 
+    pub fn cancel_slot_before(&self, slot: usize, token: u64) {
+        let mut tokens = self
+            .slot_tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if tokens.len() <= slot {
+            tokens.resize(slot + 1, 0);
+        }
+        tokens[slot] = token;
+    }
+
+    #[cfg(test)]
     pub fn submit(&self, request: Request) -> bool {
+        self.submit_slot(0, request)
+    }
+
+    pub fn submit_slot(&self, slot: usize, request: Request) -> bool {
         self.jobs
             .as_ref()
-            .is_some_and(|jobs| jobs.try_send(request).is_ok())
+            .is_some_and(|jobs| jobs.try_send(QueuedRequest { slot, request }).is_ok())
     }
 
+    #[cfg(test)]
     pub fn take(&self) -> Option<ResultIcon> {
-        self.result
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .result
-            .take()
+        let mut completion = self.result.lock().unwrap_or_else(PoisonError::into_inner);
+        completion
+            .results
+            .iter()
+            .position(|(slot, _)| *slot == 0)
+            .map(|index| completion.results.swap_remove(index).1)
+    }
+
+    pub fn drain(&self) -> Vec<(usize, ResultIcon)> {
+        std::mem::take(
+            &mut self
+                .result
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .results,
+        )
     }
 }
 
@@ -188,8 +240,14 @@ impl Drop for Worker {
         {
             let mut completion = self.result.lock().unwrap_or_else(PoisonError::into_inner);
             completion.closed = true;
-            completion.result = None;
-            self.current_token.fetch_add(1, Ordering::AcqRel);
+            completion.results.clear();
+            let mut tokens = self
+                .slot_tokens
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for token in tokens.iter_mut() {
+                *token = token.wrapping_add(1);
+            }
         }
         self.jobs.take();
         if let Some(thread) = self.thread.take()
@@ -377,7 +435,7 @@ mod tests {
         drop(release);
         thread.join().unwrap();
         assert!(starts.try_recv().is_err(), "queued lookup must not run");
-        assert!(completion.lock().unwrap().result.is_none());
+        assert!(completion.lock().unwrap().results.is_empty());
         assert!(
             wakes.try_recv().is_err(),
             "shutdown must not wake the old host"

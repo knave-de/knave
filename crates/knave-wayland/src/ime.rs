@@ -13,6 +13,7 @@ pub(super) struct Ime {
     pub proxy: Option<ZwpTextInputV3>,
     serial: u32,
     entered: bool,
+    ime_slot: Option<usize>,
     enabled: bool,
     last: Option<TextInputState>,
     preedit: Option<String>,
@@ -40,7 +41,11 @@ impl Runtime {
             return;
         };
         let state = if self.ime.entered {
-            self.app.as_ref().and_then(|app| app.text_input())
+            self.ime
+                .ime_slot
+                .and_then(|slot_index| self.slots.get(slot_index))
+                .and_then(|slot| slot.app.as_ref())
+                .and_then(|app| app.text_input())
         } else {
             None
         };
@@ -144,18 +149,25 @@ impl Dispatch<ZwpTextInputV3, ()> for Runtime {
         qh: &QueueHandle<Self>,
     ) {
         match event {
-            zwp_text_input_v3::Event::Enter { .. } => {
-                state.ime.entered = true;
+            zwp_text_input_v3::Event::Enter { surface } => {
+                state.ime.ime_slot = state.slot_for_surface(&surface);
+                state.ime.entered = state.ime.ime_slot.is_some();
                 state.sync_ime();
             }
-            zwp_text_input_v3::Event::Leave { .. } => {
-                state.ime.entered = false;
+            zwp_text_input_v3::Event::Leave { surface } => {
+                let left_slot = state.slot_for_surface(&surface).or(state.ime.ime_slot);
+                if state.ime.ime_slot == left_slot || left_slot.is_none() {
+                    state.ime.entered = false;
+                    state.ime.ime_slot = None;
+                }
                 state.ime.preedit = None;
                 state.ime.commit = None;
                 state.ime.delete = None;
-                state.app_input(Input::Preedit(String::new()));
-                state.sync_ime();
-                state.request_draw(qh);
+                if let Some(slot_index) = left_slot {
+                    state.app_input_slot(slot_index, Input::Preedit(String::new()));
+                    state.sync_ime();
+                    state.request_draw_slot(slot_index, qh);
+                }
             }
             zwp_text_input_v3::Event::PreeditString { text, .. } => {
                 state.ime.preedit = Some(text.unwrap_or_default())
@@ -171,11 +183,13 @@ impl Dispatch<ZwpTextInputV3, ()> for Runtime {
                     commit: state.ime.commit.take(),
                     preedit: state.ime.preedit.take(),
                 };
-                if serial == state.ime.serial && state.ime.enabled {
-                    state.app_input(input);
+                if let Some(slot_index) = state.ime.ime_slot {
+                    if serial == state.ime.serial && state.ime.enabled {
+                        state.app_input_slot(slot_index, input);
+                    }
+                    state.sync_ime();
+                    state.request_draw_slot(slot_index, qh);
                 }
-                state.sync_ime();
-                state.request_draw(qh);
             }
             _ => {}
         }

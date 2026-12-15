@@ -6,10 +6,18 @@ process mode. Direct sessions use TTY/DRM. Nested sessions use Winit.
 ## Startup
 
 The supervisor snapshots existing Wayland sockets and waits for a new
-compositor-owned socket before launching Shell. It starts bars and wallpaper
-for the configured outputs, one initially hidden Overview service, and the
-other enabled services. Villain toggles Overview through the desktop contract.
-Direct sessions also run the native Polkit agent for the current logind session.
+compositor-owned socket before launching Shell. It hosts the enabled resident
+layer-shell surfaces (bars, initially hidden Overview, Quick Settings, and
+Notifications panels) inside one shared `shell-host` process, launches static
+`wl_shm` wallpaper processes per configured output, and runs standalone daemon
+services (`quick-settings-service`). Villain toggles Overview through the
+desktop contract. Direct sessions also run the native Polkit agent for the
+current logind session.
+
+On recognized Mesa/NVIDIA hybrid systems with a Mesa-driven direct display,
+the supervisor uses Mesa EGL for Villain and the resident Shell host. It keeps
+the compositor's DRM selection, honors explicit graphics overrides, and keeps
+its automatic choice out of launched applications.
 
 Startup commands run as executable/argument arrays after Shell starts. They
 inherit Knave's Wayland display and, if ready within five seconds, Villain's

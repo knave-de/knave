@@ -67,12 +67,21 @@ smithay::backend::renderer::element::render_elements! {
     ScreenshotOverlay=SolidColorRenderElement,
 }
 
+/// Overview pane textures are cached only for as long as the overview (or a
+/// reopen that already has its panes queued) can show them.
+fn begin_overview_frame(state: &mut Villain) {
+    if state.overview_panes.is_empty() && state.pending_overview_panes.is_none() {
+        state.appearance_renderer.release_overview_cache();
+    }
+    state.appearance_renderer.begin_overview_frame();
+}
+
 pub fn elements(
     state: &mut Villain,
     renderer: &mut GlesRenderer,
     cursor: Vec<CursorRenderElement>,
 ) -> Result<Vec<OverviewRenderElement>, crate::appearance::render::EffectError> {
-    state.appearance_renderer.begin_overview_frame();
+    begin_overview_frame(state);
     let profile = tracing::enabled!(target: "villain::perf", tracing::Level::DEBUG);
     let total_started = profile.then(Instant::now);
     if state.screenshot.selecting() {
@@ -448,7 +457,7 @@ pub(crate) fn output_elements(
     output: &smithay::output::Output,
     cursor: Vec<CursorRenderElement>,
 ) -> Result<Vec<OverviewRenderElement>, crate::appearance::render::EffectError> {
-    state.appearance_renderer.begin_overview_frame();
+    begin_overview_frame(state);
     let origin = state
         .space
         .output_geometry(output)

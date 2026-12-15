@@ -78,7 +78,6 @@ pub struct StatusBar {
     toolkit_scene: ToolkitScene,
     toolkit_root: Element,
     size: [f32; 2],
-    tinted_status_icons: Option<([Color; 3], [Option<knave_ui::UiImage>; 3])>,
 }
 
 impl StatusBar {
@@ -154,47 +153,28 @@ impl StatusBar {
                 .computed_style(ElementId(60_000 + id))
                 .map_or(Color::TEXT, |style| style.style.text.color)
         });
-        if self
-            .tinted_status_icons
-            .as_ref()
-            .is_none_or(|(cached_colors, _)| *cached_colors != icon_colors)
-        {
-            self.tinted_status_icons = Some((
-                icon_colors,
-                [
-                    crate::status_icons::bell()
-                        .map(|image| crate::status_icons::tint(&image, icon_colors[0])),
-                    self.status
-                        .network()
-                        .map(|image| crate::status_icons::tint(&image, icon_colors[1])),
-                    self.status
-                        .audio()
-                        .map(|image| crate::status_icons::tint(&image, icon_colors[2])),
-                ],
-            ));
-        }
-        let originals = [
+        let status_icons = [
             crate::status_icons::bell(),
             self.status.network(),
             self.status.audio(),
         ];
         let brand_source = crate::brand::image();
         let themed_brand = crate::brand::image_for(self.scene.theme_policy());
-        let (_, tinted) = self
-            .tinted_status_icons
-            .as_ref()
-            .expect("icon tint initialized");
         for command in &mut self.display.commands {
             let knave_ui::DisplayCommand::Image { image, .. } = command else {
                 continue;
             };
-            if let Some((_, replacement)) = originals.iter().zip(tinted).find(|(original, _)| {
-                original
-                    .as_ref()
-                    .is_some_and(|source| source.cache_key() == image.cache_key())
-            }) && let Some(replacement) = replacement
+            if let Some(color) = status_icons
+                .iter()
+                .zip(icon_colors)
+                .find_map(|(source, color)| {
+                    source
+                        .as_ref()
+                        .filter(|source| source.cache_key() == image.cache_key())
+                        .map(|_| color)
+                })
             {
-                *image = replacement.clone();
+                *image = crate::status_icons::tint(image, color);
             } else if brand_source
                 .as_ref()
                 .is_some_and(|source| source.cache_key() == image.cache_key())
@@ -380,7 +360,6 @@ impl StatusBar {
             toolkit_scene,
             toolkit_root,
             size: [width, height],
-            tinted_status_icons: None,
         };
         result.refresh_toolkit_output();
         result
@@ -2104,15 +2083,18 @@ mod tests {
              .statusbar__volume-icon { color: #345678; }",
         )
         .unwrap();
-        assert_eq!(
-            bar.tinted_status_icons.as_ref().unwrap().0,
-            [
+        let themed_symbols = symbols(&bar, &applet_image);
+        for (source, color) in [
+            (
+                crate::status_icons::bell(),
                 Color::rgba(0x12, 0x34, 0x56, 255),
-                Color::rgba(0x23, 0x45, 0x67, 255),
-                Color::rgba(0x34, 0x56, 0x78, 255),
-            ],
-            "each status glyph tint follows its computed CSS color"
-        );
+            ),
+            (bar.status.network(), Color::rgba(0x23, 0x45, 0x67, 255)),
+            (bar.status.audio(), Color::rgba(0x34, 0x56, 0x78, 255)),
+        ] {
+            let expected = crate::status_icons::tint(&source.unwrap(), color);
+            assert!(themed_symbols.contains(&&expected));
+        }
 
         let mut notifications_disabled = StatusBar::new(2, 800.0, 36.0, None, false, None, &[]);
         notifications_disabled

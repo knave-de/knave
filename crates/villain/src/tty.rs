@@ -172,6 +172,16 @@ fn select_outputs(drm: &mut DrmDevice) -> Result<Vec<Selected>, Box<dyn Error>> 
     Ok(selected)
 }
 
+pub(crate) fn device_for_seat(seat: &str) -> std::io::Result<Option<PathBuf>> {
+    if let Some(path) = std::env::var_os("VILLAIN_DRM_DEVICE") {
+        return Ok(Some(path.into()));
+    }
+    match primary_gpu(seat)? {
+        Some(path) => Ok(Some(path)),
+        None => Ok(all_gpus(seat)?.into_iter().next()),
+    }
+}
+
 pub fn init(
     event_loop: &mut EventLoop<Villain>,
     state: &mut Villain,
@@ -184,12 +194,7 @@ pub fn init(
     }
     tracing::info!("Linux seat acquired and active");
     tracing::info!("selecting DRM device for direct TTY backend");
-    let path = match std::env::var_os("VILLAIN_DRM_DEVICE") {
-        Some(path) => PathBuf::from(path),
-        None => primary_gpu(&seat)?
-            .or_else(|| all_gpus(&seat).ok()?.into_iter().next())
-            .ok_or("No DRM GPU found on this seat")?,
-    };
+    let path = device_for_seat(&seat)?.ok_or("No DRM GPU found on this seat")?;
     tracing::info!(gpu = %path.display(), "opening DRM device through Linux seat");
     let fd = session.open(&path, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NONBLOCK)?;
     let fd = DrmDeviceFd::new(DeviceFd::from(fd));

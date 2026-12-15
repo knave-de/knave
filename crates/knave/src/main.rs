@@ -41,7 +41,8 @@ fn run(args: &[String]) -> Result<(), String> {
         ("version", []) => println!("knave {}", env!("CARGO_PKG_VERSION")),
         ("--internal", args) => return internal(args),
         ("session", [action]) => match action.as_str() {
-            "start" => knave_session::run_default().map_err(|error| error.to_string())?,
+            "start" => knave_session::run_default(villain::direct_device_for_backend)
+                .map_err(|error| error.to_string())?,
             "check" => {
                 let document = ConfigDocument::at_default_path().map_err(|e| e.to_string())?;
                 println!(

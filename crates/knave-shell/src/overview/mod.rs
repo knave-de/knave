@@ -937,6 +937,14 @@ impl Application for Overview {
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.overview_visible)
     }
+    fn surface_unmapped(&mut self) {
+        self.reset_view();
+        self.panes.shrink_to_fit();
+        self.pane_cards.shrink_to_fit();
+        self.display = knave_ui::DisplayList::default();
+        self.focused_icon = None;
+        self.loader = None;
+    }
     fn needs_frame(&self) -> bool {
         self.dirty
             || self.scene.needs_frame()
@@ -1087,6 +1095,18 @@ impl Application for Overview {
         self.display.clear_color = knave_ui::Color::rgba(0, 0, 0, 0);
         &self.display
     }
+}
+
+pub(crate) fn host_surface(theme: Theme, pinned_apps: Vec<String>) -> knave_wayland::HostSurface {
+    knave_wayland::HostSurface::application(
+        knave_wayland::SurfaceOptions {
+            keyboard: knave_wayland::KeyboardMode::Exclusive,
+            layer: knave_wayland::SurfaceLayer::Overlay,
+            namespace: "knave-shell-overview".into(),
+            ..Default::default()
+        },
+        Overview::with_theme(theme).with_pinned_apps(pinned_apps),
+    )
 }
 
 #[cfg(test)]

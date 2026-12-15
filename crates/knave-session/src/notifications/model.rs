@@ -17,6 +17,7 @@ pub(super) struct Model {
     pub live: HashMap<u64, Live>,
     pub next: u64,
     pub config: Config,
+    pub cleared_images: Vec<u64>,
 }
 pub(super) struct Incoming {
     pub sender: String,
@@ -63,6 +64,7 @@ impl Model {
             live: HashMap::new(),
             next,
             config,
+            cleared_images: Vec::new(),
         }
     }
     pub fn policy(&self, id: &str) -> AppPolicy {
@@ -84,6 +86,7 @@ impl Model {
             .live
             .iter()
             .find(|(_, l)| l.protocol_id == incoming.replaces);
+        let replaced = existing.is_some();
         let id = if let Some((id, live)) = existing {
             if live.sender != incoming.sender {
                 return Err("cannot replace another application's notification".into());
@@ -100,6 +103,9 @@ impl Model {
             self.next += 1;
             id
         };
+        if replaced && incoming.image.is_none() && !incoming.transient {
+            self.cleared_images.push(id);
+        }
         let policy = self.policy(&incoming.app_id);
         let mut signals = Vec::new();
         self.snapshot.notifications.retain(|n| n.id != id);

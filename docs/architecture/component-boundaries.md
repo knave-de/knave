@@ -69,5 +69,7 @@ the compositor textures directly and bounds its cached render targets.
 The session owns notifications and the Quick Settings service. Notification
 delivery uses `org.freedesktop.Notifications` when Knave can acquire the
 name. History and Do Not Disturb state live in the user's state directory.
+The session reads durable notification images from the SQLite cache on
+demand. The closed notification center requests active banners only.
 Quick Settings owns device queries and reports measured changes to Shell.
 Privileged charge-limit writes go through the Polkit-authorized helper.

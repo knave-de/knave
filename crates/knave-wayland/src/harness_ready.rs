@@ -11,6 +11,15 @@ use std::{
 pub(crate) struct ReadySignal(Option<PathBuf>);
 
 impl ReadySignal {
+    pub(crate) fn overview_frame(namespace: &str) -> Self {
+        Self(
+            (namespace == "knave-shell-overview")
+                .then(|| std::env::var_os("KNAVE_HARNESS_FRAME_DIR"))
+                .flatten()
+                .map(|directory| PathBuf::from(directory).join("overview-frame.ready")),
+        )
+    }
+
     pub(crate) fn from_env(namespace: &str, output: super::OutputTarget) -> Self {
         Self::new(
             std::env::var_os("KNAVE_HARNESS_READY_DIR").map(PathBuf::from),
