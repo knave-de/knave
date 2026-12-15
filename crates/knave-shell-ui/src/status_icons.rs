@@ -1,5 +1,5 @@
 //! Small bundled status symbols; decode once so bar rebuilds stay allocation-light.
-use std::sync::OnceLock;
+use std::{cell::RefCell, collections::VecDeque, sync::OnceLock};
 
 use knave_ui::{Color, UiImage};
 
@@ -34,7 +34,41 @@ fn decode(bytes: &[u8]) -> Option<UiImage> {
     )
 }
 
+struct Tint {
+    source: UiImage,
+    color: Color,
+    image: UiImage,
+}
+
+thread_local! {
+    // Keep texture identities stable across clock updates and other bar rebuilds.
+    static TINTS: RefCell<VecDeque<Tint>> = const { RefCell::new(VecDeque::new()) };
+}
+
 pub(super) fn tint(image: &UiImage, color: Color) -> UiImage {
+    TINTS.with_borrow_mut(|cache| {
+        if let Some(tint) = cache
+            .iter()
+            .find(|tint| tint.source.cache_key() == image.cache_key() && tint.color == color)
+        {
+            return tint.image.clone();
+        }
+        let tinted = tint_pixels(image, color);
+        // Bound user-theme variants even during repeated stylesheet reloads.
+        const MAX_TINTS: usize = 16;
+        if cache.len() == MAX_TINTS {
+            cache.pop_front();
+        }
+        cache.push_back(Tint {
+            source: image.clone(),
+            color,
+            image: tinted.clone(),
+        });
+        tinted
+    })
+}
+
+fn tint_pixels(image: &UiImage, color: Color) -> UiImage {
     let mut pixels = image.pixels().to_vec();
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel[0] = color.red;
@@ -281,5 +315,14 @@ mod tests {
             assert_eq!(image.pixels().len(), ICON_BYTES);
         }
         assert_eq!(wifi().unwrap().cache_key(), wifi().unwrap().cache_key());
+    }
+
+    #[test]
+    fn repeated_tints_reuse_the_renderer_cache_key() {
+        let icon = wifi().unwrap();
+        let first = tint(&icon, Color::TEXT);
+        let accent = tint(&icon, Color::ACCENT);
+        assert_eq!(first.cache_key(), tint(&icon, Color::TEXT).cache_key());
+        assert_ne!(first.cache_key(), accent.cache_key());
     }
 }
