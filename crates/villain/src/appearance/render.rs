@@ -260,11 +260,27 @@ impl EffectsRenderer {
     }
     /// Overview thumbnails and their preview scenes are only reusable while the
     /// overview is up; keep their textures from lingering in GPU memory after it
-    /// closes. Wallpaper/All scenes stay cached for workspace motion and focus.
-    pub(crate) fn release_overview_cache(&mut self) {
+    /// closes.
+    pub(crate) fn release_overview_cache(&mut self) -> bool {
+        let released_panes = !self.panes.is_empty();
+        let scene_count = self.scenes.len();
         self.panes.clear();
         self.scenes
             .retain(|entry| entry.key.layers != SceneLayers::Preview);
+        released_panes || self.scenes.len() != scene_count
+    }
+
+    pub(crate) fn release_idle_workspace_scenes(
+        &mut self,
+        visible: impl Iterator<Item = usize> + Clone,
+    ) -> bool {
+        let scene_count = self.scenes.len();
+        self.scenes.retain(|entry| match entry.key.layers {
+            SceneLayers::None | SceneLayers::Preview => true,
+            SceneLayers::Wallpaper => false,
+            SceneLayers::All => visible.clone().any(|index| index == entry.key.workspace),
+        });
+        self.scenes.len() != scene_count
     }
     pub(crate) fn clear(&mut self) {
         self.scenes.clear();

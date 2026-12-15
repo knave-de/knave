@@ -69,9 +69,20 @@ smithay::backend::renderer::element::render_elements! {
 
 /// Overview pane textures are cached only for as long as the overview (or a
 /// reopen that already has its panes queued) can show them.
-fn begin_overview_frame(state: &mut Villain) {
+fn begin_overview_frame(state: &mut Villain, renderer: &mut GlesRenderer) {
+    use smithay::backend::renderer::Renderer;
+    let mut released = false;
     if state.overview_panes.is_empty() && state.pending_overview_panes.is_none() {
-        state.appearance_renderer.release_overview_cache();
+        released = state.appearance_renderer.release_overview_cache();
+    }
+    if state.gestures.transition.is_none() && !state.workspace_motion.active() {
+        released |= state
+            .appearance_renderer
+            .release_idle_workspace_scenes(state.visible_workspaces());
+    }
+    // A damage-free frame may skip rendering, which would leave GL deletions queued.
+    if released && let Err(error) = renderer.cleanup_texture_cache() {
+        tracing::debug!(%error, "workspace texture cleanup will retry on the next render");
     }
     state.appearance_renderer.begin_overview_frame();
 }
@@ -81,7 +92,7 @@ pub fn elements(
     renderer: &mut GlesRenderer,
     cursor: Vec<CursorRenderElement>,
 ) -> Result<Vec<OverviewRenderElement>, crate::appearance::render::EffectError> {
-    begin_overview_frame(state);
+    begin_overview_frame(state, renderer);
     let profile = tracing::enabled!(target: "villain::perf", tracing::Level::DEBUG);
     let total_started = profile.then(Instant::now);
     if state.screenshot.selecting() {
@@ -457,7 +468,7 @@ pub(crate) fn output_elements(
     output: &smithay::output::Output,
     cursor: Vec<CursorRenderElement>,
 ) -> Result<Vec<OverviewRenderElement>, crate::appearance::render::EffectError> {
-    begin_overview_frame(state);
+    begin_overview_frame(state, renderer);
     let origin = state
         .space
         .output_geometry(output)
