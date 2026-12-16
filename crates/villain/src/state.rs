@@ -168,6 +168,7 @@ pub struct Villain {
     pub repaint_needed: bool,
     pub frame_clock: crate::frame_clock::FrameClock,
     cursor_timer_generation: u64,
+    heap_trim_generation: u64,
     pub(crate) loop_handle: LoopHandle<'static, Self>,
 }
 
@@ -344,6 +345,7 @@ impl Villain {
             repaint_needed: true,
             frame_clock: Default::default(),
             cursor_timer_generation: 0,
+            heap_trim_generation: 0,
             loop_handle: event_loop.handle(),
         }
     }
@@ -411,6 +413,27 @@ impl Villain {
                 });
         if let Err(error) = result {
             tracing::warn!(%error, "could not schedule cursor animation frame");
+        }
+    }
+
+    /// Returns memory freed by closing windows once their buffers have been
+    /// dropped. Newer requests supersede older timers, so closing several
+    /// windows trims once. Overview hides do not trim: a reopen would fault
+    /// the freed pages back in while building its first frame.
+    pub(crate) fn schedule_heap_trim(&mut self) {
+        self.heap_trim_generation = self.heap_trim_generation.wrapping_add(1);
+        let generation = self.heap_trim_generation;
+        let result = self.loop_handle.insert_source(
+            Timer::from_duration(std::time::Duration::from_secs(1)),
+            move |_, _, state| {
+                if state.heap_trim_generation == generation {
+                    crate::heap::trim();
+                }
+                TimeoutAction::Drop
+            },
+        );
+        if let Err(error) = result {
+            tracing::debug!(%error, "could not schedule heap trim");
         }
     }
 
