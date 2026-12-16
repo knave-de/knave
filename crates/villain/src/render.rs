@@ -138,11 +138,7 @@ pub(crate) fn release_shader_compiler(
         tracing::debug!(%error, "could not release the shader compiler");
         return;
     }
-    // glibc keeps freed heap pages mapped; hand them back to the system.
-    #[cfg(target_env = "gnu")]
-    unsafe {
-        libc::malloc_trim(0);
-    }
+    crate::heap::trim();
 }
 
 /// Start a nested output and connect its events to the compositor loop.
