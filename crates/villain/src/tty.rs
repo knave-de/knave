@@ -488,6 +488,10 @@ impl Tty {
         } else {
             crate::overview_render::elements(state, &mut self.renderer, cursor_elements)?
         };
+        // One more frame deletes this frame's retired textures once it has flipped.
+        if state.appearance_renderer.retired_pending() {
+            state.request_repaint();
+        }
         let elements = state
             .night_light
             .apply(index, &mut self.renderer, size, scale, elements)?;

@@ -457,12 +457,14 @@ fn demotion_drops_live_textures_and_keeps_snapshots() {
     let mut effects = EffectsRenderer::default();
     effects.ensure_programs(&mut renderer).unwrap();
     let program = effects.programs.as_ref().unwrap().1.clone();
+    let retired = effects.retired.clone();
     let shader = |renderer: &mut GlesRenderer| {
         let content =
             Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, (4, 4).into())
                 .unwrap();
+        let retire = RetireOnDrop::new(&content, &retired);
         let full = Rectangle::from_size((4, 4).into());
-        PaneShader(Arc::new(texture_shader_at_scale(
+        let shader = PaneShader(Arc::new(texture_shader_at_scale(
             renderer,
             content,
             &program,
@@ -472,9 +474,10 @@ fn demotion_drops_live_textures_and_keeps_snapshots() {
             [0.0; 4],
             1.0,
             full,
-        )))
+        )));
+        (shader, retire)
     };
-    let pane = |workspace, snapshot: bool, shader| CachedPane {
+    let pane = |workspace, snapshot: bool, (shader, retire)| CachedPane {
         workspace,
         geometry: Rectangle::from_size((4, 4).into()),
         target: (4, 4).into(),
@@ -482,8 +485,9 @@ fn demotion_drops_live_textures_and_keeps_snapshots() {
         sources: Vec::new(),
         snapshot: snapshot.then(|| ((4, 4).into(), Vec::new())),
         shader,
+        _retire: retire,
     };
-    let scene = |workspace, texture: TextureBuffer<GlesTexture>, source| CachedScene {
+    let scene = |workspace, texture: TextureBuffer<GlesTexture>, source: GlesTexture| CachedScene {
         key: SceneKey {
             workspace,
             layers: SceneLayers::Preview,
@@ -496,6 +500,7 @@ fn demotion_drops_live_textures_and_keeps_snapshots() {
             windows: Vec::new(),
         },
         pixels: 16,
+        _retire: RetireOnDrop::new(&source, &retired),
         source,
         texture,
     };
@@ -527,4 +532,8 @@ fn demotion_drops_live_textures_and_keeps_snapshots() {
     assert!(!effects.set_overview_live(Some(2..=4)));
     assert!(effects.release_overview_cache());
     assert!(effects.panes.is_empty() && effects.overview_live.is_none());
+    // Dropped entries keep their textures until a frame boundary deletes them.
+    assert!(effects.retired_pending());
+    effects.release_retired(&mut renderer);
+    assert!(!effects.retired_pending());
 }

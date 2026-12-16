@@ -2,6 +2,8 @@
 pub(crate) use paint::normalized_radii;
 #[path = "paint.rs"]
 mod paint;
+#[path = "retire.rs"]
+mod retire;
 #[path = "titlebar.rs"]
 mod titlebar;
 use crate::{focus::KeyboardFocus, state::Villain};
@@ -10,6 +12,7 @@ use knave_config::{
     appearance::{Corners, Edges, ViewEffects, rgba},
 };
 use paint::*;
+use retire::{RetireOnDrop, TextureRetirement};
 use smithay::{
     backend::{
         allocator::Fourcc,
@@ -94,6 +97,7 @@ struct CachedScene {
     /// Lets overview panes sample the composed scene without copying it.
     source: GlesTexture,
     texture: TextureBuffer<GlesTexture>,
+    _retire: RetireOnDrop,
 }
 #[derive(Default)]
 pub(crate) struct EffectsRenderer {
@@ -106,6 +110,7 @@ pub(crate) struct EffectsRenderer {
     overview_live: Option<RangeInclusive<usize>>,
     /// A pane fell back to stale or placeholder content for lack of budget.
     pane_deferred: bool,
+    retired: TextureRetirement,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum SceneLayers {
@@ -132,6 +137,7 @@ struct CachedPane {
     /// when this layout changes or the workspace is demoted from the live set.
     snapshot: Option<SnapshotLayout>,
     shader: PaneShader,
+    _retire: RetireOnDrop,
 }
 type SnapshotLayout = (
     Size<i32, Logical>,
@@ -330,6 +336,13 @@ fn window_elements(
 }
 
 impl EffectsRenderer {
+    /// Deletes textures dropped by earlier frames; see [`TextureRetirement`].
+    pub(crate) fn release_retired(&self, renderer: &mut GlesRenderer) {
+        self.retired.release(renderer);
+    }
+    pub(crate) fn retired_pending(&self) -> bool {
+        self.retired.pending()
+    }
     pub(crate) fn begin_overview_frame(&mut self) {
         // Bounds pane renders per frame; panes past it are redrawn next frame.
         self.pane_refresh_budget = 17;
@@ -797,8 +810,13 @@ impl EffectsRenderer {
             };
             let window_pixels = pixels(content_target) * 2 + titlebar_pixels;
             if live_pixels + window_pixels > MAX_PIXELS && live_pixels > 0 {
-                let lower_texture =
-                    render_scaled_texture(renderer, target, render_scale, &elements, background)?;
+                let lower_texture = self.retired.hold(render_scaled_texture(
+                    renderer,
+                    target,
+                    render_scale,
+                    &elements,
+                    background,
+                )?);
                 let lower_buffer = TextureBuffer::from_texture(
                     renderer,
                     lower_texture,
@@ -832,13 +850,13 @@ impl EffectsRenderer {
                             1.0,
                             Kind::Unspecified,
                         );
-                    let content = render_scaled_texture(
+                    let content = self.retired.hold(render_scaled_texture(
                         renderer,
                         content_target.size,
                         render_scale,
                         &root_elements,
                         [0.0; 4],
-                    )?;
+                    )?);
                     let mask = if mask_titlebar {
                         Rectangle::new(frame_target.loc - content_target.loc, frame_target.size)
                     } else {
@@ -882,13 +900,13 @@ impl EffectsRenderer {
                         (-bar_target.loc.x, -bar_target.loc.y),
                         Relocate::Relative,
                     );
-                    let texture = render_scaled_texture(
+                    let texture = self.retired.hold(render_scaled_texture(
                         renderer,
                         bar_target.size,
                         render_scale,
                         &[relocated],
                         [0.0; 4],
-                    )?;
+                    )?);
                     filtered_at_scale(
                         renderer,
                         texture,
@@ -934,13 +952,13 @@ impl EffectsRenderer {
                             )
                         })
                         .collect();
-                    let mut backdrop = render_scaled_texture(
+                    let mut backdrop = self.retired.hold(render_scaled_texture(
                         renderer,
                         capture.size,
                         render_scale,
                         &relocated,
                         background,
-                    )?;
+                    )?);
                     // Blur passes run in backdrop pixels; the radius stays logical on screen.
                     let radius = f32::from(style.blur.radius) * render_scale as f32;
                     for _ in 0..style.blur.passes {
@@ -955,13 +973,13 @@ impl EffectsRenderer {
                                 direction,
                                 radius,
                             );
-                            backdrop = render_scaled_texture(
+                            backdrop = self.retired.hold(render_scaled_texture(
                                 renderer,
                                 capture.size,
                                 1.0,
                                 &[element],
                                 [0.0; 4],
-                            )?;
+                            )?);
                         }
                     }
                     let source =
@@ -1037,7 +1055,13 @@ impl EffectsRenderer {
         }
         unmanaged.extend(elements);
         upper.extend(unmanaged);
-        let source = render_scaled_texture(renderer, target, render_scale, &upper, background)?;
+        let source = self.retired.hold(render_scaled_texture(
+            renderer,
+            target,
+            render_scale,
+            &upper,
+            background,
+        )?);
         let texture = TextureBuffer::from_texture(
             renderer,
             source.clone(),
@@ -1058,6 +1082,7 @@ impl EffectsRenderer {
         self.scenes.push_back(CachedScene {
             key,
             pixels: target_pixels,
+            _retire: RetireOnDrop::new(&source, &self.retired),
             source,
             texture,
         });
@@ -1177,6 +1202,7 @@ impl EffectsRenderer {
             .min(geometry.size.h as f32 / 2.0)
             * crop.size.w as f32
             / target.w.max(1) as f32;
+        let retire = RetireOnDrop::new(&content, &self.retired);
         let shader = PaneShader(Arc::new(texture_shader_at_scale(
             renderer,
             content,
@@ -1196,6 +1222,7 @@ impl EffectsRenderer {
             sources,
             snapshot,
             shader,
+            _retire: retire,
         };
         let element = cached_element(&cached);
         self.panes.push_back(cached);
@@ -1265,13 +1292,13 @@ impl EffectsRenderer {
             Scale::from(scene_scale),
         )
         .collect();
-        let texture = render_scaled_texture(
+        let texture = self.retired.hold(render_scaled_texture(
             renderer,
             target,
             scene_scale,
             &elements,
             [0.0, 0.0, 0.0, 1.0],
-        )?;
+        )?);
         Ok((texture, Rectangle::from_size(target)))
     }
     fn ensure_programs(&mut self, renderer: &mut GlesRenderer) -> Result<(), GlesError> {

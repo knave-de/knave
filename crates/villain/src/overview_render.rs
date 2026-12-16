@@ -125,20 +125,15 @@ impl Villain {
 /// Overview pane textures are cached only for as long as the overview (or a
 /// reopen that already has its panes queued) can show them.
 fn begin_overview_frame(state: &mut Villain, renderer: &mut GlesRenderer) {
-    use smithay::backend::renderer::Renderer;
-    let mut released = false;
     if state.overview_panes.is_empty() && state.pending_overview_panes.is_none() {
-        released = state.appearance_renderer.release_overview_cache();
+        state.appearance_renderer.release_overview_cache();
     }
     if state.gestures.transition.is_none() && !state.workspace_motion.active() {
-        released |= state
+        state
             .appearance_renderer
             .release_idle_workspace_scenes(state.visible_workspaces());
     }
-    // A damage-free frame may skip rendering, which would leave GL deletions queued.
-    if released && let Err(error) = renderer.cleanup_texture_cache() {
-        tracing::debug!(%error, "workspace texture cleanup will retry on the next render");
-    }
+    state.appearance_renderer.release_retired(renderer);
     state.appearance_renderer.begin_overview_frame();
 }
 
