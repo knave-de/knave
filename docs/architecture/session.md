@@ -8,11 +8,13 @@ process mode. Direct sessions use TTY/DRM. Nested sessions use Winit.
 The supervisor snapshots existing Wayland sockets and waits for a new
 compositor-owned socket before launching Shell. It hosts the enabled resident
 layer-shell surfaces (bars, initially hidden Overview, Quick Settings, and
-Notifications panels) inside one shared `shell-host` process and launches static
-`wl_shm` wallpaper processes per configured output. Notifications and Quick
-Settings run as threads of the supervisor and outlive compositor restarts.
-After a restart, Quick Settings sends Night Light to the new compositor.
-Villain toggles Overview through the
+Notifications panels) inside one shared `shell-host` process. The host also
+draws one static `wl_shm` wallpaper per output, each on its own thread and
+Wayland connection, so wallpapers stay off the GPU. A wallpaper follows
+configuration reloads, and a cleared wallpaper draws black like the
+compositor background. Notifications and Quick Settings run as threads of the
+supervisor and outlive compositor restarts. After a restart, Quick Settings
+sends Night Light to the new compositor. Villain toggles Overview through the
 desktop contract. In direct sessions the Shell host also runs the native
 Polkit agent for the current logind session, so the agent restarts with the
 host.
