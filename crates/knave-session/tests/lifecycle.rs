@@ -441,13 +441,21 @@ fn send_workspace_snapshot(listener: &UnixListener) {
         DesktopQuery, DesktopRequest, DesktopResponse, WorkspaceId, WorkspaceSummary,
     };
     use std::io::{BufRead, BufReader, Write};
-    let (mut stream, _) = listener.accept().unwrap();
-    let mut request = String::new();
-    BufReader::new(&stream).read_line(&mut request).unwrap();
-    assert!(matches!(
-        serde_json::from_str(&request).unwrap(),
-        DesktopRequest::Query(DesktopQuery::Workspaces)
-    ));
+    // In-session services such as Quick Settings may reach a new compositor
+    // before the supervisor's output query; acknowledge their commands.
+    let mut stream = loop {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = String::new();
+        BufReader::new(&stream).read_line(&mut request).unwrap();
+        match serde_json::from_str(&request).unwrap() {
+            DesktopRequest::Query(DesktopQuery::Workspaces) => break stream,
+            DesktopRequest::Dispatch(_) => {
+                serde_json::to_writer(&mut stream, &DesktopResponse::Ok).unwrap();
+                writeln!(stream).unwrap();
+            }
+            other => panic!("unexpected desktop request before the output query: {other:?}"),
+        }
+    };
     let outputs: u32 = env::var("KNAVE_LIFECYCLE_TEST_OUTPUTS")
         .unwrap()
         .parse()

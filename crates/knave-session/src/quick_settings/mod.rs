@@ -6,15 +6,20 @@ mod status;
 mod system;
 mod upower;
 use knave_config::{
-    ConfigDocument,
+    Config, ConfigDocument,
     quick_settings::{NightLightConfig, QuickSettingsConfig},
 };
 use knave_desktop_api::{DesktopCommand, DesktopRequest, DesktopResponse, quick_settings::*};
-use std::{sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, RwLock},
+    thread::JoinHandle,
+    time::Duration,
+};
 pub use system::charge_helper;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    sync::{Mutex, MutexGuard, Notify},
+    sync::{Mutex, MutexGuard, Notify, oneshot},
 };
 use zbus::{Connection, fdo, interface, object_server::SignalEmitter};
 struct Model {
@@ -87,13 +92,23 @@ fn minute() -> u16 {
     let t = unsafe { out.assume_init() };
     (t.tm_hour * 60 + t.tm_min) as u16
 }
+/// The running compositor's control socket. The session moves it when a
+/// restarted compositor takes a new display.
+static DESKTOP_SOCKET: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+fn desktop_socket() -> Result<PathBuf, String> {
+    DESKTOP_SOCKET
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or_else(|| "the compositor is not running".to_owned())
+}
+
 async fn desktop(command: DesktopCommand) -> Result<(), String> {
     let work = async {
-        let mut stream = tokio::net::UnixStream::connect(
-            knave_desktop_api::socket_path().map_err(|e| e.to_string())?,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        let mut stream = tokio::net::UnixStream::connect(desktop_socket()?)
+            .await
+            .map_err(|e| e.to_string())?;
         let mut bytes =
             serde_json::to_vec(&DesktopRequest::Dispatch(command)).map_err(|e| e.to_string())?;
         bytes.push(b'\n');
@@ -469,68 +484,195 @@ impl Service {
     #[zbus(signal, name = "Changed")]
     async fn changed_signal(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
-pub fn run() -> Result<(), String> {
-    let doc = ConfigDocument::for_startup().map_err(|e| e.to_string())?;
-    let config = doc.config();
-    let settings = config.quick_settings.clone();
-    let snapshot = QuickSettingsSnapshot {
-        light: config.appearance.theme == knave_config::Theme::Light,
-        high_contrast: config.portal.high_contrast,
-        ..Default::default()
-    };
-    let service = Service {
-        model: Arc::new(Mutex::new(Model {
-            snapshot,
-            settings,
-            night_synced: false,
-        })),
-        work: Work::default(),
-        feedback: Default::default(),
-    };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    runtime.block_on(async move{
-    let connection=zbus::connection::Builder::session().map_err(|e|e.to_string())?.serve_at(OBJECT_PATH,service).map_err(|e|e.to_string())?.build().await.map_err(|e|e.to_string())?;
-    connection.request_name_with_flags(BUS_NAME,zbus::fdo::RequestNameFlags::DoNotQueue.into()).await.map_err(|e|e.to_string())?;
-    let interface=connection.object_server().interface::<_,Service>(OBJECT_PATH).await.map_err(|e|e.to_string())?;
-    let s=interface.get().await;
-    if std::env::var_os("KNAVE_LOGIND_LOCK").as_deref()==Some(std::ffi::OsStr::new("1")){
-        tokio::spawn(sleep::monitor());
-    }
-    let _watch=tokio::spawn(config_watch::run(connection.clone()));
-    let network=status::Source::Network.listen(&s,&connection);
-    let audio=status::Source::Audio.listen(&s,&connection);
-    tokio::pin!(network,audio);
-    let (mut net_active,mut audio_active)=(true,true);
-    let mut term=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|e|e.to_string())?;
-    {
-        let _startup = s.work.operation.lock().await;
-        if let Err(e)=s.night().await{s.model.lock().await.snapshot.errors=vec![e]}
-    }
-    loop {
-        let m=s.model.lock().await;let open=m.snapshot.open;let scheduled=m.settings.night_light.enabled&&m.settings.night_light.start.is_some();drop(m);
-        // No hidden hardware polling. An open panel samples external CLI/sysfs changes.
-        let delay=if open{Some(Duration::from_secs(3))}else if scheduled{Some(Duration::from_secs(60))}else{None};
-        tokio::select!{_=&mut network,if net_active=>net_active=false,_=&mut audio,if audio_active=>audio_active=false,_=term.recv()=>break,_=tokio::signal::ctrl_c()=>break,_=s.work.wake.notified()=>{},_=async{if let Some(d)=delay{tokio::time::sleep(d).await}else{std::future::pending::<()>().await}}=>{
-            let work=async {
-             if let Ok(_permit)=s.work.operation.try_lock(){
-                if open {
-                    match s.work.poll(s.refresh()).await {
-                        None => return,
-                        Some(Err(e)) => s.model.lock().await.snapshot.errors=vec![e],
-                        Some(Ok(())) => {}
+/// Quick Settings, served on a session thread for the session's lifetime.
+pub(crate) struct QuickSettingsService {
+    stop: Option<oneshot::Sender<()>>,
+    compositor: Arc<Notify>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl QuickSettingsService {
+    pub(crate) fn start(
+        config: &Config,
+        desktop_socket: PathBuf,
+        logind_lock: bool,
+    ) -> Result<Self, String> {
+        *DESKTOP_SOCKET.write().unwrap_or_else(|e| e.into_inner()) = Some(desktop_socket);
+        let service = Service {
+            model: Arc::new(Mutex::new(Model {
+                snapshot: QuickSettingsSnapshot {
+                    light: config.appearance.theme == knave_config::Theme::Light,
+                    high_contrast: config.portal.high_contrast,
+                    ..Default::default()
+                },
+                settings: config.quick_settings.clone(),
+                night_synced: false,
+            })),
+            work: Work::default(),
+            feedback: Default::default(),
+        };
+        let (stop, stopped) = oneshot::channel();
+        let compositor = Arc::new(Notify::new());
+        let restarted = Arc::clone(&compositor);
+        let (ready, result) = std::sync::mpsc::sync_channel(1);
+        let thread = std::thread::Builder::new()
+            .name("knave-quick-settings".into())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(e) => {
+                        let _ = ready.send(Err(e.to_string()));
+                        return;
+                    }
+                };
+                let result =
+                    runtime.block_on(serve(service, logind_lock, stopped, restarted, &ready));
+                if let Err(error) = result {
+                    // After startup, the receiver is gone and the error is only logged.
+                    if ready.send(Err(error.clone())).is_err() {
+                        eprintln!("knave-session: quick settings stopped: {error}");
                     }
                 }
-                if let Err(e)=s.night().await{s.model.lock().await.snapshot.errors=vec![e]}
-                let _=s.changed(&connection).await;
-             }
-            };
-            tokio::select!{_=term.recv()=>break,_=work=>{}}
-        }}
-    }Ok(())
- })
+                runtime.shutdown_timeout(Duration::from_secs(1));
+            })
+            .map_err(|e| e.to_string())?;
+        let mut handle = Self {
+            stop: Some(stop),
+            compositor,
+            thread: Some(thread),
+        };
+        match result.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => Ok(handle),
+            Ok(Err(error)) => Err(error),
+            Err(_) => {
+                handle.stop.take().map(|stop| stop.send(()));
+                Err("quick settings startup timed out".into())
+            }
+        }
+    }
+
+    /// A restarted compositor starts without the Night Light transform.
+    pub(crate) fn compositor_started(&self, desktop_socket: PathBuf) {
+        *DESKTOP_SOCKET.write().unwrap_or_else(|e| e.into_inner()) = Some(desktop_socket);
+        self.compositor.notify_one();
+    }
+}
+
+impl Drop for QuickSettingsService {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+async fn serve(
+    service: Service,
+    logind_lock: bool,
+    stopped: oneshot::Receiver<()>,
+    compositor: Arc<Notify>,
+    ready: &std::sync::mpsc::SyncSender<Result<(), String>>,
+) -> Result<(), String> {
+    let connection = zbus::connection::Builder::session()
+        .map_err(|e| e.to_string())?
+        .serve_at(OBJECT_PATH, service)
+        .map_err(|e| e.to_string())?
+        .build()
+        .await
+        .map_err(|e| e.to_string())?;
+    connection
+        .request_name_with_flags(BUS_NAME, zbus::fdo::RequestNameFlags::DoNotQueue.into())
+        .await
+        .map_err(|e| e.to_string())?;
+    let interface = connection
+        .object_server()
+        .interface::<_, Service>(OBJECT_PATH)
+        .await
+        .map_err(|e| e.to_string())?;
+    let s = interface.get().await;
+    let _sleep = logind_lock.then(|| AbortOnDrop(tokio::spawn(sleep::monitor())));
+    let _watch = AbortOnDrop(tokio::spawn(config_watch::run(connection.clone())));
+    let network = status::Source::Network.listen(&s, &connection);
+    let audio = status::Source::Audio.listen(&s, &connection);
+    tokio::pin!(network, audio, stopped);
+    let (mut net_active, mut audio_active) = (true, true);
+    // Owning the name is readiness; the session must not wait on the compositor.
+    let _ = ready.send(Ok(()));
+    {
+        let _startup = s.work.operation.lock().await;
+        if let Err(e) = s.night().await {
+            s.model.lock().await.snapshot.errors = vec![e]
+        }
+    }
+    loop {
+        let m = s.model.lock().await;
+        let open = m.snapshot.open;
+        let scheduled = m.settings.night_light.enabled && m.settings.night_light.start.is_some();
+        drop(m);
+        // No hidden hardware polling. An open panel samples external CLI/sysfs changes.
+        let delay = if open {
+            Some(Duration::from_secs(3))
+        } else if scheduled {
+            Some(Duration::from_secs(60))
+        } else {
+            None
+        };
+        tokio::select! {
+            _ = &mut network, if net_active => net_active = false,
+            _ = &mut audio, if audio_active => audio_active = false,
+            _ = &mut stopped => break,
+            _ = s.work.wake.notified() => {},
+            _ = compositor.notified() => {
+                let _permit = s.work.operation.lock().await;
+                s.model.lock().await.night_synced = false;
+                if let Err(e) = s.night().await {
+                    s.model.lock().await.snapshot.errors = vec![e]
+                }
+                let _ = s.changed(&connection).await;
+            }
+            _ = async {
+                if let Some(d) = delay {
+                    tokio::time::sleep(d).await
+                } else {
+                    std::future::pending::<()>().await
+                }
+            } => {
+                let work = async {
+                    if let Ok(_permit) = s.work.operation.try_lock() {
+                        if open {
+                            match s.work.poll(s.refresh()).await {
+                                None => return,
+                                Some(Err(e)) => s.model.lock().await.snapshot.errors = vec![e],
+                                Some(Ok(())) => {}
+                            }
+                        }
+                        if let Err(e) = s.night().await {
+                            s.model.lock().await.snapshot.errors = vec![e]
+                        }
+                        let _ = s.changed(&connection).await;
+                    }
+                };
+                tokio::select! { _ = &mut stopped => break, _ = work => {} }
+            }
+        }
+    }
+    // Release the name now so a later session instance can claim it.
+    let _ = connection.release_name(BUS_NAME).await;
+    Ok(())
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[cfg(test)]
