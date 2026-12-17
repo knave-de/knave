@@ -58,6 +58,7 @@ fn run(path: Option<&str>, fit: ImageFit, output: OutputTarget) -> Result<(), St
             path: startup_path,
             fit,
             worker: None,
+            stale: false,
         },
         output,
     )
@@ -134,6 +135,22 @@ struct Wallpaper {
     path: Option<PathBuf>,
     fit: ImageFit,
     worker: Option<ReloadWorker>,
+    // The host drains updates before asking whether to redraw, so an applied
+    // update must stay visible here until it is rendered.
+    stale: bool,
+}
+
+impl Wallpaper {
+    fn apply(&mut self, update: ReloadUpdate) {
+        match update {
+            ReloadUpdate::Image { fit, path } => {
+                self.fit = fit;
+                self.path = path;
+            }
+            ReloadUpdate::FitChange { fit } => self.fit = fit,
+        }
+        self.stale = true;
+    }
 }
 
 impl ShmLayerApp for Wallpaper {
@@ -153,22 +170,18 @@ impl ShmLayerApp for Wallpaper {
     }
 
     fn update(&mut self) {
-        match self.worker.as_ref().and_then(ReloadWorker::take_update) {
-            Some(ReloadUpdate::Image { fit, path }) => {
-                self.fit = fit;
-                self.path = path;
-            }
-            Some(ReloadUpdate::FitChange { fit }) => self.fit = fit,
-            None => {}
+        if let Some(update) = self.worker.as_ref().and_then(ReloadWorker::take_update) {
+            self.apply(update);
         }
     }
 
     fn needs_redraw(&self) -> bool {
-        self.worker.as_ref().is_some_and(ReloadWorker::pending)
+        self.stale || self.worker.as_ref().is_some_and(ReloadWorker::pending)
     }
 
     fn render(&mut self, width: u32, height: u32, pixels: &mut [u8]) {
         self.update();
+        self.stale = false;
         if let Some(path) = &self.path {
             if let Err(error) = render_png_xrgb8888(path, self.fit, width, height, pixels) {
                 eprintln!(
@@ -419,6 +432,24 @@ mod tests {
                 .unwrap();
         }
         bytes
+    }
+
+    #[test]
+    fn an_applied_reload_stays_pending_until_rendered() {
+        let mut wallpaper = Wallpaper {
+            path: None,
+            fit: ImageFit::Cover,
+            worker: None,
+            stale: false,
+        };
+        assert!(!wallpaper.needs_redraw());
+        wallpaper.apply(ReloadUpdate::FitChange {
+            fit: ImageFit::Contain,
+        });
+        assert!(wallpaper.needs_redraw());
+        let mut pixels = vec![0; 4 * 4 * 4];
+        wallpaper.render(4, 4, &mut pixels);
+        assert!(!wallpaper.needs_redraw());
     }
 
     #[test]
