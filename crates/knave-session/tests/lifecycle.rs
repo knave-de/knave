@@ -133,7 +133,6 @@ fn start_fixture_with_config(
             .unwrap(),
     );
     wait_until(|| root.join("shells").exists());
-    wait_until(|| root.join("polkit-agent-started").exists());
     wait_until(|| root.join("host-started").exists());
     wait_until(|| root.join("host-args").exists());
     Fixture {
@@ -183,7 +182,6 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool, seconda
                 .parse::<i32>()
                 .ok()
         };
-        let agent = pid("polkit-agent").unwrap();
         let host_args = fs::read_to_string(root.join("host-args")).unwrap();
         assert_eq!(
             host_args
@@ -203,7 +201,6 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool, seconda
             }
         }
         assert!(fixture.session.0.try_wait().unwrap().is_none());
-        assert_eq!(pid("polkit-agent"), Some(agent));
     }
     fs::write(root.join("quit"), "").unwrap();
     assert_eq!(fixture.session.wait().success(), success);
@@ -215,6 +212,13 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool, seconda
             .split_whitespace()
             .any(|arg| arg == "bar-secondary"),
         secondary
+    );
+    // Direct sessions host the Polkit agent, so it restarts with the host.
+    assert!(
+        host_args
+            .split_whitespace()
+            .any(|arg| arg == "polkit-agent"),
+        "host roles lack the Polkit agent: {host_args}"
     );
     for pid in recorded_pids(&root, "shells") {
         assert!(
@@ -391,11 +395,9 @@ fn component() {
     if let Some(display) = shell {
         let role = env::var("KNAVE_LIFECYCLE_TEST_ROLE").unwrap();
         let args = env::var("KNAVE_LIFECYCLE_TEST_ARGS").unwrap_or_default();
-        if matches!(role.as_str(), "polkit-agent" | "host") {
-            fs::write(root.join(format!("{role}-started")), pid.to_string()).unwrap();
-            if role == "host" {
-                fs::write(root.join("host-args"), args).unwrap();
-            }
+        if role == "host" {
+            fs::write(root.join("host-started"), pid.to_string()).unwrap();
+            fs::write(root.join("host-args"), args).unwrap();
         }
         fs::write(root.join(display).with_extension("ready"), "").unwrap();
         thread::sleep(Duration::from_secs(15));

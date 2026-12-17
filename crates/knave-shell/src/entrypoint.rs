@@ -20,7 +20,7 @@ fn configured_theme() -> Result<knave_ui::toolkit::Theme, String> {
 }
 
 fn usage() -> &'static str {
-    "usage: knave --internal shell [--check] [bar|bar-secondary|overview|quick-settings|notifications|host <roles...>|portal-picker|shortcut-assignment|background-permission|polkit-agent|polkit-cache]"
+    "usage: knave --internal shell [--check] [bar|bar-secondary|overview|quick-settings|notifications|host <roles...>|portal-picker|shortcut-assignment|background-permission|polkit-cache]"
 }
 
 fn check(role: ShellRole) {
@@ -66,15 +66,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 }
                 HostRole::QuickSettings => crate::quick_settings::host_surface(theme),
                 HostRole::Notifications => crate::notifications::host_surface(theme),
+                HostRole::PolkitAgent => crate::polkit::host_surface(theme),
             })
             .collect();
         return knave_wayland::run_host(surfaces, theme).map_err(|error| error.to_string());
     }
     if args.iter().map(String::as_str).eq(["polkit-cache"]) {
         return crate::polkit::cache_status();
-    }
-    if args.iter().map(String::as_str).eq(["polkit-agent"]) {
-        return crate::polkit::run_with_theme(configured_theme()?);
     }
     if args.iter().map(String::as_str).eq(["quick-settings"]) {
         return crate::quick_settings::run_with_theme(configured_theme()?);
@@ -217,12 +215,13 @@ enum HostRole {
     Overview,
     QuickSettings,
     Notifications,
+    PolkitAgent,
 }
 
 fn parse_host_roles(args: &[String]) -> Result<Vec<HostRole>, String> {
     if args.is_empty() {
         return Err(
-            "usage: knave --internal shell host [bar|bar-secondary|overview|quick-settings|notifications]..."
+            "usage: knave --internal shell host [bar|bar-secondary|overview|quick-settings|notifications|polkit-agent]..."
                 .into(),
         );
     }
@@ -234,6 +233,7 @@ fn parse_host_roles(args: &[String]) -> Result<Vec<HostRole>, String> {
             "overview" => HostRole::Overview,
             "quick-settings" => HostRole::QuickSettings,
             "notifications" => HostRole::Notifications,
+            "polkit-agent" => HostRole::PolkitAgent,
             other => return Err(format!("unknown shell host role: {other}")),
         };
         if roles.contains(&role) {
@@ -256,6 +256,7 @@ mod tests {
             "bar",
             "bar-secondary",
             "overview",
+            "polkit-agent",
         ]
         .into_iter()
         .map(str::to_owned)
@@ -268,6 +269,7 @@ mod tests {
                 HostRole::Bar,
                 HostRole::BarSecondary,
                 HostRole::Overview,
+                HostRole::PolkitAgent,
             ]
         );
         assert!(parse_host_roles(&[]).is_err());
