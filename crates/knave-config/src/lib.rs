@@ -187,8 +187,12 @@ impl Default for KeyboardConfig {
 pub struct CompositorInputConfig {
     #[serde(default = "default_true")]
     pub tap_to_click: bool,
+    /// Natural (content-follows-fingers) scrolling for touchpads.
     #[serde(default = "default_true")]
-    pub natural_scroll: bool,
+    pub touchpad_natural_scroll: bool,
+    /// Natural scrolling for mice, trackballs, and pointing sticks.
+    #[serde(default)]
+    pub mouse_natural_scroll: bool,
     /// Move keyboard focus to the window under the pointer while it moves.
     /// `false` keeps focus on click only.
     #[serde(default = "default_true")]
@@ -205,7 +209,8 @@ impl Default for CompositorInputConfig {
     fn default() -> Self {
         Self {
             tap_to_click: true,
-            natural_scroll: true,
+            touchpad_natural_scroll: true,
+            mouse_natural_scroll: false,
             focus_follows_mouse: true,
             allow_virtual_keyboard: true,
             allow_virtual_pointer: true,
@@ -1289,7 +1294,9 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
         Item::Table({
             let mut input = Table::new();
             input["tap_to_click"] = value(config.compositor.input.tap_to_click);
-            input["natural_scroll"] = value(config.compositor.input.natural_scroll);
+            input["touchpad_natural_scroll"] =
+                value(config.compositor.input.touchpad_natural_scroll);
+            input["mouse_natural_scroll"] = value(config.compositor.input.mouse_natural_scroll);
             input["focus_follows_mouse"] = value(config.compositor.input.focus_follows_mouse);
             input["allow_virtual_keyboard"] = value(config.compositor.input.allow_virtual_keyboard);
             input["allow_virtual_pointer"] = value(config.compositor.input.allow_virtual_pointer);
