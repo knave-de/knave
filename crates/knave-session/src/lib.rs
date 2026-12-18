@@ -569,19 +569,6 @@ fn spawn_shells(
         .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
     let start_polkit = polkit_session(&config.session.backend, inherited_display);
     let mut shells = Vec::new();
-    if start_polkit {
-        match spawn_shell(
-            config,
-            "polkit-agent",
-            display,
-            executable,
-            profile,
-            gtk_config_dirs,
-        ) {
-            Ok(shell) => shells.push(shell),
-            Err(error) => return Err(cleanup_shell_startup(shells, error)),
-        }
-    }
     let panel = config.shell.start_bar || config.shell.start_overview_service;
     if panel || start_polkit {
         match spawn_shell(
@@ -611,6 +598,10 @@ fn spawn_shells(
     }
     if config.shell.start_overview_service {
         host_roles.push("overview");
+    }
+    // The agent shares the host's process and GPU context; it restarts with it.
+    if start_polkit {
+        host_roles.push("polkit-agent");
     }
     if !host_roles.is_empty() {
         match spawn_shell_host(
