@@ -539,17 +539,20 @@ impl QuickSettingsService {
                 runtime.shutdown_timeout(Duration::from_secs(1));
             })
             .map_err(|e| e.to_string())?;
-        let mut handle = Self {
+        let handle = Self {
             stop: Some(stop),
             compositor,
             thread: Some(thread),
         };
+        // Early failures, such as another owner of the bus name, are returned.
+        // A slow bus under memory pressure is not a failure: the service keeps
+        // starting and logs any later error itself.
         match result.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(())) => Ok(handle),
             Ok(Err(error)) => Err(error),
             Err(_) => {
-                handle.stop.take().map(|stop| stop.send(()));
-                Err("quick settings startup timed out".into())
+                eprintln!("knave-session: quick settings is still starting");
+                Ok(handle)
             }
         }
     }
