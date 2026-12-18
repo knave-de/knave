@@ -13,7 +13,8 @@ use crate::keybinds::KeybindRegistry;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InputConfig {
     pub tap_to_click: bool,
-    pub natural_scroll: bool,
+    pub touchpad_natural_scroll: bool,
+    pub mouse_natural_scroll: bool,
     pub focus_follows_mouse: bool,
     pub allow_virtual_keyboard: bool,
     pub allow_virtual_pointer: bool,
@@ -23,7 +24,8 @@ impl Default for InputConfig {
     fn default() -> Self {
         Self {
             tap_to_click: true,
-            natural_scroll: true,
+            touchpad_natural_scroll: true,
+            mouse_natural_scroll: false,
             focus_follows_mouse: true,
             allow_virtual_keyboard: true,
             allow_virtual_pointer: true,
@@ -253,7 +255,8 @@ impl RuntimeConfig {
             keyboard: compositor.keyboard.clone(),
             input: InputConfig {
                 tap_to_click: compositor.input.tap_to_click,
-                natural_scroll: compositor.input.natural_scroll,
+                touchpad_natural_scroll: compositor.input.touchpad_natural_scroll,
+                mouse_natural_scroll: compositor.input.mouse_natural_scroll,
                 focus_follows_mouse: compositor.input.focus_follows_mouse,
                 allow_virtual_keyboard: compositor.input.allow_virtual_keyboard,
                 allow_virtual_pointer: compositor.input.allow_virtual_pointer,
@@ -374,7 +377,8 @@ mod tests {
     #[test]
     fn defaults_are_wayland_native_and_touchpad_friendly() {
         assert!(InputConfig::default().tap_to_click);
-        assert!(InputConfig::default().natural_scroll);
+        assert!(InputConfig::default().touchpad_natural_scroll);
+        assert!(!InputConfig::default().mouse_natural_scroll);
         assert!(InputConfig::default().focus_follows_mouse);
         assert!(InputConfig::default().allow_virtual_keyboard);
         assert_eq!(default_environment()["XDG_SESSION_TYPE"], "wayland");
@@ -441,12 +445,13 @@ mod tests {
         let path = directory.join("config.toml");
         fs::write(
             &path,
-            "[compositor]\nmodkey = \"Alt\"\nfocus_cycle_order = \"mru\"\n[compositor.input]\ntap_to_click = false\nnatural_scroll = false\nfocus_follows_mouse = false\nallow_virtual_keyboard = false\n",
+            "[compositor]\nmodkey = \"Alt\"\nfocus_cycle_order = \"mru\"\n[compositor.input]\ntap_to_click = false\ntouchpad_natural_scroll = false\nmouse_natural_scroll = true\nfocus_follows_mouse = false\nallow_virtual_keyboard = false\n",
         )
         .unwrap();
         let current = RuntimeConfig::load_from(path.clone()).unwrap();
         assert!(!current.input.tap_to_click);
-        assert!(!current.input.natural_scroll);
+        assert!(!current.input.touchpad_natural_scroll);
+        assert!(current.input.mouse_natural_scroll);
         assert!(!current.input.focus_follows_mouse);
         assert!(!current.input.allow_virtual_keyboard);
         assert_eq!(
@@ -488,7 +493,7 @@ mod tests {
 modkey = "Alt"
 [compositor.input]
 tap_to_click = false
-natural_scroll = false
+touchpad_natural_scroll = false
 [[compositor.bind]]
 keys = "MOD+Q"
 dispatch = "close"
@@ -498,7 +503,8 @@ dispatch = "close"
 
         let config = RuntimeConfig::load_from(path).unwrap();
         assert!(!config.input.tap_to_click);
-        assert!(!config.input.natural_scroll);
+        assert!(!config.input.touchpad_natural_scroll);
+        assert!(!config.input.mouse_natural_scroll);
         fs::remove_dir_all(directory).unwrap();
     }
 
