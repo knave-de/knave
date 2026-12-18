@@ -32,11 +32,15 @@ mod graphics;
 mod gtk_settings;
 mod wallpaper_assignment;
 
-const SOCKET_WAIT: Duration = Duration::from_secs(10);
+// Villain can take many seconds to load and initialize the GPU on a cold disk or
+// under memory pressure. Startup waits as long as it is alive, up to this limit
+// for a hung compositor, and says so once it is slower than usual.
+const COMPOSITOR_START_LIMIT: Duration = Duration::from_secs(120);
+const SLOW_START_NOTICE: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const MAX_RESTARTS: u32 = 3;
-const XWAYLAND_WAIT: Duration = Duration::from_secs(5);
+const XWAYLAND_WAIT: Duration = Duration::from_secs(60);
 
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -158,7 +162,7 @@ fn supervise(
     let xwayland_display = if config.session.startup.is_empty() {
         None
     } else {
-        wait_for_xwayland_display(&runtime, &display.name)
+        wait_for_xwayland_display(&runtime, &display.name, &mut compositor)
     };
     let mut startup_commands = start_startup_commands(
         &config.session.startup,
@@ -250,7 +254,7 @@ fn supervise(
             let xwayland_display = if config.session.startup.is_empty() {
                 None
             } else {
-                wait_for_xwayland_display(&runtime, &display.name)
+                wait_for_xwayland_display(&runtime, &display.name, &mut compositor)
             };
             startup_commands = start_startup_commands(
                 &config.session.startup,
@@ -372,10 +376,24 @@ impl SessionDisplay {
     }
 }
 
-fn wait_for_xwayland_display(runtime: &Path, wayland_display: &str) -> Option<String> {
-    let deadline = Instant::now() + XWAYLAND_WAIT;
+fn wait_for_xwayland_display(
+    runtime: &Path,
+    wayland_display: &str,
+    compositor: &mut Child,
+) -> Option<String> {
+    let started = Instant::now();
+    let deadline = started + XWAYLAND_WAIT;
+    let mut noticed = false;
     let socket = socket_path_for_display(runtime.as_os_str(), OsStr::new(wayland_display));
     loop {
+        // The supervision loop reports a dead compositor; startup commands need not wait.
+        if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) || !matches!(compositor.try_wait(), Ok(None)) {
+            return None;
+        }
+        if !noticed && started.elapsed() >= SLOW_START_NOTICE {
+            noticed = true;
+            eprintln!("knave-session: still waiting for XWayland");
+        }
         if let Ok(mut client) = DesktopClient::connect_to_path(&socket) {
             match client.request(&DesktopRequest::Query(DesktopQuery::XWaylandStatus)) {
                 Ok(DesktopResponse::XWaylandStatus(XWaylandStatus::Available { display })) => {
@@ -827,7 +845,9 @@ fn wait_for_display(
     before: &DisplaySockets,
     compositor: &mut Child,
 ) -> Result<SessionDisplay, SessionError> {
-    let deadline = Instant::now() + SOCKET_WAIT;
+    let started = Instant::now();
+    let deadline = started + COMPOSITOR_START_LIMIT;
+    let mut noticed = false;
     let mut discovery_error = None;
     loop {
         if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
@@ -848,6 +868,10 @@ fn wait_for_display(
         if Instant::now() >= deadline {
             return Err(discovery_error
                 .unwrap_or_else(|| SessionError::SocketTimeout(runtime.to_path_buf())));
+        }
+        if !noticed && started.elapsed() >= SLOW_START_NOTICE {
+            noticed = true;
+            eprintln!("knave-session: still waiting for villain to start");
         }
         let current = wayland_sockets(runtime)?;
         for (display, socket) in current {
