@@ -26,11 +26,11 @@ use knave_desktop_api::{
 };
 use thiserror::Error;
 
-use crate::wallpaper_assignment::AssignmentSlot;
+use crate::config_reload::ReloadSubscription;
 
+mod config_reload;
 mod graphics;
 mod gtk_settings;
-mod wallpaper_assignment;
 
 const SOCKET_WAIT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -128,12 +128,8 @@ fn supervise(
     };
 
     let mut restarts = RestartBudget::default();
-    let slot = Arc::new(AssignmentSlot::new(
-        executable.to_owned(),
-        Some(settings.profile().to_owned()),
-        Some(settings.gtk_config_dirs().to_owned()),
-    ));
-    let _slot_guard = SlotGuard(Arc::clone(&slot));
+    let reloads = Arc::new(ReloadSubscription::default());
+    let _reload_guard = ReloadGuard(Arc::clone(&reloads));
     let (mut compositor, mut display, mut shells) = start_components(
         &config,
         &runtime,
@@ -143,19 +139,10 @@ fn supervise(
         graphics,
     )?;
     let mut started = Instant::now();
-    if let Err(error) = slot.reset(&config, &display) {
-        shells.extend(slot.take_for_shutdown());
-        stop_components(shells, Vec::new(), Some(compositor));
-        return Err(error);
-    }
-    slot.retarget(&display);
+    reloads.retarget(&display.name);
     let quick_settings = start_quick_settings(&config, &runtime, &display);
-    let _assignment = wallpaper_assignment::thread(
-        config.clone(),
-        runtime.clone(),
-        slot.clone(),
-        settings.reloader(),
-    );
+    let _reload_thread =
+        config_reload::thread(runtime.clone(), reloads.clone(), settings.reloader());
     let xwayland_display = if config.session.startup.is_empty() {
         None
     } else {
@@ -176,7 +163,6 @@ fn supervise(
     }
     loop {
         if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
-            shells.extend(slot.take_for_shutdown());
             stop_components(shells, startup_commands, Some(compositor));
             return Ok(());
         }
@@ -184,7 +170,6 @@ fn supervise(
         let status = match compositor.try_wait() {
             Ok(status) => status,
             Err(error) => {
-                shells.extend(slot.take_for_shutdown());
                 stop_components(shells, startup_commands, Some(compositor));
                 return Err(SessionError::Process(format!(
                     "villain wait failed: {error}"
@@ -202,7 +187,6 @@ fn supervise(
                 Err(e) => e.kind() != io::ErrorKind::NotFound,
             };
             if status.success() || locked {
-                shells.extend(slot.take_for_shutdown());
                 stop_components(shells, startup_commands, None);
                 if !status.success() {
                     return Err(SessionError::EarlyExit {
@@ -212,20 +196,15 @@ fn supervise(
                 }
                 return Ok(());
             }
-            // The wallpaper surface belongs to the dead compositor; hand it
-            // back to the reaper before any restart attempt.
-            shells.extend(slot.take_children());
             stop_components(shells, startup_commands, None);
             let Some(delay) = restarts.next(config.session.restart_on_failure, started.elapsed())
             else {
-                slot.shutdown();
                 return Err(SessionError::EarlyExit {
                     component: "villain".into(),
                     status,
                 });
             };
             if wait_restart_delay(delay) {
-                slot.shutdown();
                 return Ok(());
             }
             let (new_compositor, new_display, new_shells) = start_components(
@@ -235,21 +214,15 @@ fn supervise(
                 profile,
                 gtk_config_dirs,
                 graphics,
-            )
-            .inspect_err(|_| slot.shutdown())?;
+            )?;
             compositor = new_compositor;
             started = Instant::now();
             display = new_display;
             shells = new_shells;
-            // The assignment subscription follows the possibly new display.
-            slot.retarget(&display);
+            // The reload subscription follows the possibly new display.
+            reloads.retarget(&display.name);
             if let Some(service) = &quick_settings {
                 service.compositor_started(desktop_socket(&runtime, &display));
-            }
-            if let Err(error) = slot.reset(&config, &display) {
-                shells.extend(slot.take_for_shutdown());
-                stop_components(shells, Vec::new(), Some(compositor));
-                return Err(error);
             }
             let xwayland_display = if config.session.startup.is_empty() {
                 None
@@ -271,14 +244,13 @@ fn supervise(
         for shell in &mut shells {
             shell.poll(restart);
         }
-        slot.poll(restart);
         thread::sleep(POLL_INTERVAL);
     }
 }
 
-struct SlotGuard(Arc<AssignmentSlot>);
+struct ReloadGuard(Arc<ReloadSubscription>);
 
-impl Drop for SlotGuard {
+impl Drop for ReloadGuard {
     fn drop(&mut self) {
         self.0.shutdown();
     }
@@ -590,6 +562,11 @@ fn spawn_shells(
     if config.shell.start_overview_service {
         host_roles.push("overview");
     }
+    // Each wallpaper runs on its own host thread and follows config reloads.
+    host_roles.push("wallpaper");
+    if has_secondary {
+        host_roles.push("wallpaper-secondary");
+    }
     // The agent shares the host's process and GPU context; it restarts with it.
     if start_polkit {
         host_roles.push("polkit-agent");
@@ -608,8 +585,6 @@ fn spawn_shells(
             Err(error) => return Err(cleanup_shell_startup(shells, error)),
         }
     }
-    // The wallpaper child lives in the assignment slot; the assignment
-    // thread and reload events manage it after startup.
     Ok(shells)
 }
 
@@ -653,29 +628,6 @@ fn polkit_session(backend: &SessionBackend, inherited_display: bool) -> bool {
 fn cleanup_shell_startup(mut shells: Vec<ManagedChild>, error: SessionError) -> SessionError {
     terminate_children(&mut shells);
     error
-}
-
-pub(crate) fn spawn_shell(
-    config: &Config,
-    role: &'static str,
-    display: &str,
-    executable: &Path,
-    profile: Option<&Path>,
-    gtk_config_dirs: Option<&OsStr>,
-) -> Result<ManagedChild, SessionError> {
-    let mut command = shell_command(config, role, display, executable, profile, gtk_config_dirs);
-    let child = spawn_with_brief_retry(&mut command).map_err(|source| SessionError::Spawn {
-        component: format!("knave-shell {role}"),
-        source,
-    })?;
-    Ok(ManagedChild {
-        role,
-        command,
-        child: Some(child),
-        started: Instant::now(),
-        budget: RestartBudget::default(),
-        retry_at: None,
-    })
 }
 
 fn spawn_shell_host(
@@ -742,18 +694,6 @@ fn shell_command(
         )
         .env("XDG_CURRENT_DESKTOP", "Knave:Villain")
         .env("XDG_SESSION_DESKTOP", "knave");
-    if matches!(role, "wallpaper" | "wallpaper-secondary") {
-        command
-            .arg(
-                config
-                    .shell
-                    .wallpaper
-                    .image
-                    .as_deref()
-                    .expect("configured wallpaper"),
-            )
-            .arg(config.shell.wallpaper.fit.as_str());
-    }
     if role == "overview" {
         command.env("KNAVE_OVERVIEW_SERVICE", "1");
     }

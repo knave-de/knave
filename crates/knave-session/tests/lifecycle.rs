@@ -213,6 +213,10 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool, seconda
             .any(|arg| arg == "bar-secondary"),
         secondary
     );
+    // Wallpapers run inside the host, one per output.
+    let roles: Vec<_> = host_args.split_whitespace().collect();
+    assert!(roles.contains(&"wallpaper"), "{host_args}");
+    assert_eq!(roles.contains(&"wallpaper-secondary"), secondary);
     // Direct sessions host the Polkit agent, so it restarts with the host.
     assert!(
         host_args
