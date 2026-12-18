@@ -15,6 +15,7 @@ use smithay::{
     },
     utils::{Logical, Rectangle},
     wayland::{
+        compositor,
         selection::{
             SelectionTarget,
             data_device::{
@@ -26,7 +27,7 @@ use smithay::{
                 request_primary_client_selection, set_primary_selection,
             },
         },
-        xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+        xwayland_shell::{XWaylandShellCachedState, XWaylandShellHandler, XWaylandShellState},
     },
     xwayland::{
         X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
@@ -207,9 +208,19 @@ impl XWaylandShellHandler for Villain {
     fn surface_associated(
         &mut self,
         _xwm: XwmId,
-        _surface: smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+        surface: smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
         window: X11Surface,
     ) {
+        // Smithay keeps the pending serial after commit, and its pre-commit
+        // hook then adds a destruction hook on every later commit of this
+        // surface. Clearing the consumed serial keeps that list bounded.
+        compositor::with_states(&surface, |states| {
+            states
+                .cached_state
+                .get::<XWaylandShellCachedState>()
+                .pending()
+                .serial = None;
+        });
         if let Some(window) = self.window_for_x11_surface(&window) {
             window.on_commit();
             // X11 focus can be selected before XWayland creates its wl_surface.
