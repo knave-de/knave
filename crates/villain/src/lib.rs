@@ -17,6 +17,7 @@ mod frame_clock;
 mod gesture_test;
 mod gestures;
 mod handlers;
+mod heap;
 mod idle;
 mod input_devices;
 mod ipc;

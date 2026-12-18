@@ -224,7 +224,8 @@ pub fn init(
     let egl = unsafe { EGLDisplay::new(gbm.clone())? };
     let context = EGLContext::new(&egl)?;
     tracing::info!(gpu = %path.display(), "initializing GLES renderer");
-    let renderer = unsafe { GlesRenderer::new(context)? };
+    let mut renderer = unsafe { GlesRenderer::new(context)? };
+    crate::render::release_shader_compiler(&mut renderer);
     // Advertise GPU-buffer import to EGL clients such as Kitty.
     use smithay::{backend::renderer::ImportDma, wayland::dmabuf::DmabufFeedbackBuilder};
     let feedback = DmabufFeedbackBuilder::new(device_id, renderer.dmabuf_formats()).build()?;

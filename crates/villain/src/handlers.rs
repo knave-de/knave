@@ -707,6 +707,7 @@ impl XdgShellHandler for Villain {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         self.remove_window(&surface);
+        self.schedule_heap_trim();
     }
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {

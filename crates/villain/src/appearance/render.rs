@@ -1104,6 +1104,7 @@ impl EffectsRenderer {
                 ],
             )?;
             self.programs = Some((shape, texture));
+            crate::render::release_shader_compiler(renderer);
         }
         Ok(())
     }

@@ -128,12 +128,26 @@ pub(crate) fn output_logical_size(size: Size<i32, Physical>, scale: f64) -> Size
         .into()
 }
 
+/// Frees Mesa's GLSL builtin-function library, about 5 MiB of heap that Mesa
+/// otherwise keeps for the context's lifetime. Call after compiling shaders;
+/// a later compile rebuilds it on demand.
+pub(crate) fn release_shader_compiler(
+    renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+) {
+    if let Err(error) = renderer.with_context(|gl| unsafe { gl.ReleaseShaderCompiler() }) {
+        tracing::debug!(%error, "could not release the shader compiler");
+        return;
+    }
+    crate::heap::trim();
+}
+
 /// Start a nested output and connect its events to the compositor loop.
 pub fn init_winit(
     event_loop: &mut EventLoop<Villain>,
     state: &mut Villain,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (backend, winit_source) = winit::init()?;
+    let (mut backend, winit_source) = winit::init()?;
+    release_shader_compiler(backend.renderer());
     let output_scale = state.config.output_scale;
     // Villain renders the cursor into its nested output. Winit only supplies
     // host pointer events and hides the host cursor while it is over this window.
