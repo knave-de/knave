@@ -149,6 +149,7 @@ fn supervise(
         return Err(error);
     }
     slot.retarget(&display);
+    let quick_settings = start_quick_settings(&config, &runtime, &display);
     let _assignment = wallpaper_assignment::thread(
         config.clone(),
         runtime.clone(),
@@ -242,6 +243,9 @@ fn supervise(
             shells = new_shells;
             // The assignment subscription follows the possibly new display.
             slot.retarget(&display);
+            if let Some(service) = &quick_settings {
+                service.compositor_started(desktop_socket(&runtime, &display));
+            }
             if let Err(error) = slot.reset(&config, &display) {
                 shells.extend(slot.take_for_shutdown());
                 stop_components(shells, Vec::new(), Some(compositor));
@@ -570,19 +574,6 @@ fn spawn_shells(
     let start_polkit = polkit_session(&config.session.backend, inherited_display);
     let mut shells = Vec::new();
     let panel = config.shell.start_bar || config.shell.start_overview_service;
-    if panel || start_polkit {
-        match spawn_shell(
-            config,
-            "quick-settings-service",
-            display,
-            executable,
-            profile,
-            gtk_config_dirs,
-        ) {
-            Ok(shell) => shells.push(shell),
-            Err(error) => return Err(cleanup_shell_startup(shells, error)),
-        }
-    }
     let mut host_roles = Vec::new();
     if panel {
         host_roles.push("quick-settings");
@@ -620,6 +611,34 @@ fn spawn_shells(
     // The wallpaper child lives in the assignment slot; the assignment
     // thread and reload events manage it after startup.
     Ok(shells)
+}
+
+/// Quick Settings serves the Shell panel and, in direct sessions, locks the
+/// desktop before sleep. It outlives compositor restarts in this process.
+fn start_quick_settings(
+    config: &Config,
+    runtime: &Path,
+    display: &SessionDisplay,
+) -> Option<quick_settings::QuickSettingsService> {
+    let inherited_display = ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
+    let logind_lock = polkit_session(&config.session.backend, inherited_display);
+    let panel = config.shell.start_bar || config.shell.start_overview_service;
+    if !panel && !logind_lock {
+        return None;
+    }
+    quick_settings::QuickSettingsService::start(
+        config,
+        desktop_socket(runtime, display),
+        logind_lock,
+    )
+    .inspect_err(|error| eprintln!("knave-session: quick settings unavailable: {error}"))
+    .ok()
+}
+
+fn desktop_socket(runtime: &Path, display: &SessionDisplay) -> PathBuf {
+    knave_desktop_api::socket_path_for_display(runtime.as_os_str(), OsStr::new(&display.name))
 }
 
 // Nested desktops must not register an agent for their enclosing login session.
@@ -708,24 +727,8 @@ fn shell_command(
     let mut command = Command::new(executable);
     gtk_settings::configure(&mut command, profile, gtk_config_dirs);
     command.arg("--internal");
-    if role == "quick-settings-service" {
-        let nested = ["DISPLAY", "WAYLAND_DISPLAY"]
-            .iter()
-            .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()));
-        command.env(
-            "KNAVE_LOGIND_LOCK",
-            if polkit_session(&config.session.backend, nested) {
-                "1"
-            } else {
-                "0"
-            },
-        );
-        command.env_remove("KNAVE_SOCKET");
-    }
-    if role != "quick-settings-service" {
-        command.arg("shell");
-    }
     command
+        .arg("shell")
         .arg(role)
         .env("WAYLAND_DISPLAY", display)
         .env("KNAVE_SESSION", "1")
