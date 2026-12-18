@@ -24,12 +24,16 @@ inherit Knave's Wayland display and, if ready within five seconds, Villain's
 XWayland display. Spawn errors are logged. Commands that exit are reaped, and
 a compositor restart relaunches them against the replacement display.
 
-Knave uses `dconf` to apply session-local GTK window-button settings. The
-direct session exports its activation environment and starts its own
-`knave-session@.target`. The target survives compositor restarts. On logout
-the supervisor stops its instance and clears shared activation variables only
-while it still owns the profile and display. Nested sessions leave the host
-activation environment alone.
+Knave uses `dconf` to apply session-local GTK window-button settings. Running
+processes never reload that database, so the session also exports
+`GTK_USE_PORTAL=1`. GTK3 then reads settings from the Knave portal, as GTK4
+already does, and follows later changes live. This also routes GTK3 file
+choosers and URI opening through the portal. The direct session exports its
+activation environment and starts its own `knave-session@.target`. The target
+survives compositor restarts. On logout the supervisor stops its instance,
+restores `GTK_USE_PORTAL`, and clears shared activation variables only while it
+still owns the profile and display. Nested sessions leave the host activation
+environment alone.
 
 ## Recovery and shutdown
 
