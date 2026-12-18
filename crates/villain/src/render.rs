@@ -393,6 +393,10 @@ fn render_frame(state: &mut Villain) {
         }
         let stage_started = profile.then(Instant::now);
         let mut elements = crate::overview_render::elements(state, renderer, cursor_elements)?;
+        // One more frame deletes this frame's retired textures once it has flipped.
+        if state.appearance_renderer.retired_pending() {
+            state.request_repaint();
+        }
         // A region selection already draws every output's frozen frame.
         if let Some(outputs) = &state.output_pair
             && !state.screenshot.selecting()

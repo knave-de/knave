@@ -355,12 +355,10 @@ impl CompositorHandler for Villain {
         let overview_window = !visible_window
             && self.window_for_surface(&root).is_some_and(|window| {
                 self.workspace_for_window(&window).is_some_and(|index| {
-                    self.overview_panes.iter().any(|pane| {
-                        pane.workspace.0 as usize == index + 1
-                            && self.workspace_preview_scene(index).is_some_and(|scene| {
-                                scene.windows.iter().any(|(visible, _)| visible == &window)
-                            })
-                    })
+                    self.overview_workspace_live(index)
+                        && self.workspace_preview_scene(index).is_some_and(|scene| {
+                            scene.windows.iter().any(|(visible, _)| visible == &window)
+                        })
                 })
             });
         if visible_window
