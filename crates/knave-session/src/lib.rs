@@ -417,7 +417,8 @@ fn start_startup_commands(
             .env("WAYLAND_DISPLAY", display)
             .env("KNAVE_SESSION", "1")
             .env("XDG_CURRENT_DESKTOP", "Knave:Villain")
-            .env("XDG_SESSION_DESKTOP", "knave");
+            .env("XDG_SESSION_DESKTOP", "knave")
+            .env("XDG_SESSION_TYPE", "wayland");
         if let Some(xwayland_display) = xwayland_display {
             command.env("DISPLAY", xwayland_display);
         }
@@ -536,6 +537,7 @@ fn spawn_compositor(
         .env("KNAVE_SESSION", "1")
         .env("XDG_CURRENT_DESKTOP", "Knave:Villain")
         .env("XDG_SESSION_DESKTOP", "knave")
+        .env("XDG_SESSION_TYPE", "wayland")
         .env(
             "XDP_KNAVE_ENABLED",
             if config.portal.enabled { "1" } else { "0" },
@@ -711,7 +713,8 @@ fn shell_command(
             },
         )
         .env("XDG_CURRENT_DESKTOP", "Knave:Villain")
-        .env("XDG_SESSION_DESKTOP", "knave");
+        .env("XDG_SESSION_DESKTOP", "knave")
+        .env("XDG_SESSION_TYPE", "wayland");
     if role == "overview" {
         command.env("KNAVE_OVERVIEW_SERVICE", "1");
     }

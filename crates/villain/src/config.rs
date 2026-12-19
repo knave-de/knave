@@ -297,6 +297,8 @@ fn resolve_path(value: &str, base: Option<&Path>) -> Result<PathBuf, ConfigError
     }
 }
 
+// Toolkit backends list X11 second so apps lacking a Wayland backend still
+// start under Xwayland instead of failing.
 fn default_environment() -> BTreeMap<String, String> {
     [
         ("XDG_SESSION_TYPE", "wayland"),
@@ -304,8 +306,8 @@ fn default_environment() -> BTreeMap<String, String> {
         ("XDG_SESSION_DESKTOP", "villain"),
         ("ELECTRON_OZONE_PLATFORM_HINT", "wayland"),
         ("MOZ_ENABLE_WAYLAND", "1"),
-        ("QT_QPA_PLATFORM", "wayland"),
-        ("GDK_BACKEND", "wayland"),
+        ("QT_QPA_PLATFORM", "wayland;xcb"),
+        ("GDK_BACKEND", "wayland,x11"),
     ]
     .into_iter()
     .map(|(key, value)| (key.into(), value.into()))
