@@ -1,0 +1,3 @@
+# Knave session default terminal for xdg-terminal-exec (and GLib/GIO, which uses it).
+# A user's ~/.config/xdg-terminals.list or knave-xdg-terminals.list takes precedence.
+kitty.desktop
