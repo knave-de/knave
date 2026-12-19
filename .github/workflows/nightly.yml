@@ -1,0 +1,372 @@
+name: Nightly
+
+# One coordinated nightly for the whole desktop: knave and every component
+# built against the same knave commit, published as the rolling `nightly`
+# prerelease that the website installer consumes. Only runs on master publish;
+# other refs build and assemble the set but never touch the release.
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and assemble the set but do not publish
+        type: boolean
+        default: false
+      consumer_refs:
+        description: "Dry-run only: build consumer branches instead of master (space separated <repo>=<branch>)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Resolves every repo's commit and version, and decides whether a scheduled
+  # run has anything new to ship.
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+      plan: ${{ steps.plan.outputs.plan }}
+      consumers: ${{ steps.plan.outputs.consumers }}
+      knave_sha: ${{ steps.plan.outputs.knave_sha }}
+      knave_version: ${{ steps.plan.outputs.knave_version }}
+      knave_core: ${{ steps.plan.outputs.knave_core }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve the nightly plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          CONSUMER_REFS: ${{ inputs.consumer_refs }}
+        run: |
+          set -euo pipefail
+          # No release yet is fine: the first nightly has nothing to compare.
+          gh release view nightly --json body --jq .body > previous-body.md 2>/dev/null || : > previous-body.md
+          ref_args=()
+          for ref in $CONSUMER_REFS; do ref_args+=(--ref "$ref"); done
+          python3 scripts/nightly.py plan \
+            --knave-sha "$(git rev-parse HEAD)" \
+            --date "$(date -u +%Y%m%d)" \
+            --run-number "$GITHUB_RUN_NUMBER" \
+            --previous-body previous-body.md \
+            "${ref_args[@]}" > plan.json
+          cat plan.json
+          # A scheduled run whose repos all sit at already-released commits
+          # (this nightly or the latest stable tag) would look newer than the
+          # stable release to the installer, so it publishes nothing.
+          skip=false
+          if [ "$EVENT" = schedule ] && [ "$(jq .skippable plan.json)" = true ]; then
+            skip=true
+            echo "Every repo is at its last nightly or latest stable commit; skipping."
+          fi
+          {
+            echo "skip=$skip"
+            echo "plan=$(jq -c . plan.json)"
+            echo "consumers=$(jq -c .consumers plan.json)"
+            echo "knave_sha=$(jq -r .components.knave.commit plan.json)"
+            echo "knave_version=$(jq -r .components.knave.version plan.json)"
+            echo "knave_core=$(jq -r .knave_core plan.json)"
+          } >> "$GITHUB_OUTPUT"
+
+  # One tarball per distribution: the binary links distro-specific sonames.
+  # The container images and build dependencies mirror release.yml.
+  knave:
+    name: knave (${{ matrix.distro }})
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: arch
+            image: archlinux:latest
+          - distro: fedora
+            image: fedora:45
+          - distro: debian
+            image: debian:13
+    env:
+      KNAVE_VERSION: ${{ needs.plan.outputs.knave_version }}
+    steps:
+      - name: Install build dependencies (arch)
+        if: matrix.distro == 'arch'
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel ca-certificates curl gawk git glib2 gzip libdrm libinput \
+            libx11 libxcb libxcursor libxkbcommon libxkbcommon-x11 mesa pkgconf \
+            polkit seatd sqlite systemd-libs tar wayland wayland-protocols
+
+      - name: Install build dependencies (fedora)
+        if: matrix.distro == 'fedora'
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            ca-certificates curl diffutils findutils gawk gcc git glib2-devel gzip \
+            libX11-devel libXcursor-devel libdrm-devel libglvnd-devel \
+            libinput-devel libseat-devel libxcb-devel libxkbcommon-devel \
+            libxkbcommon-x11-devel mesa-libEGL-devel mesa-libgbm-devel \
+            pkgconf-pkg-config polkit-devel sqlite-devel systemd-devel tar \
+            wayland-devel wayland-protocols-devel
+
+      - name: Install build dependencies (debian)
+        if: matrix.distro == 'debian'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install --no-install-recommends -y \
+            build-essential ca-certificates curl gawk git libdrm-dev libegl-dev \
+            libgbm-dev libgles-dev libglib2.0-dev libinput-dev \
+            libpolkit-agent-1-dev libpolkit-gobject-1-dev libseat-dev \
+            libsqlite3-dev libudev-dev libwayland-dev libx11-xcb-dev \
+            libxcb1-dev libxcursor-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            pkg-config tar wayland-protocols
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.knave_sha }}
+
+      # The workspace is owned by the runner user, not the container's root.
+      - name: Trust the workspace for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build dist binary
+        run: cargo build --profile dist --locked -p knave
+
+      - name: Verify embedded version string
+        run: |
+          set -euo pipefail
+          # The binary reports the crate version; only BUILDINFO is nightly.
+          expected="knave ${KNAVE_VERSION%%-nightly.*}"
+          actual="$(./target/dist/knave version)"
+          if [ "$actual" != "$expected" ]; then
+            echo "Expected version '$expected', got '$actual'" >&2
+            exit 1
+          fi
+
+      - name: Package release archive
+        env:
+          KNAVE_RELEASE_VERSION: ${{ needs.plan.outputs.knave_version }}
+          KNAVE_RELEASE_TAG: nightly
+        run: bash scripts/package-release.sh "v${KNAVE_VERSION}" "${{ matrix.distro }}"
+
+      - name: Smoke-test the archive in this container
+        env:
+          KNAVE_RELEASE_VERSION: ${{ needs.plan.outputs.knave_version }}
+          KNAVE_RELEASE_TAG: nightly
+        run: bash scripts/test-release-package.sh "v${KNAVE_VERSION}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-knave-${{ matrix.distro }}
+          path: knave-*-linux-x86_64-${{ matrix.distro }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  # Consumers are built from their master (or a dry-run branch) with every
+  # knave-de/knave dependency pinned to the knave commit above. The pin is
+  # rewritten in this checkout only and never committed, which is also why the
+  # per-repo tag-pin policy checks are not run here.
+  component:
+    name: ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.consumers) }}
+    env:
+      KNAVE_SHA: ${{ needs.plan.outputs.knave_sha }}
+      KNAVE_CORE_TAG: ${{ needs.plan.outputs.knave_core }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: orchestrator
+          ref: ${{ needs.plan.outputs.knave_sha }}
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.commit }}
+          path: src
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libglib2.0-dev
+          if [ "${{ matrix.name }}" = xdg-desktop-portal-knave ]; then
+            sudo apt-get install -y --no-install-recommends \
+              libpipewire-0.3-dev libspa-0.2-dev libwayland-dev libxkbcommon-dev libclang-dev dbus
+          fi
+
+      - name: Pin knave dependencies to the nightly commit
+        id: pin
+        working-directory: src
+        run: |
+          set -euo pipefail
+          tool=../orchestrator/scripts/nightly.py
+          count="$(python3 "$tool" pin . "$KNAVE_SHA")"
+          if [ "$count" -gt 0 ]; then
+            mapfile -t crates < <(python3 "$tool" lock-crates .)
+            args=()
+            for crate in "${crates[@]}"; do args+=(-p "$crate"); done
+            cargo update "${args[@]}"
+            resolved="$(python3 "$tool" check-lock . "$KNAVE_SHA")"
+            if [ "$resolved" != "${#crates[@]}" ]; then
+              echo "Cargo.lock resolves $resolved knave crates, expected ${#crates[@]}." >&2
+              exit 1
+            fi
+            echo "core=$KNAVE_CORE_TAG" >> "$GITHUB_OUTPUT"
+          else
+            # No knave-de/knave crates: BUILDINFO says so honestly.
+            echo "core=none" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Pinned $count dependency declaration(s) to $KNAVE_SHA."
+
+      - name: Build release binary
+        working-directory: src
+        env:
+          KNAVE_RELEASE_VERSION: ${{ matrix.version }}
+        run: cargo build --release --locked
+
+      - name: Verify the release binary
+        working-directory: src
+        run: |
+          set -euo pipefail
+          name="${{ matrix.name }}"
+          if [ "$name" = xdg-desktop-portal-knave ]; then
+            # The backend has no --version flag (running it starts the D-Bus
+            # service), so it is checked on a private bus instead.
+            python3 scripts/check-startup.py "target/release/$name"
+          else
+            expected="$name ${{ matrix.version }}"
+            actual="$("./target/release/$name" --version)"
+            if [ "$actual" != "$expected" ]; then
+              echo "Expected version '$expected', got '$actual'" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Package release archive
+        working-directory: src
+        env:
+          KNAVE_RELEASE_VERSION: ${{ matrix.version }}
+          KNAVE_RELEASE_TAG: nightly
+          KNAVE_CORE: ${{ steps.pin.outputs.core }}
+        run: bash scripts/package-release.sh "v${{ matrix.version }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-${{ matrix.name }}
+          path: src/${{ matrix.name }}-v${{ matrix.version }}-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  # Verifies the whole set, then publishes it in an order that keeps the
+  # installer consistent: new tarballs, checksums, manifest, then cleanup.
+  release:
+    name: Assemble and publish
+    needs: [plan, knave, component]
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      KNAVE_SHA: ${{ needs.plan.outputs.knave_sha }}
+      KNAVE_VERSION: ${{ needs.plan.outputs.knave_version }}
+      # Never publish from other refs, pull requests or dry runs.
+      PUBLISH: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && !inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.knave_sha }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nightly-*
+          path: set
+          merge-multiple: true
+
+      - name: Verify the set and write SHA256SUMS.txt and nightly.toml
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PLAN" > set/plan.json
+          python3 scripts/nightly.py assemble \
+            --plan set/plan.json --dir set --time "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          python3 scripts/nightly.py body set/plan.json > set/body.md
+          (cd set && sha256sum -c SHA256SUMS.txt)
+          cat set/nightly.toml
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assembled-set
+          path: |
+            set/*.tar.gz
+            set/SHA256SUMS.txt
+            set/nightly.toml
+            set/body.md
+          retention-days: 7
+
+      - name: Publish the nightly release
+        if: env.PUBLISH == 'true'
+        run: |
+          set -euo pipefail
+          cd set
+          # The tag moves first; the previous assets stay valid until the
+          # manifest is replaced.
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" \
+              -f sha="$KNAVE_SHA" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref=refs/tags/nightly -f sha="$KNAVE_SHA" >/dev/null
+          fi
+          # A first release stays a draft until complete so the installer
+          # never sees a half-uploaded set.
+          if ! gh release view nightly >/dev/null 2>&1; then
+            gh release create nightly --verify-tag --draft --prerelease \
+              --title "Knave nightly" --notes "Publishing."
+          fi
+
+          tarballs=(*.tar.gz)
+          gh release upload nightly "${tarballs[@]}" --clobber
+          gh release upload nightly SHA256SUMS.txt --clobber
+          gh release upload nightly nightly.toml --clobber
+
+          keep="$(printf '%s\n' "${tarballs[@]}" SHA256SUMS.txt nightly.toml)"
+          gh release view nightly --json assets --jq '.assets[].name' |
+            while read -r asset; do
+              if ! grep -qxF -- "$asset" <<<"$keep"; then
+                gh release delete-asset nightly "$asset" --yes
+              fi
+            done
+
+          # The notes record the commits the skip check compares against, so
+          # they are written last: a failed publish is retried by the next run.
+          gh release edit nightly --draft=false --prerelease --latest=false \
+            --title "Knave nightly ${KNAVE_VERSION}" --notes-file body.md

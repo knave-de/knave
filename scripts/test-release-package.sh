@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Smoke-tests the tarball produced by scripts/package-release.sh <tag>:
+# Smoke-tests the tarball produced by scripts/package-release.sh <tag> (with the
+# same KNAVE_RELEASE_VERSION/KNAVE_RELEASE_TAG overrides in the environment):
 # checksum, BUILDINFO, installer guards, install into throwaway HOME/XDG dirs,
 # then uninstall.
 set -euo pipefail
@@ -32,7 +33,8 @@ keys=$(cut -d= -f1 "$bundle/BUILDINFO" | paste -sd' ')
 [[ $keys == "name version tag commit knave_core knave_ui target distro distro_version" ]] ||
     fail "unexpected BUILDINFO keys: $keys"
 grep -qx 'name=knave' "$bundle/BUILDINFO" || fail "BUILDINFO name"
-grep -qx "tag=$tag" "$bundle/BUILDINFO" || fail "BUILDINFO tag"
+grep -qx "tag=${KNAVE_RELEASE_TAG-$tag}" "$bundle/BUILDINFO" || fail "BUILDINFO tag"
+[[ -z ${KNAVE_RELEASE_VERSION-} ]] || grep -qx "version=$KNAVE_RELEASE_VERSION" "$bundle/BUILDINFO" || fail "BUILDINFO version"
 grep -qx "knave_core=$tag" "$bundle/BUILDINFO" || fail "BUILDINFO knave_core"
 grep -qE '^commit=[0-9a-f]{40}$' "$bundle/BUILDINFO" || fail "BUILDINFO commit"
 grep -qx 'target=x86_64-unknown-linux-gnu' "$bundle/BUILDINFO" || fail "BUILDINFO target"

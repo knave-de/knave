@@ -35,6 +35,9 @@ jobs:
       - name: Test desktop harness
         run: python3 scripts/test_desktop_harness.py
 
+      - name: Test nightly orchestration helpers
+        run: python3 -I scripts/test_nightly.py
+
       - name: Build release artifacts
         run: cargo build --workspace --release --locked
 
@@ -62,3 +65,13 @@ jobs:
 
       - name: Verify, install and uninstall the tarball
         run: bash scripts/test-release-package.sh v0.0.0-smoke
+
+      # The coordinated nightly names the archive after its own version but
+      # records tag=nightly in BUILDINFO.
+      - name: Package and verify with nightly overrides
+        env:
+          KNAVE_RELEASE_VERSION: 0.0.0-nightly.20260101.1
+          KNAVE_RELEASE_TAG: nightly
+        run: |
+          bash scripts/package-release.sh v0.0.0-nightly.20260101.1 debian
+          bash scripts/test-release-package.sh v0.0.0-nightly.20260101.1
