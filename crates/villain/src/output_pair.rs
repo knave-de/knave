@@ -47,7 +47,7 @@ impl OutputPair {
 }
 
 impl Villain {
-    pub(crate) fn visible_workspaces(&self) -> impl Iterator<Item = usize> + use<> {
+    pub(crate) fn visible_workspaces(&self) -> impl Iterator<Item = usize> + Clone + use<> {
         let (first, second) = match &self.output_pair {
             Some(outputs) => (outputs.workspaces[0], Some(outputs.workspaces[1])),
             None => (self.active_workspace, None),

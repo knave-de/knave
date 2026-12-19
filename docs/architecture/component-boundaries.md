@@ -61,8 +61,10 @@ fractional-scale and viewporter are available.
 Shell owns Overview hit testing and sends pane rectangles, workspace IDs and
 corner radii to Villain. Villain validates geometry, applies it with the
 Overview surface commit, and draws workspace textures below Shell controls.
-Surface destruction clears pane and visibility state. Preview rendering uses
-the compositor textures directly and bounds its cached render targets.
+Surface destruction clears pane and visibility state. Villain treats the largest
+pane as selected and updates that workspace and its immediate neighbors live.
+Other cards use cached thumbnail textures that refresh when their window layout
+changes. Closing Overview releases its pane and preview textures.
 
 ## Desktop services
 
