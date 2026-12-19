@@ -14,7 +14,11 @@ use smithay::{
     utils::{Logical, Physical, Point, Rectangle, Scale},
 };
 
-use crate::{cursor::CursorRenderElement, state::Villain};
+use crate::{
+    cursor::CursorRenderElement,
+    overview_motion::{PaneFrame, RevealFrame},
+    state::Villain,
+};
 use knave_desktop_api::OverviewPane;
 use std::{ops::RangeInclusive, time::Instant};
 
@@ -125,7 +129,10 @@ impl Villain {
 /// Overview pane textures are cached only for as long as the overview (or a
 /// reopen that already has its panes queued) can show them.
 fn begin_overview_frame(state: &mut Villain, renderer: &mut GlesRenderer) {
-    if state.overview_panes.is_empty() && state.pending_overview_panes.is_none() {
+    if state.overview_panes.is_empty()
+        && state.pending_overview_panes.is_none()
+        && !state.overview_motion.active()
+    {
         state.appearance_renderer.release_overview_cache();
     }
     if state.gestures.transition.is_none() && !state.workspace_motion.active() {
@@ -268,6 +275,10 @@ pub(crate) fn output_scene_elements(
     let offset = geometry.loc - fb_origin;
     let output_bounds = Rectangle::new(offset, geometry.size);
     let physical_clip = output_bounds.to_physical_precise_round(scale);
+    // The Overview zoom draws this output's wallpaper and workspace itself.
+    if state.overview_motion.reveal_covers(output, Instant::now()) {
+        return Ok(Vec::new());
+    }
     let scenes = output_transition_scenes(state, output, Instant::now());
     if !scenes.is_empty() {
         let mut result = Vec::new();
@@ -394,6 +405,10 @@ pub(crate) fn overview_elements(
     origin: Point<i32, Logical>,
 ) -> Result<Vec<OverviewRenderElement>, crate::appearance::render::EffectError> {
     use smithay::{backend::renderer::element::AsRenderElements, desktop::layer_map_for_output};
+    let now = Instant::now();
+    if let Some(frame) = state.overview_motion.reveal_frame(now) {
+        return reveal_elements(state, renderer, frame, origin);
+    }
     let mut result = Vec::new();
     if !state.overview_mapped() {
         return Ok(result);
@@ -448,32 +463,29 @@ pub(crate) fn overview_elements(
             tracing::debug!(%error, "overview texture cleanup will retry on the next render");
         }
     }
-    for pane in &overview_panes {
-        if state
-            .workspace_preview_scene(pane.workspace.0 as usize - 1)
-            .is_none()
-        {
+    let sliding = state.overview_motion.slide_frames(&output, now);
+    let in_motion = sliding.is_some();
+    let mut frames =
+        sliding.unwrap_or_else(|| state.overview_panes.iter().map(pane_frame).collect());
+    frames.sort_by(|a, b| {
+        (b.rect.size.w * b.rect.size.h).total_cmp(&(a.rect.size.w * a.rect.size.h))
+    });
+    for frame in &frames {
+        if frame.alpha <= 0.0 || state.workspace_preview_scene(frame.workspace).is_none() {
             continue;
         }
-        let Ok(width) = i32::try_from(pane.width) else {
-            continue;
-        };
-        let Ok(height) = i32::try_from(pane.height) else {
-            continue;
-        };
         let mut effects = std::mem::take(&mut state.appearance_renderer);
         let stage_started = profile.then(Instant::now);
-        let element = effects.overview_pane(
+        let element = effects.overview_pane_at(
             state,
             renderer,
-            pane.workspace.0 as usize - 1,
-            Rectangle::new((pane.x, pane.y).into(), (width, height).into()),
-            pane.corner_radius,
-            largest_live_pane(
-                &overview_panes,
-                live.as_ref(),
-                pane.workspace.0 as usize - 1,
-            ),
+            frame.workspace,
+            frame.size,
+            frame.corner_radius,
+            logical_rect(frame.rect),
+            frame.alpha as f32,
+            in_motion,
+            largest_live_pane(&overview_panes, live.as_ref(), frame.workspace),
         );
         state.appearance_renderer = effects;
         let element = match element {
@@ -507,11 +519,209 @@ pub(crate) fn overview_elements(
     Ok(result)
 }
 
+fn pane_frame(pane: &knave_desktop_api::OverviewPane) -> PaneFrame {
+    PaneFrame {
+        workspace: (pane.workspace.0 as usize).saturating_sub(1),
+        size: (
+            i32::try_from(pane.width).unwrap_or(i32::MAX),
+            i32::try_from(pane.height).unwrap_or(i32::MAX),
+        )
+            .into(),
+        corner_radius: pane.corner_radius,
+        rect: crate::overview_motion::pane_rect(pane),
+        alpha: 1.0,
+    }
+}
+
+fn logical_rect(rect: Rectangle<f64, Logical>) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        (rect.loc.x.round() as i32, rect.loc.y.round() as i32).into(),
+        (
+            (rect.size.w.round() as i32).max(1),
+            (rect.size.h.round() as i32).max(1),
+        )
+            .into(),
+    )
+}
+
+/// Desktop-to-Overview zoom on one output, front to back: stationary shell
+/// layers with the bar crossfading against Overview's own, the active
+/// workspace scaling between the output and its pane, the Overview layer and
+/// secondary panes fading in, the dimmer, then the wallpaper.
+fn reveal_elements(
+    state: &mut Villain,
+    renderer: &mut GlesRenderer,
+    frame: RevealFrame,
+    origin: Point<i32, Logical>,
+) -> Result<Vec<OverviewRenderElement>, crate::appearance::render::EffectError> {
+    use smithay::{
+        backend::renderer::element::AsRenderElements, desktop::layer_map_for_output,
+        wayland::shell::wlr_layer::Layer,
+    };
+    let output = frame.output;
+    let progress = frame.progress;
+    let scale = state.config.output_scale;
+    let Some(geometry) = state.space.output_geometry(&output) else {
+        return Ok(Vec::new());
+    };
+    let offset = geometry.loc - origin;
+    let physical_offset = offset.to_physical_precise_round(scale);
+    let physical_clip = Rectangle::new(offset, geometry.size).to_physical_precise_round(scale);
+    let layer_elements = |state: &Villain,
+                          renderer: &mut GlesRenderer,
+                          front: bool,
+                          alpha: &dyn Fn(&str) -> f32| {
+        let map = layer_map_for_output(&output);
+        let mut elements = Vec::new();
+        // Layers iterate bottom to top; render elements are front to back.
+        for layer in map.layers() {
+            let namespace = layer.namespace();
+            let upper = matches!(layer.layer(), Layer::Top | Layer::Overlay);
+            let alpha = alpha(namespace);
+            if upper != front || alpha <= 0.0 || !state.layer_surface_visible(layer.wl_surface()) {
+                continue;
+            }
+            let Some(layer_geometry) = map.layer_geometry(layer) else {
+                continue;
+            };
+            let surface: Vec<
+                smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<
+                    GlesRenderer,
+                >,
+            > = layer.render_elements(
+                renderer,
+                (layer_geometry.loc + offset).to_physical_precise_round(scale),
+                Scale::from(scale),
+                alpha,
+            );
+            elements.splice(
+                0..0,
+                surface.into_iter().filter_map(|element| {
+                    CropRenderElement::from_element(element, scale, physical_clip)
+                        .map(OverviewRenderElement::ClippedOverlay)
+                }),
+            );
+        }
+        elements
+    };
+    let shown = progress as f32;
+    let mut result = layer_elements(state, renderer, true, &|namespace| match namespace {
+        "knave-shell-bar" => 1.0 - shown,
+        "knave-shell-overview" => 0.0,
+        _ => 1.0,
+    });
+
+    let main = frame.pane.as_ref().map(crate::overview_motion::pane_rect);
+    let full =
+        Rectangle::from_size((f64::from(geometry.size.w), f64::from(geometry.size.h)).into());
+    let mut overview_panes = state.overview_panes.clone();
+    overview_panes
+        .sort_by_key(|pane| std::cmp::Reverse(u64::from(pane.width) * u64::from(pane.height)));
+    let live = live_workspace_range(&overview_panes, state.workspaces.len());
+    if !overview_panes.is_empty() && state.appearance_renderer.set_overview_live(live.clone()) {
+        use smithay::backend::renderer::Renderer;
+        if let Err(error) = renderer.cleanup_texture_cache() {
+            tracing::debug!(%error, "overview texture cleanup will retry on the next render");
+        }
+    }
+    let mut effects = std::mem::take(&mut state.appearance_renderer);
+    let panes = (|| {
+        let mut panes = Vec::new();
+        let workspace = state.workspace_on_output(&output);
+        let display = main.map_or(full, |main| {
+            crate::overview_motion::lerp_rect(full, main, progress)
+        });
+        // Zoom the texture the settled card uses, so neither end of the
+        // motion renders a texture of its own.
+        let (size, radius) = frame.pane.as_ref().map_or((geometry.size, 0), |pane| {
+            (
+                (
+                    i32::try_from(pane.width).unwrap_or(i32::MAX),
+                    i32::try_from(pane.height).unwrap_or(i32::MAX),
+                )
+                    .into(),
+                pane.corner_radius,
+            )
+        });
+        let main = effects.overview_pane_at(
+            state,
+            renderer,
+            workspace,
+            size,
+            radius,
+            logical_rect(display),
+            1.0,
+            true,
+            largest_live_pane(&overview_panes, live.as_ref(), workspace),
+        )?;
+        if state.overview_mapped() {
+            let mut secondary: Vec<_> = state
+                .overview_panes
+                .iter()
+                .filter(|pane| Some(*pane) != frame.pane.as_ref())
+                .map(pane_frame)
+                .collect();
+            secondary.sort_by(|a, b| {
+                (b.rect.size.w * b.rect.size.h).total_cmp(&(a.rect.size.w * a.rect.size.h))
+            });
+            for pane in secondary {
+                if state.workspace_preview_scene(pane.workspace).is_none() {
+                    continue;
+                }
+                panes.push(effects.overview_pane_at(
+                    state,
+                    renderer,
+                    pane.workspace,
+                    pane.size,
+                    pane.corner_radius,
+                    logical_rect(pane.rect),
+                    shown,
+                    true,
+                    largest_live_pane(&overview_panes, live.as_ref(), pane.workspace),
+                )?);
+            }
+        }
+        Ok((main, panes))
+    })();
+    state.appearance_renderer = effects;
+    let (main, secondary) = panes?;
+    let place = |element| {
+        let positioned =
+            RelocateRenderElement::from_element(element, physical_offset, Relocate::Relative);
+        CropRenderElement::from_element(positioned, scale, physical_clip)
+            .map(OverviewRenderElement::Swipe)
+    };
+    // The zooming workspace stays above Overview's controls until it lands in its card.
+    result.extend(place(main));
+    result.extend(layer_elements(state, renderer, true, &|namespace| {
+        if namespace == "knave-shell-overview" {
+            shown
+        } else {
+            0.0
+        }
+    }));
+    result.extend(secondary.into_iter().filter_map(place));
+    result.push(OverviewRenderElement::ScreenshotOverlay(
+        SolidColorRenderElement::new(
+            state.overview_backdrop_id.clone(),
+            physical_clip,
+            CommitCounter::default(),
+            [0.0, 0.0, 0.0, 0.5 * shown],
+            Kind::Unspecified,
+        ),
+    ));
+    result.extend(layer_elements(state, renderer, false, &|_| 1.0));
+    Ok(result)
+}
+
 pub(crate) fn output_scene(
     state: &mut Villain,
     renderer: &mut GlesRenderer,
     output: &smithay::output::Output,
 ) -> Result<Vec<crate::appearance::render::EffectElement>, crate::appearance::render::EffectError> {
+    if state.overview_motion.reveal_covers(output, Instant::now()) {
+        return Ok(Vec::new());
+    }
     let workspace = state.workspace_on_output(output);
     let mut effects = std::mem::take(&mut state.appearance_renderer);
     let elements = effects.scene(
@@ -560,7 +770,7 @@ pub(crate) fn output_elements(
             .into_iter()
             .map(OverviewRenderElement::Cursor),
     );
-    if state.overview_output() == Some(output) {
+    if state.overview_render_output() == Some(output) {
         result.extend(overview_elements(state, renderer, origin)?);
     }
     result.extend(output_scene_elements(

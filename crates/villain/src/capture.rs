@@ -606,7 +606,7 @@ fn render_with(
                 .into_iter()
                 .map(OverviewRenderElement::Cursor)
                 .collect();
-            if state.overview_output() == Some(output) {
+            if state.overview_render_output() == Some(output) {
                 let origin = state
                     .space
                     .output_geometry(output)

@@ -65,6 +65,7 @@ impl WlrLayerShellHandler for Villain {
             == Some(KeyboardFocus::Wayland(surface.wl_surface().clone()));
         self.dismiss_layer_popups(surface.wl_surface());
         if was_overview {
+            self.overview_motion.clear();
             self.overview_panes.clear();
             self.pending_overview_panes = None;
             self.overview_visible = false;
@@ -144,13 +145,16 @@ impl Villain {
             }
         }
         entry.mapped = mapped;
-        if mapped
-            && entry.layer.namespace() == "knave-shell-overview"
-            && let Some(panes) = self.pending_overview_panes.take()
-        {
-            self.overview_panes = panes;
+        let overview = entry.layer.namespace() == "knave-shell-overview";
+        if mapped && overview {
+            let previous = self
+                .pending_overview_panes
+                .take()
+                .map(|panes| std::mem::replace(&mut self.overview_panes, panes));
+            self.overview_panes_committed(was_mapped, previous);
         }
-        if !mapped && entry.layer.namespace() == "knave-shell-overview" {
+        if !mapped && overview {
+            let entry = &mut self.shell_surfaces[index];
             self.overview_panes.clear();
             self.pending_overview_panes = None;
             // A late unmap can acknowledge an earlier hide after Super reopened it.

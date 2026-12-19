@@ -461,6 +461,10 @@ impl Villain {
     }
 
     pub(crate) fn set_overview_visible(&mut self, visible: bool) {
+        self.change_overview_visible(visible, false);
+    }
+    /// `keep_swipe` lets the swipe that drives the Overview zoom keep its stream.
+    pub(crate) fn change_overview_visible(&mut self, visible: bool, keep_swipe: bool) {
         self.overview_reopen_pending = false;
         if visible
             && !self.overview_visible
@@ -474,7 +478,18 @@ impl Villain {
             return;
         }
         if self.overview_visible != visible {
-            self.cancel_swipe(0);
+            // Continue an interrupted zoom from where it is drawn.
+            let reveal_from = self
+                .overview_motion
+                .reveal_progress(std::time::Instant::now());
+            let reveal_pane = self
+                .overview_motion
+                .reveal_pane()
+                .cloned()
+                .or_else(|| crate::overview_motion::main_pane(&self.overview_panes).cloned());
+            if !keep_swipe {
+                self.cancel_swipe(0);
+            }
             self.cancel_workspace_motion();
             self.release_pointer_buttons();
             if visible {
@@ -489,6 +504,7 @@ impl Villain {
             self.overview_visible = visible;
             self.desktop_state_dirty = true;
             self.request_repaint();
+            self.start_overview_reveal(visible, reveal_from, reveal_pane);
         }
     }
 }

@@ -466,7 +466,7 @@ fn demotion_drops_live_textures_and_keeps_snapshots() {
         let full = Rectangle::from_size((4, 4).into());
         let shader = PaneShader(Arc::new(texture_shader_at_scale(
             renderer,
-            content,
+            content.clone(),
             &program,
             Rectangle::from_size((4, 4).into()),
             full,
@@ -475,9 +475,9 @@ fn demotion_drops_live_textures_and_keeps_snapshots() {
             1.0,
             full,
         )));
-        (shader, retire)
+        (shader, retire, content)
     };
-    let pane = |workspace, snapshot: bool, (shader, retire)| CachedPane {
+    let pane = |workspace, snapshot: bool, (shader, retire, content)| CachedPane {
         workspace,
         geometry: Rectangle::from_size((4, 4).into()),
         target: (4, 4).into(),
@@ -485,6 +485,12 @@ fn demotion_drops_live_textures_and_keeps_snapshots() {
         sources: Vec::new(),
         snapshot: snapshot.then(|| ((4, 4).into(), Vec::new())),
         shader,
+        content,
+        crop: Rectangle::from_size((4, 4).into()),
+        scale: 1.0,
+        radii: [0.0; 4],
+        shader_geometry: Rectangle::from_size((4, 4).into()),
+        shader_alpha: 1.0,
         _retire: retire,
     };
     let scene = |workspace, texture: TextureBuffer<GlesTexture>, source: GlesTexture| CachedScene {

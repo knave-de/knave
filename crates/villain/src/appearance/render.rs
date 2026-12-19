@@ -137,7 +137,42 @@ struct CachedPane {
     /// when this layout changes or the workspace is demoted from the live set.
     snapshot: Option<SnapshotLayout>,
     shader: PaneShader,
+    /// Retained so motion can redraw the cached content at a new rectangle or
+    /// opacity without composing the workspace again.
+    content: GlesTexture,
+    crop: Rectangle<i32, Physical>,
+    scale: f64,
+    radii: [f32; 4],
+    shader_geometry: Geometry,
+    shader_alpha: f32,
     _retire: RetireOnDrop,
+}
+
+impl CachedPane {
+    fn update_shader(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        program: &GlesTexProgram,
+        display: Geometry,
+        alpha: f32,
+    ) {
+        if self.shader_geometry == display && self.shader_alpha.to_bits() == alpha.to_bits() {
+            return;
+        }
+        self.shader = PaneShader(Arc::new(texture_shader_at_scale(
+            renderer,
+            self.content.clone(),
+            program,
+            display,
+            self.crop,
+            self.scale,
+            self.radii,
+            alpha,
+            self.crop,
+        )));
+        self.shader_geometry = display;
+        self.shader_alpha = alpha;
+    }
 }
 type SnapshotLayout = (
     Size<i32, Logical>,
@@ -401,6 +436,23 @@ impl EffectsRenderer {
 
     pub(crate) fn take_pane_deferred(&mut self) -> bool {
         std::mem::take(&mut self.pane_deferred)
+    }
+
+    fn cached_pane_element(
+        &mut self,
+        index: usize,
+        renderer: &mut GlesRenderer,
+        display: Geometry,
+        alpha: f32,
+    ) -> Result<EffectElement, EffectError> {
+        self.ensure_programs(renderer)
+            .map_err(EffectError::Renderer)?;
+        let mut cached = self.panes.remove(index).expect("pane cache index");
+        let program = &self.programs.as_ref().expect("compiled pane shader").1;
+        cached.update_shader(renderer, program, display, alpha);
+        let element = EffectElement::Pane(cached.shader.clone());
+        self.panes.push_back(cached);
+        Ok(element)
     }
 
     pub(crate) fn remove_titlebar(&mut self, window_id: knave_desktop_api::WindowId) {
@@ -1090,25 +1142,41 @@ impl EffectsRenderer {
         log_slow_scene_total("effects", total_started, window_count);
         Ok(vec![EffectElement::Texture(element)])
     }
-    pub(crate) fn overview_pane(
+    /// Draw a pane texture rendered at `size` into `display`. Motion keeps one
+    /// cached texture per pane while its displayed rectangle changes each frame.
+    /// `in_motion` reuses a cached texture even when its windows have since
+    /// committed: animation frames wake clients every frame, and re-rendering
+    /// every preview on each of them is what made Overview motion stutter.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn overview_pane_at(
         &mut self,
         state: &Villain,
         renderer: &mut GlesRenderer,
         workspace: usize,
-        geometry: Geometry,
+        size: Size<i32, Logical>,
         corner_radius: u16,
+        display: Geometry,
+        alpha: f32,
+        in_motion: bool,
         largest_live_pane: Option<Geometry>,
     ) -> Result<EffectElement, EffectError> {
         // Each pane texture has the same pixel dimensions as its destination.
         let scale = state.config.output_scale;
-        let target = physical_rect(geometry, scale).size;
+        let geometry = Rectangle::new(display.loc, size);
+        // Key the physical target by the settled size so motion at a fractional
+        // output scale does not miss the cache as the displayed location moves.
+        let target = physical_rect(Rectangle::from_size(size), scale).size;
         let same_pane = |p: &CachedPane| {
             p.workspace == workspace
-                && p.geometry.size == geometry.size
+                && p.geometry.size == size
                 && p.target == target
                 && p.corner_radius == corner_radius
         };
-        let cached_element = |cached: &CachedPane| EffectElement::Pane(cached.shader.clone());
+        // Skip even the scene lookup while the overview is in motion: it would
+        // recompose the workspace on every animation frame.
+        if in_motion && let Some(index) = self.panes.iter().position(same_pane) {
+            return self.cached_pane_element(index, renderer, display, alpha);
+        }
         let source = state.workspace_output_geometry(workspace).size;
         // The full preview and its strip card share one scene, sized for the
         // largest pane that samples it.
@@ -1132,30 +1200,24 @@ impl EffectsRenderer {
                 }
         });
         if let Some(index) = current {
-            let cached = self.panes.remove(index).expect("pane cache index");
-            let element = cached_element(&cached);
-            self.panes.push_back(cached);
-            return Ok(element);
+            return self.cached_pane_element(index, renderer, display, alpha);
         }
         if self.pane_refresh_budget == 0 {
             self.pane_deferred = true;
             if let Some(index) = self.panes.iter().position(same_pane) {
-                let cached = self.panes.remove(index).expect("pane cache index");
-                let element = cached_element(&cached);
-                self.panes.push_back(cached);
-                return Ok(element);
+                return self.cached_pane_element(index, renderer, display, alpha);
             }
-            let location = geometry
+            let location = display
                 .loc
                 .to_physical_precise_round(state.config.output_scale);
-            let size = geometry
+            let size = display
                 .size
                 .to_physical_precise_round(state.config.output_scale);
             return Ok(EffectElement::Solid(SolidColorRenderElement::new(
                 Id::new(),
                 Rectangle::new(location, size),
                 CommitCounter::default(),
-                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, alpha],
                 Kind::Unspecified,
             )));
         }
@@ -1198,20 +1260,21 @@ impl EffectsRenderer {
         // Shade the corners when drawing the pane onto the output. The radius
         // is logical; a cropped scene has a different texel-to-pane ratio.
         let radius = f32::from(corner_radius)
-            .min(geometry.size.w as f32 / 2.0)
-            .min(geometry.size.h as f32 / 2.0)
+            .min(size.w as f32 / 2.0)
+            .min(size.h as f32 / 2.0)
             * crop.size.w as f32
             / target.w.max(1) as f32;
+        let radii = [radius; 4];
         let retire = RetireOnDrop::new(&content, &self.retired);
         let shader = PaneShader(Arc::new(texture_shader_at_scale(
             renderer,
-            content,
+            content.clone(),
             &self.programs.as_ref().expect("compiled pane shader").1,
-            geometry,
+            display,
             crop,
             scale,
-            [radius; 4],
-            1.0,
+            radii,
+            alpha,
             crop,
         )));
         let cached = CachedPane {
@@ -1222,9 +1285,15 @@ impl EffectsRenderer {
             sources,
             snapshot,
             shader,
+            content,
+            crop,
+            scale,
+            radii,
+            shader_geometry: display,
+            shader_alpha: alpha,
             _retire: retire,
         };
-        let element = cached_element(&cached);
+        let element = EffectElement::Pane(cached.shader.clone());
         self.panes.push_back(cached);
         Ok(element)
     }
