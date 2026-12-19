@@ -11,8 +11,14 @@ layer-shell surfaces (bars, initially hidden Overview, Quick Settings, and
 Notifications panels) inside one shared `shell-host` process, launches static
 `wl_shm` wallpaper processes per configured output, and runs standalone daemon
 services (`quick-settings-service`). Villain toggles Overview through the
-desktop contract. Direct sessions also run the native Polkit agent for the
-current logind session.
+desktop contract. In direct sessions the Shell host also runs the native
+Polkit agent for the current logind session, so the agent restarts with the
+host.
+
+Helpers share a process when they share a lifetime and failure domain. Each
+extra process costs about 2.5 MiB of private memory for relocated code,
+allocator state and stacks. Keep a helper separate only when it must outlive
+or supervise another.
 
 On recognized Mesa/NVIDIA hybrid systems with a Mesa-driven direct display,
 the supervisor uses Mesa EGL for Villain and the resident Shell host. It keeps
