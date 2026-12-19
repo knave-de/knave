@@ -1142,9 +1142,7 @@ impl Villain {
         crate::unrestrict_application_egl(&mut command);
         command
             .args(arguments)
-            // A shell started from a desktop terminal can inherit the host's
-            // X11 display and a forced GTK backend. Neither describes the
-            // session that Villain is providing to this child.
+            // Use Villain's display connections in place of the host's.
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_SOCKET")
             .envs(self.application_environment());

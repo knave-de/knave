@@ -295,18 +295,13 @@ fn resolve_path(value: &str, base: Option<&Path>) -> Result<PathBuf, ConfigError
 }
 
 fn default_environment() -> BTreeMap<String, String> {
-    [
-        ("XDG_SESSION_TYPE", "wayland"),
-        ("XDG_CURRENT_DESKTOP", "Villain"),
-        ("XDG_SESSION_DESKTOP", "villain"),
-        ("ELECTRON_OZONE_PLATFORM_HINT", "wayland"),
-        ("MOZ_ENABLE_WAYLAND", "1"),
-        ("QT_QPA_PLATFORM", "wayland"),
-        ("GDK_BACKEND", "wayland"),
-    ]
-    .into_iter()
-    .map(|(key, value)| (key.into(), value.into()))
-    .collect()
+    knave_config::wayland_application_environment()
+        .filter_map(|(key, value)| value.into_string().ok().map(|value| (key.into(), value)))
+        .chain([
+            ("XDG_CURRENT_DESKTOP".into(), "Villain".into()),
+            ("XDG_SESSION_DESKTOP".into(), "villain".into()),
+        ])
+        .collect()
 }
 
 fn parse_environment(
@@ -372,16 +367,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_are_wayland_native_and_touchpad_friendly() {
+    fn input_defaults_are_touchpad_friendly() {
         assert!(InputConfig::default().tap_to_click);
         assert!(InputConfig::default().natural_scroll);
         assert!(InputConfig::default().focus_follows_mouse);
         assert!(InputConfig::default().allow_virtual_keyboard);
-        assert_eq!(default_environment()["XDG_SESSION_TYPE"], "wayland");
-        assert_eq!(
-            default_environment()["ELECTRON_OZONE_PLATFORM_HINT"],
-            "wayland"
-        );
     }
 
     #[test]
