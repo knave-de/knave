@@ -24,6 +24,16 @@ inherit Knave's Wayland display and, if ready within five seconds, Villain's
 XWayland display. Spawn errors are logged. Commands that exit are reaped, and
 a compositor restart relaunches them against the replacement display.
 
+Startup commands and Villain-launched apps prefer native Wayland. Knave
+supplies backend preferences for GTK, Qt, Firefox, and Electron versions that
+honor the Ozone environment hint. Inherited environment variables override
+those defaults, and Villain's environment file takes precedence for its app
+launches. XWayland is available for X11 apps. To choose it for an individual
+app, use the app's backend flag or set its toolkit variable in the launch
+command, such as `env GDK_BACKEND=x11 app` for GTK or
+`env QT_QPA_PLATFORM=xcb app` for Qt. `XDG_SESSION_TYPE` describes the session
+and does not select the app's backend.
+
 Knave uses `dconf` to apply session-local GTK window-button settings. The
 direct session exports its activation environment and starts its own
 `knave-session@.target`. The target survives compositor restarts. On logout

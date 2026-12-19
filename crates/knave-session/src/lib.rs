@@ -420,6 +420,7 @@ fn start_startup_commands(
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_SOCKET")
             .env_remove("KNAVE_SOCKET")
+            .envs(knave_config::wayland_application_environment())
             .env("WAYLAND_DISPLAY", display)
             .env("KNAVE_SESSION", "1")
             .env("XDG_CURRENT_DESKTOP", "Knave:Villain")
