@@ -325,6 +325,7 @@ impl XwmHandler for Villain {
 
     fn destroyed_window(&mut self, _xwm: XwmId, window: X11Surface) {
         self.remove_x11_window(&window);
+        self.schedule_heap_trim();
     }
 
     /// Translate X11 client geometry into the compositor's outer-frame geometry.
