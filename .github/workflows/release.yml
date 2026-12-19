@@ -154,6 +154,10 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      # The workspace is owned by the runner user, not the container's root.
+      - name: Trust the workspace for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Install Rust
         run: |
           set -euo pipefail
