@@ -3,3 +3,6 @@
 /stage/
 *.swp
 __pycache__/
+/dist/
+/SHA256SUMS.txt
+/knave-*-linux-x86_64.tar.gz

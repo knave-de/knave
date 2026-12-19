@@ -1,0 +1,291 @@
+name: Release
+
+# Tag pushes publish a release. Pull requests touching the packaging, and
+# manual runs, build and smoke-test every distro but never publish.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/actions/system-deps/**
+      - scripts/package-release.sh
+      - scripts/stage-bundle.sh
+      - scripts/install-release.sh
+      - scripts/test-release-package.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  # Source-level gates run once; the per-distro jobs only build and package.
+  checks:
+    name: Checks
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.validate.outputs.version }}
+      tag: ${{ steps.validate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Validate release tag and package version
+        id: validate
+        env:
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          set -euo pipefail
+          # The knave crate inherits its version from [workspace.package].
+          version="$(python3 - <<'PY'
+          import json
+          import subprocess
+
+          metadata = json.loads(
+              subprocess.check_output(
+                  ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]
+              )
+          )
+          print(next(p["version"] for p in metadata["packages"] if p["name"] == "knave"))
+          PY
+          )"
+          if [ "$IS_TAG" = true ]; then
+            tag="${GITHUB_REF_NAME}"
+            if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Release tag '$tag' must match ^v[0-9]+\.[0-9]+\.[0-9]+$ (pre-release suffixes are not allowed)." >&2
+              exit 1
+            fi
+            if [ "${tag#v}" != "$version" ]; then
+              echo "knave package version '$version' does not match release tag '$tag'." >&2
+              exit 1
+            fi
+          else
+            # Dry run: package under a throwaway tag derived from the crate version.
+            tag="v${version}-ci"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      # Tags only: the policy needs the org release graph, and pull request
+      # dry runs exist to prove the distro builds.
+      - name: Enforce official Knave UI and tagged library versions
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: knave-de/.github/actions/check-dependencies@master
+        with:
+          channel: stable
+
+      - name: Install system packages
+        uses: ./.github/actions/system-deps
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+  # One tarball per distribution: the binary links distro-specific sonames.
+  # Fedora and Debian are pinned to the current stable release; Arch is rolling,
+  # so its build date is recorded in the release notes.
+  build:
+    name: Build (${{ matrix.distro }})
+    needs: checks
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: arch
+            image: archlinux:latest
+          - distro: fedora
+            image: fedora:45
+          - distro: debian
+            image: debian:13
+    steps:
+      - name: Install build dependencies (arch)
+        if: matrix.distro == 'arch'
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel ca-certificates curl gawk git glib2 gzip libdrm libinput \
+            libx11 libxcb libxcursor libxkbcommon libxkbcommon-x11 mesa pkgconf \
+            polkit seatd sqlite systemd-libs tar wayland wayland-protocols
+
+      - name: Install build dependencies (fedora)
+        if: matrix.distro == 'fedora'
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            ca-certificates curl diffutils findutils gawk gcc git glib2-devel gzip \
+            libX11-devel libXcursor-devel libdrm-devel libglvnd-devel \
+            libinput-devel libseat-devel libxcb-devel libxkbcommon-devel \
+            libxkbcommon-x11-devel mesa-libEGL-devel mesa-libgbm-devel \
+            pkgconf-pkg-config polkit-devel sqlite-devel systemd-devel tar \
+            wayland-devel wayland-protocols-devel
+
+      - name: Install build dependencies (debian)
+        if: matrix.distro == 'debian'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install --no-install-recommends -y \
+            build-essential ca-certificates curl gawk git libdrm-dev libegl-dev \
+            libgbm-dev libgles-dev libglib2.0-dev libinput-dev \
+            libpolkit-agent-1-dev libpolkit-gobject-1-dev libseat-dev \
+            libsqlite3-dev libudev-dev libwayland-dev libx11-xcb-dev \
+            libxcb1-dev libxcursor-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            pkg-config tar wayland-protocols
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      # The workspace is owned by the runner user, not the container's root.
+      - name: Trust the workspace for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build dist binary
+        run: cargo build --profile dist --locked -p knave
+
+      - name: Verify embedded version string
+        env:
+          VERSION: ${{ needs.checks.outputs.version }}
+        run: |
+          set -euo pipefail
+          expected="knave ${VERSION}"
+          actual="$(./target/dist/knave version)"
+          if [ "$actual" != "$expected" ]; then
+            echo "Expected version '$expected', got '$actual'" >&2
+            exit 1
+          fi
+
+      - name: Package release archive
+        env:
+          TAG: ${{ needs.checks.outputs.tag }}
+        run: bash scripts/package-release.sh "$TAG" "${{ matrix.distro }}"
+
+      - name: Smoke-test the archive in this container
+        env:
+          TAG: ${{ needs.checks.outputs.tag }}
+        run: bash scripts/test-release-package.sh "$TAG"
+
+      - name: Record build environment
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          echo "${{ matrix.distro }}: ${PRETTY_NAME} (${{ matrix.image }}), built $(date -u +%F), $(rustc --version)" \
+            > "build-env-${{ matrix.distro }}.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: knave-${{ matrix.distro }}
+          path: |
+            knave-*-linux-x86_64-${{ matrix.distro }}.tar.gz
+            build-env-${{ matrix.distro }}.txt
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [checks, build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: knave-*
+          merge-multiple: true
+
+      - name: Verify and checksum the release set
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          commit=""
+          for distro in arch fedora debian; do
+            archive="knave-${tag}-linux-x86_64-${distro}.tar.gz"
+            test -f "$archive"
+            info="$(tar -xzOf "$archive" "knave-${tag}-linux-x86_64-${distro}/BUILDINFO")"
+            grep -qx "tag=${tag}" <<<"$info"
+            grep -qx "knave_core=${tag}" <<<"$info"
+            grep -qx "distro=${distro}" <<<"$info"
+            # Every tarball must come from the same commit and knave-ui.
+            summary="$(grep -E '^(commit|knave_ui|version)=' <<<"$info")"
+            if [ -z "$commit" ]; then
+              commit="$summary"
+            elif [ "$commit" != "$summary" ]; then
+              echo "BUILDINFO of $archive disagrees with the other tarballs." >&2
+              exit 1
+            fi
+          done
+          # Exactly the three tarballs, one combined checksum file.
+          test "$(ls knave-*-linux-x86_64-*.tar.gz | wc -l)" -eq 3
+          sha256sum knave-*-linux-x86_64-*.tar.gz > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.checks.outputs.version }}
+        run: |
+          set -euo pipefail
+          {
+            printf '\n### Build environments\n\n'
+            sed 's/^/- /' build-env-*.txt
+          } > build-env.md
+          archives=(knave-"${GITHUB_REF_NAME}"-linux-x86_64-*.tar.gz)
+          if [ -f CHANGELOG.md ] && python3 - "$VERSION" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          version = sys.argv[1]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = re.compile(
+              rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          match = pattern.search(text)
+          notes = match.group(1).strip() if match else ""
+          if not notes:
+              sys.exit(1)
+          pathlib.Path("release-notes.md").write_text(notes + "\n", encoding="utf-8")
+          PY
+          then
+            cat build-env.md >> release-notes.md
+            gh release create "${GITHUB_REF_NAME}" \
+              --title "knave ${GITHUB_REF_NAME}" \
+              --notes-file release-notes.md \
+              "${archives[@]}" \
+              SHA256SUMS.txt
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              --title "knave ${GITHUB_REF_NAME}" \
+              --generate-notes \
+              --notes-file build-env.md \
+              "${archives[@]}" \
+              SHA256SUMS.txt
+          fi

@@ -1,0 +1,38 @@
+name: Knave system packages
+description: Install the native Wayland, compositor and GPU packages the workspace builds and tests against
+runs:
+  using: composite
+  steps:
+    - name: Install native Wayland, compositor and GPU dependencies
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install --no-install-recommends -y \
+          dbus \
+          dconf-cli \
+          dconf-gsettings-backend \
+          gsettings-desktop-schemas \
+          libglib2.0-bin \
+          libdrm-dev \
+          libegl1-mesa-dev \
+          libgbm-dev \
+          libglib2.0-dev \
+          libgles2-mesa-dev \
+          libinput-dev \
+          libpolkit-agent-1-dev \
+          libpolkit-gobject-1-dev \
+          libseat-dev \
+          libudev-dev \
+          libwayland-dev \
+          libx11-xcb-dev \
+          libxcb-composite0-dev \
+          libxcb-damage0-dev \
+          libxcb-render0-dev \
+          libxcb-shm0-dev \
+          libxcb-xfixes0-dev \
+          libxcb-xinput-dev \
+          libxcb1-dev \
+          libxcursor-dev \
+          libxkbcommon-dev \
+          libxkbcommon-x11-dev \
+          wayland-protocols
