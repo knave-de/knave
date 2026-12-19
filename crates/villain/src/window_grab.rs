@@ -122,9 +122,11 @@ impl Villain {
         state: ButtonState,
         time: u32,
     ) -> bool {
-        self.finish_workspace_motion();
-
         if state == ButtonState::Pressed {
+            // Settle before the press picks a target. Releases keep motion:
+            // Shell acts on press, so the release of that click would cut the
+            // transition it just started.
+            self.finish_workspace_motion();
             self.swallowed_buttons.remove(&button);
             self.pressed_buttons.insert(button);
             if self
