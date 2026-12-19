@@ -110,14 +110,25 @@ impl Villain {
     pub(crate) fn workspace_motion_blocked(&self) -> bool {
         self.config.reduced_motion
             || self.screenshot.intercepting_pointer()
-            || self.pointer.is_grabbed()
+            || self.pointer_grab_blocks_motion()
             || self.overview_visible
             || self.overview_mapped()
             || !self.host_focused
             || self.tty.as_ref().is_some_and(|tty| !tty.is_active())
     }
+    /// Drags and popup grabs keep scenes still. A plain click on a shell
+    /// surface, such as a bar workspace button acting on press, does not.
+    fn pointer_grab_blocks_motion(&self) -> bool {
+        self.pointer.is_grabbed()
+            && (self.interaction.is_some()
+                || !self
+                    .pointer
+                    .grab_start_data()
+                    .and_then(|start| start.focus)
+                    .is_some_and(|(surface, _)| self.layer_surface_visible(&surface)))
+    }
     pub(crate) fn timed_workspace_motion(&self) -> bool {
-        self.workspace_motion.active() || self.gestures.settling()
+        self.workspace_motion.active() || self.gestures.settling() || self.overview_motion.timed()
     }
     pub(crate) fn cancel_workspace_motion(&mut self) {
         if self.workspace_motion.active() {
@@ -126,11 +137,16 @@ impl Villain {
             self.refresh_pointer_surface(0);
             self.restore_active_workspace_focus();
         }
+        if self.overview_motion.active() {
+            self.overview_motion.clear();
+            self.request_repaint();
+        }
         self.retire_motion_timer();
         self.trim_dynamic_workspaces();
     }
     pub(crate) fn finish_workspace_motion(&mut self) {
-        if self.timed_workspace_motion() {
+        // Includes a carousel held for Shell's layout after a swipe.
+        if self.timed_workspace_motion() || self.overview_motion.active() {
             self.cancel_workspace_motion();
             self.stop_swipe_visual();
             self.refresh_pointer_surface(0);
@@ -168,6 +184,10 @@ impl Villain {
         if self.workspace_motion_blocked() || width <= 0 {
             return;
         }
+        // A closing Overview zoom would cover the slide on the same output.
+        if self.overview_motion.active() {
+            self.overview_motion.clear();
+        }
         if self.workspace_motion.active() && self.workspace_motion.output != output {
             self.workspace_motion.clear();
         }
@@ -187,6 +207,7 @@ impl Villain {
         let refresh = self
             .workspace_motion
             .output()
+            .or_else(|| self.overview_motion.output())
             .or_else(|| {
                 self.gestures
                     .transition
@@ -211,7 +232,8 @@ impl Villain {
                     });
                 let changed = state.workspace_motion.advance(active, now);
                 let swipe_changed = state.advance_swipe_settle(now);
-                if changed || swipe_changed {
+                let overview_changed = state.overview_motion.advance(now);
+                if changed || swipe_changed || overview_changed {
                     state.request_repaint();
                 }
                 if state.timed_workspace_motion() {
@@ -228,6 +250,7 @@ impl Villain {
             Err(error) => {
                 tracing::warn!(%error, "could not schedule workspace motion");
                 self.workspace_motion.clear();
+                self.overview_motion.clear();
                 self.stop_swipe_visual();
                 self.refresh_pointer_surface(0);
                 self.restore_active_workspace_focus();
@@ -366,6 +389,9 @@ mod lifecycle_tests {
             .workspace_motion
             .start(0, 1, Direction::Next, 1280, Instant::now());
         state.schedule_motion_tick();
+        // The release of the click that switched (e.g. a bar button) keeps the slide.
+        state.handle_compositor_button(0x110, smithay::backend::input::ButtonState::Released, 1);
+        assert!(state.timed_workspace_motion());
         state.handle_compositor_button(0x110, smithay::backend::input::ButtonState::Pressed, 1);
         assert!(!state.timed_workspace_motion());
         assert!(state.workspace_motion.timer.is_none());

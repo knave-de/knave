@@ -224,7 +224,8 @@ pub fn init(
     let egl = unsafe { EGLDisplay::new(gbm.clone())? };
     let context = EGLContext::new(&egl)?;
     tracing::info!(gpu = %path.display(), "initializing GLES renderer");
-    let renderer = unsafe { GlesRenderer::new(context)? };
+    let mut renderer = unsafe { GlesRenderer::new(context)? };
+    crate::render::release_shader_compiler(&mut renderer);
     // Advertise GPU-buffer import to EGL clients such as Kitty.
     use smithay::{backend::renderer::ImportDma, wayland::dmabuf::DmabufFeedbackBuilder};
     let feedback = DmabufFeedbackBuilder::new(device_id, renderer.dmabuf_formats()).build()?;
@@ -488,6 +489,10 @@ impl Tty {
         } else {
             crate::overview_render::elements(state, &mut self.renderer, cursor_elements)?
         };
+        // One more frame deletes this frame's retired textures once it has flipped.
+        if state.appearance_renderer.retired_pending() {
+            state.request_repaint();
+        }
         let elements = state
             .night_light
             .apply(index, &mut self.renderer, size, scale, elements)?;
@@ -1042,8 +1047,12 @@ fn configure_input_device(
             "could not configure tap-to-click"
         );
     }
+    let natural_scroll = crate::input_devices::natural_scroll_default(
+        crate::input_devices::is_touchpad(device),
+        global,
+    );
     if device.config_scroll_has_natural_scroll()
-        && let Err(error) = device.config_scroll_set_natural_scroll_enabled(global.natural_scroll)
+        && let Err(error) = device.config_scroll_set_natural_scroll_enabled(natural_scroll)
     {
         tracing::warn!(
                     device = %device.name(),

@@ -76,6 +76,7 @@ impl Lock {
             && let Some(lock) = self.pending.take()
         {
             lock.lock();
+            tracing::info!("session locked");
             self.confirmed = true;
             for tx in self.waiters.drain(..) {
                 let _ = tx.send(());
@@ -161,6 +162,7 @@ impl Villain {
             .env("WAYLAND_SOCKET", "0")
             .stdin(Stdio::from(std::os::fd::OwnedFd::from(client)))
             .spawn()?;
+        tracing::info!(pid = child.id(), "started the lock screen");
         self.session_lock.pid = Some(child.id());
         self.children.push((self.active_workspace, child));
         if !self.session_lock.active {
@@ -219,6 +221,7 @@ impl SessionLockHandler for Villain {
         self.request_repaint();
     }
     fn unlock(&mut self) {
+        tracing::info!("session unlocked");
         self.session_lock.confirmed = false;
         self.session_lock.active = false;
         self.arm_idle();
