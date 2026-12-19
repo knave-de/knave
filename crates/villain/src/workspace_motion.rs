@@ -110,11 +110,22 @@ impl Villain {
     pub(crate) fn workspace_motion_blocked(&self) -> bool {
         self.config.reduced_motion
             || self.screenshot.intercepting_pointer()
-            || self.pointer.is_grabbed()
+            || self.pointer_grab_blocks_motion()
             || self.overview_visible
             || self.overview_mapped()
             || !self.host_focused
             || self.tty.as_ref().is_some_and(|tty| !tty.is_active())
+    }
+    /// Drags and popup grabs keep scenes still. A plain click on a shell
+    /// surface, such as a bar workspace button acting on press, does not.
+    fn pointer_grab_blocks_motion(&self) -> bool {
+        self.pointer.is_grabbed()
+            && (self.interaction.is_some()
+                || !self
+                    .pointer
+                    .grab_start_data()
+                    .and_then(|start| start.focus)
+                    .is_some_and(|(surface, _)| self.layer_surface_visible(&surface)))
     }
     pub(crate) fn timed_workspace_motion(&self) -> bool {
         self.workspace_motion.active() || self.gestures.settling() || self.overview_motion.timed()
@@ -377,6 +388,9 @@ mod lifecycle_tests {
             .workspace_motion
             .start(0, 1, Direction::Next, 1280, Instant::now());
         state.schedule_motion_tick();
+        // The release of the click that switched (e.g. a bar button) keeps the slide.
+        state.handle_compositor_button(0x110, smithay::backend::input::ButtonState::Released, 1);
+        assert!(state.timed_workspace_motion());
         state.handle_compositor_button(0x110, smithay::backend::input::ButtonState::Pressed, 1);
         assert!(!state.timed_workspace_motion());
         assert!(state.workspace_motion.timer.is_none());
