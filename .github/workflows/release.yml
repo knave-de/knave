@@ -128,7 +128,7 @@ jobs:
         if: matrix.distro == 'fedora'
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            ca-certificates curl findutils gawk gcc git glib2-devel gzip \
+            ca-certificates curl diffutils findutils gawk gcc git glib2-devel gzip \
             libX11-devel libXcursor-devel libdrm-devel libglvnd-devel \
             libinput-devel libseat-devel libxcb-devel libxkbcommon-devel \
             libxkbcommon-x11-devel mesa-libEGL-devel mesa-libgbm-devel \
