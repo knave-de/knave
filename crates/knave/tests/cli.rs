@@ -15,7 +15,7 @@ fn internal_dispatch_rejects_malformed_modes_without_starting_a_desktop() {
         vec!["--internal"],
         vec!["--internal", "unknown"],
         vec!["--internal", "compositor", "--bogus"],
-        vec!["--internal", "quick-settings-service", "extra"],
+        vec!["--internal", "quick-settings-service"],
         vec!["--internal", "charge-limit", "BAT0"],
         vec!["--internal", "charge-limit", "BAT0", "not-a-number"],
         vec!["session", "start", "extra"],

@@ -17,15 +17,36 @@ const MAX_PNG_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PNG_SIDE: u32 = 16384;
 const MAX_PNG_PIXELS: u64 = 16 * 1024 * 1024;
 
-pub fn run(path: &str, fit: &str, output: OutputTarget) -> Result<(), String> {
-    let fit = image_fit(fit)?;
-    let startup_path = match validate_png(Path::new(path)) {
+/// Starts the configured wallpaper on its own thread and Wayland connection.
+/// The `wl_shm` surface stays outside the host's GPU render loop, and reloads
+/// that clear or assign the wallpaper update the running surface.
+pub(crate) fn spawn(
+    config: &knave_config::Config,
+    output: OutputTarget,
+) -> Result<std::thread::JoinHandle<()>, String> {
+    let (path, fit) =
+        match config.effective_wallpaper(&knave_config::DataDirectories::from_environment()) {
+            Some(effective) => (Some(effective.image), image_fit(effective.fit.as_str())?),
+            None => (None, ImageFit::Cover),
+        };
+    std::thread::Builder::new()
+        .name("knave-wallpaper".into())
+        .spawn(move || {
+            if let Err(error) = run(path.as_deref(), fit, output) {
+                eprintln!("knave-shell: wallpaper stopped: {error}");
+            }
+        })
+        .map_err(|e| e.to_string())
+}
+
+fn run(path: Option<&str>, fit: ImageFit, output: OutputTarget) -> Result<(), String> {
+    let startup_path = path.and_then(|path| match validate_png(Path::new(path)) {
         Ok(()) => Some(PathBuf::from(path)),
         Err(error) => {
             eprintln!("knave-shell: wallpaper {path}: {error}; using black");
             None
         }
-    };
+    });
     knave_wayland::run_shm_layer_on_output(
         SurfaceOptions {
             keyboard: KeyboardMode::None,
@@ -37,6 +58,7 @@ pub fn run(path: &str, fit: &str, output: OutputTarget) -> Result<(), String> {
             path: startup_path,
             fit,
             worker: None,
+            stale: false,
         },
         output,
     )
@@ -113,6 +135,22 @@ struct Wallpaper {
     path: Option<PathBuf>,
     fit: ImageFit,
     worker: Option<ReloadWorker>,
+    // The host drains updates before asking whether to redraw, so an applied
+    // update must stay visible here until it is rendered.
+    stale: bool,
+}
+
+impl Wallpaper {
+    fn apply(&mut self, update: ReloadUpdate) {
+        match update {
+            ReloadUpdate::Image { fit, path } => {
+                self.fit = fit;
+                self.path = path;
+            }
+            ReloadUpdate::FitChange { fit } => self.fit = fit,
+        }
+        self.stale = true;
+    }
 }
 
 impl ShmLayerApp for Wallpaper {
@@ -132,22 +170,18 @@ impl ShmLayerApp for Wallpaper {
     }
 
     fn update(&mut self) {
-        match self.worker.as_ref().and_then(ReloadWorker::take_update) {
-            Some(ReloadUpdate::Image { fit, path }) => {
-                self.fit = fit;
-                self.path = path;
-            }
-            Some(ReloadUpdate::FitChange { fit }) => self.fit = fit,
-            None => {}
+        if let Some(update) = self.worker.as_ref().and_then(ReloadWorker::take_update) {
+            self.apply(update);
         }
     }
 
     fn needs_redraw(&self) -> bool {
-        self.worker.as_ref().is_some_and(ReloadWorker::pending)
+        self.stale || self.worker.as_ref().is_some_and(ReloadWorker::pending)
     }
 
     fn render(&mut self, width: u32, height: u32, pixels: &mut [u8]) {
         self.update();
+        self.stale = false;
         if let Some(path) = &self.path {
             if let Err(error) = render_png_xrgb8888(path, self.fit, width, height, pixels) {
                 eprintln!(
@@ -398,6 +432,24 @@ mod tests {
                 .unwrap();
         }
         bytes
+    }
+
+    #[test]
+    fn an_applied_reload_stays_pending_until_rendered() {
+        let mut wallpaper = Wallpaper {
+            path: None,
+            fit: ImageFit::Cover,
+            worker: None,
+            stale: false,
+        };
+        assert!(!wallpaper.needs_redraw());
+        wallpaper.apply(ReloadUpdate::FitChange {
+            fit: ImageFit::Contain,
+        });
+        assert!(wallpaper.needs_redraw());
+        let mut pixels = vec![0; 4 * 4 * 4];
+        wallpaper.render(4, 4, &mut pixels);
+        assert!(!wallpaper.needs_redraw());
     }
 
     #[test]

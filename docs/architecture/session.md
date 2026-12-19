@@ -8,28 +8,53 @@ process mode. Direct sessions use TTY/DRM. Nested sessions use Winit.
 The supervisor snapshots existing Wayland sockets and waits for a new
 compositor-owned socket before launching Shell. It hosts the enabled resident
 layer-shell surfaces (bars, initially hidden Overview, Quick Settings, and
-Notifications panels) inside one shared `shell-host` process, launches static
-`wl_shm` wallpaper processes per configured output, and runs standalone daemon
-services (`quick-settings-service`). Villain toggles Overview through the
-desktop contract. Direct sessions also run the native Polkit agent for the
-current logind session.
+Notifications panels) inside one shared `shell-host` process. The host also
+draws one static `wl_shm` wallpaper per output, each on its own thread and
+Wayland connection, so wallpapers stay off the GPU. A wallpaper follows
+configuration reloads, and a cleared wallpaper draws black like the
+compositor background. Notifications and Quick Settings run as threads of the
+supervisor and outlive compositor restarts. After a restart, Quick Settings
+sends Night Light to the new compositor. Villain toggles Overview through the
+desktop contract. In direct sessions the Shell host also runs the native
+Polkit agent for the current logind session, so the agent restarts with the
+host.
+
+Helpers share a process when they share a lifetime and failure domain. Each
+extra process costs about 2.5 MiB of private memory for relocated code,
+allocator state and stacks. Keep a helper separate only when it must outlive
+or supervise another.
 
 On recognized Mesa/NVIDIA hybrid systems with a Mesa-driven direct display,
 the supervisor uses Mesa EGL for Villain and the resident Shell host. It keeps
 the compositor's DRM selection, honors explicit graphics overrides, and keeps
 its automatic choice out of launched applications.
 
+The supervisor waits for Villain's first desktop answer as long as Villain is
+running, up to two minutes, because loading and GPU setup can take many
+seconds on a cold disk or under memory pressure. It logs once when startup
+passes ten seconds.
+
+For direct Intel sessions, the supervisor disables Mesa buffer-object reuse in
+Villain and the Shell host so deleted render targets and hidden surfaces'
+swapchains can be released when rendering goes idle. Launched applications keep
+their normal driver settings. An explicit `bo_reuse` environment setting takes
+precedence.
+
 Startup commands run as executable/argument arrays after Shell starts. They
-inherit Knave's Wayland display and, if ready within five seconds, Villain's
+inherit Knave's Wayland display and, if ready within 60 seconds, Villain's
 XWayland display. Spawn errors are logged. Commands that exit are reaped, and
 a compositor restart relaunches them against the replacement display.
 
-Knave uses `dconf` to apply session-local GTK window-button settings. The
-direct session exports its activation environment and starts its own
-`knave-session@.target`. The target survives compositor restarts. On logout
-the supervisor stops its instance and clears shared activation variables only
-while it still owns the profile and display. Nested sessions leave the host
-activation environment alone.
+Knave uses `dconf` to apply session-local GTK window-button settings. Running
+processes never reload that database, so the session also exports
+`GTK_USE_PORTAL=1`. GTK3 then reads settings from the Knave portal, as GTK4
+already does, and follows later changes live. This also routes GTK3 file
+choosers and URI opening through the portal. The direct session exports its
+activation environment and starts its own `knave-session@.target`. The target
+survives compositor restarts. On logout the supervisor stops its instance,
+restores `GTK_USE_PORTAL`, and clears shared activation variables only while it
+still owns the profile and display. Nested sessions leave the host activation
+environment alone.
 
 ## Recovery and shutdown
 

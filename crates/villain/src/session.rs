@@ -30,6 +30,7 @@ const ACTIVATION_KEYS: &[&str] = &[
     "XDP_KNAVE_ENABLED",
     "DCONF_PROFILE",
     "GSETTINGS_BACKEND",
+    "GTK_USE_PORTAL",
 ];
 /// Removes the Wayland socket owned by one Villain process on every exit path.
 pub struct SocketCleanup {
@@ -79,6 +80,7 @@ pub fn prepare_environment(state: &mut Villain) {
             "XDP_KNAVE_ENABLED",
             "DCONF_PROFILE",
             "GSETTINGS_BACKEND",
+            "GTK_USE_PORTAL",
             "XDG_CONFIG_DIRS",
         ] {
             if let Ok(value) = std::env::var(key) {
@@ -254,6 +256,7 @@ pub fn activate(state: &mut Villain, restart_portal: bool) {
             tracing::warn!(%error, "could not register GTK policy activation cleanup");
             environment.remove("DCONF_PROFILE");
             environment.remove("GSETTINGS_BACKEND");
+            environment.remove("GTK_USE_PORTAL");
             environment.remove("XDG_CONFIG_DIRS");
         }
     }
