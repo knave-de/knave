@@ -61,6 +61,8 @@ fi
 "${install_cmd[@]}" -Dm755 "$root/target/release/knave" "$prefix/bin/knave"
 "${install_cmd[@]}" -Dm644 "$root/share/systemd/user/knave-session@.target" "$prefix/share/systemd/user/knave-session@.target"
 "${install_cmd[@]}" -Dm644 "$root/crates/villain/share/xdg-desktop-portal/villain-portals.conf" "$prefix/share/xdg-desktop-portal/villain-portals.conf"
+"${install_cmd[@]}" -Dm644 "$root/share/applications/knave-mimeapps.list" "$prefix/share/applications/knave-mimeapps.list"
+"${install_cmd[@]}" -Dm644 "$root/share/xdg-terminal-exec/knave-xdg-terminals.list" "$prefix/share/xdg-terminal-exec/knave-xdg-terminals.list"
 "${install_cmd[@]}" -Dm644 "$root/README.md" "$prefix/share/doc/knave/README.md"
 for wallpaper in "$root"/share/knave/themes/knave/wallpapers/*.png; do
     "${install_cmd[@]}" -Dm644 "$wallpaper" "$prefix/share/knave/themes/knave/wallpapers/$(basename -- "$wallpaper")"
