@@ -88,6 +88,9 @@ pub struct Overview {
     next_id: u64,
     query: TextEdit,
     apps: Apps,
+    /// A ready catalog loaded by a worker that has since stopped, along with its
+    /// application watch; the next visit reloads it in the background.
+    catalog_stale: bool,
     icons: icons::Icons,
     loader: Option<Loader>,
     /// Consumed when the worker starts.
@@ -186,6 +189,7 @@ impl Overview {
             next_id: 100_000,
             query: TextEdit::new("").expect("empty text"),
             apps: Apps::Unloaded,
+            catalog_stale: false,
             icons: icons::Icons::default(),
             loader: None,
             lookup: None,
@@ -525,16 +529,24 @@ impl Overview {
         self.loader.as_ref().expect("started above")
     }
     fn ensure_catalog(&mut self) {
-        if matches!(self.apps, Apps::Unloaded) {
-            let env = self
-                .catalog_env
-                .clone()
-                .unwrap_or_else(Environment::from_process);
-            self.apps = if self.loader().submit(Job::Catalog(env)) {
+        let unloaded = matches!(self.apps, Apps::Unloaded);
+        if !unloaded && !self.catalog_stale {
+            return;
+        }
+        let env = self
+            .catalog_env
+            .clone()
+            .unwrap_or_else(Environment::from_process);
+        let submitted = self.loader().submit(Job::Catalog(env));
+        if unloaded {
+            self.apps = if submitted {
                 Apps::Loading
             } else {
                 Apps::Unavailable
             };
+        } else if submitted {
+            // Keep showing the stale catalog until its replacement arrives.
+            self.catalog_stale = false;
         }
     }
     /// Move finished worker results into UI state.
@@ -806,7 +818,8 @@ impl Application for Overview {
         // Minimized icons resolve through the catalog; warm it up before any
         // query when the desktop already reports minimized windows. This is
         // event-driven here, never on the frame path.
-        if matches!(self.apps, Apps::Unloaded) && snapshot.overview_visible {
+        if snapshot.overview_visible && (matches!(self.apps, Apps::Unloaded) || self.catalog_stale)
+        {
             self.ensure_catalog();
         }
         self.dirty = true;
@@ -943,7 +956,14 @@ impl Application for Overview {
         self.pane_cards.shrink_to_fit();
         self.display = knave_ui::DisplayList::default();
         self.focused_icon = None;
+        // The worker owns the application watch, and a pending catalog result
+        // goes with it: reload on the next visit instead of trusting either.
         self.loader = None;
+        match self.apps {
+            Apps::Ready(_) => self.catalog_stale = true,
+            Apps::Loading | Apps::Unavailable => self.apps = Apps::Unloaded,
+            Apps::Unloaded => {}
+        }
     }
     fn needs_frame(&self) -> bool {
         self.dirty
