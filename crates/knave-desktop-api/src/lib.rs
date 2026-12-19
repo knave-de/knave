@@ -22,6 +22,8 @@ use thiserror::Error;
 pub const SOCKET_ENVIRONMENT_VARIABLE: &str = "KNAVE_SOCKET";
 pub const EGL_VENDOR_FILENAMES: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
 pub const AUTO_EGL_VENDOR: &str = "KNAVE_AUTO_EGL_VENDOR";
+pub const MESA_BO_REUSE: &str = "bo_reuse";
+pub const AUTO_MESA_BO_REUSE: &str = "KNAVE_AUTO_MESA_BO_REUSE";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(transparent)]

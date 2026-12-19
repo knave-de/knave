@@ -17,6 +17,7 @@ mod frame_clock;
 mod gesture_test;
 mod gestures;
 mod handlers;
+mod heap;
 mod idle;
 mod input_devices;
 mod ipc;
@@ -65,11 +66,18 @@ pub fn direct_device_for_backend(
 }
 
 fn unrestrict_application_egl(command: &mut std::process::Command) {
-    use knave_desktop_api::{AUTO_EGL_VENDOR, EGL_VENDOR_FILENAMES};
+    use knave_desktop_api::{
+        AUTO_EGL_VENDOR, AUTO_MESA_BO_REUSE, EGL_VENDOR_FILENAMES, MESA_BO_REUSE,
+    };
     if std::env::var_os(AUTO_EGL_VENDOR).is_some() {
         command
             .env_remove(AUTO_EGL_VENDOR)
             .env_remove(EGL_VENDOR_FILENAMES);
+    }
+    if std::env::var_os(AUTO_MESA_BO_REUSE).is_some() {
+        command
+            .env_remove(AUTO_MESA_BO_REUSE)
+            .env_remove(MESA_BO_REUSE);
     }
 }
 
