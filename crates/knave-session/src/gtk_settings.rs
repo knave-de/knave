@@ -62,6 +62,7 @@ pub(super) struct Policy {
     base: String,
     fallback_profile: PathBuf,
     original_backend: String,
+    original_use_portal: String,
     original_config_dirs: std::ffi::OsString,
     gtk_config_dirs: std::ffi::OsString,
 }
@@ -155,6 +156,7 @@ impl Policy {
             base: base.to_owned(),
             fallback_profile: runtime.join("knave-dconf-base-profile"),
             original_backend: env::var("GSETTINGS_BACKEND").unwrap_or_else(|_| "dconf".into()),
+            original_use_portal: env::var("GTK_USE_PORTAL").unwrap_or_default(),
             original_config_dirs,
             gtk_config_dirs,
         })
@@ -218,6 +220,9 @@ pub(super) fn configure(
         command
             .env("DCONF_PROFILE", profile)
             .env("GSETTINGS_BACKEND", "dconf")
+            // Running processes never reload the policy file-db. GTK3 follows
+            // later policy changes only when it reads settings from the portal.
+            .env("GTK_USE_PORTAL", "1")
             .env("KNAVE_GTK_SETTINGS_PROFILE", profile);
         if let Some(config_dirs) = gtk_config_dirs {
             command.env("XDG_CONFIG_DIRS", config_dirs);
@@ -457,6 +462,9 @@ impl Policy {
             .args(SESSION_KEYS.iter().map(|key| format!("{key}=")))
             .arg(format!("DCONF_PROFILE={}", self.fallback_profile.display()))
             .arg(format!("GSETTINGS_BACKEND={}", self.original_backend))
+            // GTK only enables portals for a value starting with `1`, so an
+            // empty value restores the default when nothing was inherited.
+            .arg(format!("GTK_USE_PORTAL={}", self.original_use_portal))
             .arg({
                 let mut assignment = std::ffi::OsString::from("XDG_CONFIG_DIRS=");
                 assignment.push(&self.original_config_dirs);
@@ -731,6 +739,7 @@ mod tests {
                 for key in SESSION_KEYS {
                     assert!(actual.contains(&format!(" {key}= ")));
                 }
+                assert!(actual.contains(" GTK_USE_PORTAL="));
                 println!(
                     "Logout stopped its target and cleared {}",
                     SESSION_KEYS.join(", ")
@@ -739,6 +748,20 @@ mod tests {
             .await
             .unwrap();
         });
+    }
+
+    #[test]
+    fn configured_children_read_gtk_settings_from_the_portal() {
+        let mut command = Command::new("true");
+        configure(&mut command, Some(Path::new("/run/profile")), None);
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == "GTK_USE_PORTAL" && value == Some("1".as_ref()))
+        );
+        let mut command = Command::new("true");
+        configure(&mut command, None, None);
+        assert_eq!(command.get_envs().count(), 0);
     }
 
     #[test]

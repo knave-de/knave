@@ -2,6 +2,8 @@
 pub(crate) use paint::normalized_radii;
 #[path = "paint.rs"]
 mod paint;
+#[path = "retire.rs"]
+mod retire;
 #[path = "titlebar.rs"]
 mod titlebar;
 use crate::{focus::KeyboardFocus, state::Villain};
@@ -10,6 +12,7 @@ use knave_config::{
     appearance::{Corners, Edges, ViewEffects, rgba},
 };
 use paint::*;
+use retire::{RetireOnDrop, TextureRetirement};
 use smithay::{
     backend::{
         allocator::Fourcc,
@@ -25,8 +28,8 @@ use smithay::{
                 utils::{CropRenderElement, Relocate, RelocateRenderElement},
             },
             gles::{
-                GlesError, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
-                UniformName, UniformType,
+                GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture,
+                Uniform, UniformName, UniformType,
                 element::{PixelShaderElement, TextureShaderElement},
             },
             utils::CommitCounter,
@@ -36,7 +39,7 @@ use smithay::{
     utils::{Logical, Physical, Rectangle, Scale, Size, Transform},
     wayland::{seat::WaylandFocus, shell::wlr_layer::Layer},
 };
-use std::{collections::VecDeque, time::Instant};
+use std::{collections::VecDeque, ops::RangeInclusive, sync::Arc, time::Instant};
 
 smithay::backend::renderer::element::render_elements! {
     pub EffectElement<=GlesRenderer>;
@@ -47,6 +50,7 @@ smithay::backend::renderer::element::render_elements! {
     Shape=PixelShaderElement,
     Texture=TextureRenderElement<GlesTexture>,
     Filter=TextureShaderElement,
+    Pane=PaneShader,
 }
 
 #[derive(Debug)]
@@ -90,7 +94,10 @@ struct SceneKey {
 struct CachedScene {
     key: SceneKey,
     pixels: i64,
+    /// Lets overview panes sample the composed scene without copying it.
+    source: GlesTexture,
     texture: TextureBuffer<GlesTexture>,
+    _retire: RetireOnDrop,
 }
 #[derive(Default)]
 pub(crate) struct EffectsRenderer {
@@ -99,6 +106,11 @@ pub(crate) struct EffectsRenderer {
     scenes: VecDeque<CachedScene>,
     panes: VecDeque<CachedPane>,
     pane_refresh_budget: usize,
+    /// Workspaces whose overview panes track client content every frame.
+    overview_live: Option<RangeInclusive<usize>>,
+    /// A pane fell back to stale or placeholder content for lack of budget.
+    pane_deferred: bool,
+    retired: TextureRetirement,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum SceneLayers {
@@ -121,7 +133,112 @@ struct CachedPane {
     target: Size<i32, Physical>,
     corner_radius: u16,
     sources: Vec<SourceKey>,
-    texture: TextureBuffer<GlesTexture>,
+    /// Present for snapshot panes, which ignore client commits and refresh only
+    /// when this layout changes or the workspace is demoted from the live set.
+    snapshot: Option<SnapshotLayout>,
+    shader: PaneShader,
+    /// Retained so motion can redraw the cached content at a new rectangle or
+    /// opacity without composing the workspace again.
+    content: GlesTexture,
+    crop: Rectangle<i32, Physical>,
+    scale: f64,
+    radii: [f32; 4],
+    shader_geometry: Geometry,
+    shader_alpha: f32,
+    _retire: RetireOnDrop,
+}
+
+impl CachedPane {
+    fn update_shader(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        program: &GlesTexProgram,
+        display: Geometry,
+        alpha: f32,
+    ) {
+        if self.shader_geometry == display && self.shader_alpha.to_bits() == alpha.to_bits() {
+            return;
+        }
+        self.shader = PaneShader(Arc::new(texture_shader_at_scale(
+            renderer,
+            self.content.clone(),
+            program,
+            display,
+            self.crop,
+            self.scale,
+            self.radii,
+            alpha,
+            self.crop,
+        )));
+        self.shader_geometry = display;
+        self.shader_alpha = alpha;
+    }
+}
+type SnapshotLayout = (
+    Size<i32, Logical>,
+    Vec<(
+        Option<knave_desktop_api::WindowId>,
+        Geometry,
+        Geometry,
+        [bool; 4],
+    )>,
+);
+fn snapshot_layout(state: &Villain, workspace: usize) -> SnapshotLayout {
+    (
+        state.workspace_output_geometry(workspace).size,
+        state
+            .workspace_layout(workspace)
+            .into_iter()
+            .map(|(window, rect, fullscreen, maximized, tiled, visible)| {
+                (
+                    state.window_id(&window),
+                    rect,
+                    window.geometry(),
+                    [fullscreen, maximized, tiled, visible],
+                )
+            })
+            .collect(),
+    )
+}
+/// Scene scale that lands a workspace of `source` logical size on a pane of
+/// `target` physical pixels without a larger intermediate. Never above the
+/// output scale, so enlarged panes keep output-resolution sources.
+/// The centered texel rectangle of `texture` that covers `target`, matching
+/// the Zoom placement used for composed pane content.
+pub(super) fn cover_crop(
+    texture: Size<i32, smithay::utils::Buffer>,
+    target: Size<i32, Physical>,
+) -> Rectangle<i32, Physical> {
+    if texture.w <= 0 || texture.h <= 0 || target.w <= 0 || target.h <= 0 {
+        return Rectangle::from_size((texture.w.max(0), texture.h.max(0)).into());
+    }
+    let zoom = f64::max(
+        f64::from(target.w) / f64::from(texture.w),
+        f64::from(target.h) / f64::from(texture.h),
+    );
+    let w = ((f64::from(target.w) / zoom).round() as i32).clamp(1, texture.w);
+    let h = ((f64::from(target.h) / zoom).round() as i32).clamp(1, texture.h);
+    Rectangle::new(
+        ((texture.w - w) / 2, (texture.h - h) / 2).into(),
+        (w, h).into(),
+    )
+}
+
+pub(super) fn thumbnail_scale(
+    output_scale: f64,
+    source: Size<i32, Logical>,
+    target: Size<i32, Physical>,
+) -> f64 {
+    let source = physical_rect(Rectangle::from_size(source), output_scale).size;
+    if source.w <= 0 || source.h <= 0 || target.w <= 0 || target.h <= 0 {
+        return output_scale;
+    }
+    // Matches the Zoom (cover) behavior used to place the scene in its pane.
+    let zoom = f64::max(
+        f64::from(target.w) / f64::from(source.w),
+        f64::from(target.h) / f64::from(source.h),
+    );
+    output_scale * zoom.min(1.0)
 }
 const MAX_PIXELS: i64 = 36 * 1024 * 1024;
 const SLOW_SCENE_STAGE_US: u128 = 8_000;
@@ -254,21 +371,88 @@ fn window_elements(
 }
 
 impl EffectsRenderer {
+    /// Deletes textures dropped by earlier frames; see [`TextureRetirement`].
+    pub(crate) fn release_retired(&self, renderer: &mut GlesRenderer) {
+        self.retired.release(renderer);
+    }
+    pub(crate) fn retired_pending(&self) -> bool {
+        self.retired.pending()
+    }
     pub(crate) fn begin_overview_frame(&mut self) {
-        // Shell submits at most sixteen thumbnails plus the selected pane.
+        // Bounds pane renders per frame; panes past it are redrawn next frame.
         self.pane_refresh_budget = 17;
     }
     /// Overview thumbnails and their preview scenes are only reusable while the
     /// overview is up; keep their textures from lingering in GPU memory after it
-    /// closes. Wallpaper/All scenes stay cached for workspace motion and focus.
-    pub(crate) fn release_overview_cache(&mut self) {
+    /// closes.
+    pub(crate) fn release_overview_cache(&mut self) -> bool {
+        let released_panes = !self.panes.is_empty();
+        let scene_count = self.scenes.len();
         self.panes.clear();
+        self.overview_live = None;
         self.scenes
             .retain(|entry| entry.key.layers != SceneLayers::Preview);
+        released_panes || self.scenes.len() != scene_count
+    }
+
+    pub(crate) fn release_idle_workspace_scenes(
+        &mut self,
+        visible: impl Iterator<Item = usize> + Clone,
+    ) -> bool {
+        let scene_count = self.scenes.len();
+        self.scenes.retain(|entry| match entry.key.layers {
+            SceneLayers::None | SceneLayers::Preview => true,
+            SceneLayers::Wallpaper => false,
+            SceneLayers::All => visible.clone().any(|index| index == entry.key.workspace),
+        });
+        self.scenes.len() != scene_count
     }
     pub(crate) fn clear(&mut self) {
         self.scenes.clear();
         self.panes.clear();
+        self.overview_live = None;
+    }
+
+    /// Applies the live overview set. Demoted workspaces lose their live pane
+    /// textures and preview scene, so their thumbnails are re-rendered once as
+    /// snapshots; preview scenes outside the live set are never retained.
+    pub(crate) fn set_overview_live(&mut self, live: Option<RangeInclusive<usize>>) -> bool {
+        let contains = |range: &Option<RangeInclusive<usize>>, workspace: usize| {
+            range
+                .as_ref()
+                .is_some_and(|range| range.contains(&workspace))
+        };
+        let previous = std::mem::replace(&mut self.overview_live, live);
+        let pane_count = self.panes.len();
+        let scene_count = self.scenes.len();
+        let live = &self.overview_live;
+        self.panes
+            .retain(|pane| !contains(&previous, pane.workspace) || contains(live, pane.workspace));
+        self.scenes.retain(|entry| {
+            entry.key.layers != SceneLayers::Preview || contains(live, entry.key.workspace)
+        });
+        self.panes.len() != pane_count || self.scenes.len() != scene_count
+    }
+
+    pub(crate) fn take_pane_deferred(&mut self) -> bool {
+        std::mem::take(&mut self.pane_deferred)
+    }
+
+    fn cached_pane_element(
+        &mut self,
+        index: usize,
+        renderer: &mut GlesRenderer,
+        display: Geometry,
+        alpha: f32,
+    ) -> Result<EffectElement, EffectError> {
+        self.ensure_programs(renderer)
+            .map_err(EffectError::Renderer)?;
+        let mut cached = self.panes.remove(index).expect("pane cache index");
+        let program = &self.programs.as_ref().expect("compiled pane shader").1;
+        cached.update_shader(renderer, program, display, alpha);
+        let element = EffectElement::Pane(cached.shader.clone());
+        self.panes.push_back(cached);
+        Ok(element)
     }
 
     pub(crate) fn remove_titlebar(&mut self, window_id: knave_desktop_api::WindowId) {
@@ -678,8 +862,13 @@ impl EffectsRenderer {
             };
             let window_pixels = pixels(content_target) * 2 + titlebar_pixels;
             if live_pixels + window_pixels > MAX_PIXELS && live_pixels > 0 {
-                let lower_texture =
-                    render_scaled_texture(renderer, target, render_scale, &elements, background)?;
+                let lower_texture = self.retired.hold(render_scaled_texture(
+                    renderer,
+                    target,
+                    render_scale,
+                    &elements,
+                    background,
+                )?);
                 let lower_buffer = TextureBuffer::from_texture(
                     renderer,
                     lower_texture,
@@ -713,13 +902,13 @@ impl EffectsRenderer {
                             1.0,
                             Kind::Unspecified,
                         );
-                    let content = render_scaled_texture(
+                    let content = self.retired.hold(render_scaled_texture(
                         renderer,
                         content_target.size,
                         render_scale,
                         &root_elements,
                         [0.0; 4],
-                    )?;
+                    )?);
                     let mask = if mask_titlebar {
                         Rectangle::new(frame_target.loc - content_target.loc, frame_target.size)
                     } else {
@@ -763,13 +952,13 @@ impl EffectsRenderer {
                         (-bar_target.loc.x, -bar_target.loc.y),
                         Relocate::Relative,
                     );
-                    let texture = render_scaled_texture(
+                    let texture = self.retired.hold(render_scaled_texture(
                         renderer,
                         bar_target.size,
                         render_scale,
                         &[relocated],
                         [0.0; 4],
-                    )?;
+                    )?);
                     filtered_at_scale(
                         renderer,
                         texture,
@@ -815,13 +1004,13 @@ impl EffectsRenderer {
                             )
                         })
                         .collect();
-                    let mut backdrop = render_scaled_texture(
+                    let mut backdrop = self.retired.hold(render_scaled_texture(
                         renderer,
                         capture.size,
                         render_scale,
                         &relocated,
                         background,
-                    )?;
+                    )?);
                     // Blur passes run in backdrop pixels; the radius stays logical on screen.
                     let radius = f32::from(style.blur.radius) * render_scale as f32;
                     for _ in 0..style.blur.passes {
@@ -836,13 +1025,13 @@ impl EffectsRenderer {
                                 direction,
                                 radius,
                             );
-                            backdrop = render_scaled_texture(
+                            backdrop = self.retired.hold(render_scaled_texture(
                                 renderer,
                                 capture.size,
                                 1.0,
                                 &[element],
                                 [0.0; 4],
-                            )?;
+                            )?);
                         }
                     }
                     let source =
@@ -918,10 +1107,16 @@ impl EffectsRenderer {
         }
         unmanaged.extend(elements);
         upper.extend(unmanaged);
-        let texture = render_scaled_texture(renderer, target, render_scale, &upper, background)?;
+        let source = self.retired.hold(render_scaled_texture(
+            renderer,
+            target,
+            render_scale,
+            &upper,
+            background,
+        )?);
         let texture = TextureBuffer::from_texture(
             renderer,
-            texture,
+            source.clone(),
             1,
             Transform::Normal,
             Some(vec![Rectangle::from_size((target.w, target.h).into())]),
@@ -939,6 +1134,8 @@ impl EffectsRenderer {
         self.scenes.push_back(CachedScene {
             key,
             pixels: target_pixels,
+            _retire: RetireOnDrop::new(&source, &self.retired),
+            source,
             texture,
         });
         log_slow_scene_stage("effects_composition", effects_started, window_count);
@@ -961,61 +1158,55 @@ impl EffectsRenderer {
         display: Geometry,
         alpha: f32,
         in_motion: bool,
+        largest_live_pane: Option<Geometry>,
     ) -> Result<EffectElement, EffectError> {
-        use smithay::backend::renderer::element::utils::{
-            ConstrainAlign, ConstrainScaleBehavior, constrain_render_elements,
-        };
-        let geometry = Rectangle::new(display.loc, size);
-        // Panes are drawn at output resolution like the desktop they preview.
+        // Each pane texture has the same pixel dimensions as its destination.
         let scale = state.config.output_scale;
-        let target = physical_rect(geometry, scale).size;
-        let full_target = Rectangle::from_size(target);
+        let geometry = Rectangle::new(display.loc, size);
+        // Key the physical target by the settled size so motion at a fractional
+        // output scale does not miss the cache as the displayed location moves.
+        let target = physical_rect(Rectangle::from_size(size), scale).size;
         let same_pane = |p: &CachedPane| {
             p.workspace == workspace
-                && p.geometry.size == geometry.size
+                && p.geometry.size == size
                 && p.target == target
                 && p.corner_radius == corner_radius
         };
-        // Skip even the scene lookup: with effects it recomposes the workspace.
+        // Skip even the scene lookup while the overview is in motion: it would
+        // recompose the workspace on every animation frame.
         if in_motion && let Some(index) = self.panes.iter().position(same_pane) {
-            let cached = self.panes.remove(index).expect("pane cache index");
-            let element = EffectElement::Texture(scaled_texture_element(
-                &cached.texture,
-                display,
-                full_target,
-                scale,
-                alpha,
-            ));
-            self.panes.push_back(cached);
-            return Ok(element);
+            return self.cached_pane_element(index, renderer, display, alpha);
         }
-        let scene = self.scene(state, renderer, workspace, SceneLayers::Preview, scale)?;
-        let sources: Vec<_> = scene
-            .iter()
-            .map(|element| source_key(element, scale))
-            .collect();
-        if let Some(index) = self
-            .panes
-            .iter()
-            .position(|p| same_pane(p) && p.sources == sources)
-            .or_else(|| {
-                (self.pane_refresh_budget == 0)
-                    .then(|| self.panes.iter().position(same_pane))
-                    .flatten()
-            })
-        {
-            let cached = self.panes.remove(index).expect("pane cache index");
-            let element = EffectElement::Texture(scaled_texture_element(
-                &cached.texture,
-                display,
-                full_target,
-                scale,
-                alpha,
-            ));
-            self.panes.push_back(cached);
-            return Ok(element);
+        let source = state.workspace_output_geometry(workspace).size;
+        // The full preview and its strip card share one scene, sized for the
+        // largest pane that samples it.
+        let (scene, sources, snapshot) = if let Some(largest) = largest_live_pane {
+            let largest = physical_rect(largest, scale).size;
+            let (scene, scene_scale) =
+                self.pane_scene(state, renderer, workspace, scale, source, largest)?;
+            let sources = scene
+                .iter()
+                .map(|element| source_key(element, scene_scale))
+                .collect();
+            (Some((scene, scene_scale)), sources, None)
+        } else {
+            (None, Vec::new(), Some(snapshot_layout(state, workspace)))
+        };
+        let current = self.panes.iter().position(|p| {
+            same_pane(p)
+                && match &snapshot {
+                    Some(layout) => p.snapshot.as_ref() == Some(layout),
+                    None => p.snapshot.is_none() && p.sources == sources,
+                }
+        });
+        if let Some(index) = current {
+            return self.cached_pane_element(index, renderer, display, alpha);
         }
         if self.pane_refresh_budget == 0 {
+            self.pane_deferred = true;
+            if let Some(index) = self.panes.iter().position(same_pane) {
+                return self.cached_pane_element(index, renderer, display, alpha);
+            }
             let location = display
                 .loc
                 .to_physical_precise_round(state.config.output_scale);
@@ -1047,56 +1238,137 @@ impl EffectsRenderer {
         {
             self.panes.pop_front();
         }
-        let source = state.workspace_output_geometry(workspace).size;
-        let elements: Vec<_> = constrain_render_elements(
-            scene,
-            (0, 0),
-            full_target,
-            // Preview scenes take their workspace's output size, which differs
-            // between nested outputs.
-            physical_rect(Rectangle::from_size(source), scale),
-            ConstrainScaleBehavior::Zoom,
-            ConstrainAlign::CENTER,
-            Scale::from(scale),
-        )
-        .collect();
-        let texture =
-            render_scaled_texture(renderer, target, scale, &elements, [0.0, 0.0, 0.0, 1.0])?;
+        let (content, crop) = match scene {
+            Some((scene, scene_scale)) => {
+                self.pane_content(renderer, workspace, scene, source, target, scene_scale)?
+            }
+            None => {
+                let result = self
+                    .pane_scene(state, renderer, workspace, scale, source, target)
+                    .and_then(|(scene, scene_scale)| {
+                        self.pane_content(renderer, workspace, scene, source, target, scene_scale)
+                    });
+                // The finished snapshot is the only retained copy.
+                self.scenes.retain(|entry| {
+                    entry.key.workspace != workspace || entry.key.layers != SceneLayers::Preview
+                });
+                result?
+            }
+        };
         self.ensure_programs(renderer)
             .map_err(EffectError::Renderer)?;
-        // Rounding runs in pane pixels, so the logical radius is scaled once here.
+        // Shade the corners when drawing the pane onto the output. The radius
+        // is logical; a cropped scene has a different texel-to-pane ratio.
         let radius = f32::from(corner_radius)
-            .min(geometry.size.w as f32 / 2.0)
-            .min(geometry.size.h as f32 / 2.0)
-            * scale as f32;
-        let element = filtered(
+            .min(size.w as f32 / 2.0)
+            .min(size.h as f32 / 2.0)
+            * crop.size.w as f32
+            / target.w.max(1) as f32;
+        let radii = [radius; 4];
+        let retire = RetireOnDrop::new(&content, &self.retired);
+        let shader = PaneShader(Arc::new(texture_shader_at_scale(
             renderer,
-            texture,
+            content.clone(),
             &self.programs.as_ref().expect("compiled pane shader").1,
-            (0, 0).into(),
-            [radius; 4],
-            1.0,
-            (0.0, 0.0),
-            0.0,
-        );
-        let texture = render_scaled_texture(renderer, target, 1.0, &[element], [0.0; 4])?;
-        let texture = TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None);
-        let element = EffectElement::Texture(scaled_texture_element(
-            &texture,
             display,
-            full_target,
+            crop,
             scale,
+            radii,
             alpha,
-        ));
-        self.panes.push_back(CachedPane {
+            crop,
+        )));
+        let cached = CachedPane {
             workspace,
             geometry,
             target,
             corner_radius,
             sources,
-            texture,
-        });
+            snapshot,
+            shader,
+            content,
+            crop,
+            scale,
+            radii,
+            shader_geometry: display,
+            shader_alpha: alpha,
+            _retire: retire,
+        };
+        let element = EffectElement::Pane(cached.shader.clone());
+        self.panes.push_back(cached);
         Ok(element)
+    }
+    fn pane_scene(
+        &mut self,
+        state: &Villain,
+        renderer: &mut GlesRenderer,
+        workspace: usize,
+        output_scale: f64,
+        source: Size<i32, Logical>,
+        target: Size<i32, Physical>,
+    ) -> Result<(Vec<EffectElement>, f64), EffectError> {
+        let scale = thumbnail_scale(output_scale, source, target);
+        match self.scene(state, renderer, workspace, SceneLayers::Preview, scale) {
+            // Tiny targets can round window effects down to zero pixels.
+            Err(EffectError::TargetTooLarge) if scale != output_scale => self
+                .scene(
+                    state,
+                    renderer,
+                    workspace,
+                    SceneLayers::Preview,
+                    output_scale,
+                )
+                .map(|scene| (scene, output_scale)),
+            result => result.map(|scene| (scene, scale)),
+        }
+    }
+
+    /// Covers a pane-sized target with a workspace scene composed at
+    /// `scene_scale`, returning the texture and the texel rectangle to draw.
+    fn pane_content(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        workspace: usize,
+        scene: Vec<EffectElement>,
+        source: Size<i32, Logical>,
+        target: Size<i32, Physical>,
+        scene_scale: f64,
+    ) -> Result<(GlesTexture, Rectangle<i32, Physical>), EffectError> {
+        // An effects scene is one cached texture already at pane scale, so the
+        // pane samples it instead of holding a second pane-sized copy.
+        if let [EffectElement::Texture(_)] = scene.as_slice()
+            && let Some(entry) = self.scenes.back().filter(|entry| {
+                entry.key.workspace == workspace
+                    && entry.key.layers == SceneLayers::Preview
+                    && entry.key.scale == scene_scale.to_bits()
+            })
+        {
+            let texture = entry.source.clone();
+            let crop = cover_crop(texture.size(), target);
+            return Ok((texture, crop));
+        }
+        use smithay::backend::renderer::element::utils::{
+            ConstrainAlign, ConstrainScaleBehavior, constrain_render_elements,
+        };
+        let elements: Vec<_> = constrain_render_elements(
+            scene,
+            (0, 0),
+            Rectangle::from_size(target),
+            // Preview scenes take their workspace's output size, which differs
+            // between nested outputs.
+            physical_rect(Rectangle::from_size(source), scene_scale),
+            ConstrainScaleBehavior::Zoom,
+            ConstrainAlign::CENTER,
+            Scale::from(scene_scale),
+        )
+        .collect();
+        let texture = self.retired.hold(render_scaled_texture(
+            renderer,
+            target,
+            scene_scale,
+            &elements,
+            [0.0, 0.0, 0.0, 1.0],
+        )?);
+        Ok((texture, Rectangle::from_size(target)))
     }
     fn ensure_programs(&mut self, renderer: &mut GlesRenderer) -> Result<(), GlesError> {
         if self.programs.is_none() {
@@ -1127,6 +1399,7 @@ impl EffectsRenderer {
                 ],
             )?;
             self.programs = Some((shape, texture));
+            crate::render::release_shader_compiler(renderer);
         }
         Ok(())
     }

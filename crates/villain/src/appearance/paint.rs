@@ -161,10 +161,35 @@ pub(super) fn filtered_at_scale(
     opacity: f32,
     mask: Rectangle<i32, Physical>,
 ) -> EffectElement {
+    EffectElement::Filter(texture_shader_at_scale(
+        renderer,
+        texture,
+        program,
+        destination,
+        source,
+        scale,
+        radii,
+        opacity,
+        mask,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn texture_shader_at_scale(
+    renderer: &GlesRenderer,
+    texture: GlesTexture,
+    program: &GlesTexProgram,
+    destination: Geometry,
+    source: Rectangle<i32, Physical>,
+    scale: f64,
+    radii: [f32; 4],
+    opacity: f32,
+    mask: Rectangle<i32, Physical>,
+) -> TextureShaderElement {
     let size = texture.size();
     let flip = if texture.is_y_inverted() { 1.0 } else { 0.0 };
     let buffer = TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None);
-    EffectElement::Filter(TextureShaderElement::new(
+    TextureShaderElement::new(
         scaled_texture_element(&buffer, destination, source, scale, opacity),
         program.clone(),
         vec![
@@ -183,7 +208,43 @@ pub(super) fn filtered_at_scale(
                 ],
             ),
         ],
-    ))
+    )
+}
+
+/// Shares one shader element, and its damage identity, across cached frames.
+#[derive(Clone)]
+pub(crate) struct PaneShader(pub(super) Arc<TextureShaderElement>);
+
+impl Element for PaneShader {
+    fn id(&self) -> &Id {
+        self.0.id()
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        self.0.current_commit()
+    }
+
+    fn src(&self) -> Rectangle<f64, smithay::utils::Buffer> {
+        self.0.src()
+    }
+
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.0.geometry(scale)
+    }
+}
+
+impl smithay::backend::renderer::element::RenderElement<GlesRenderer> for PaneShader {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, smithay::utils::Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+        cache: Option<&smithay::utils::user_data::UserDataMap>,
+    ) -> Result<(), GlesError> {
+        self.0.draw(frame, src, dst, damage, opaque_regions, cache)
+    }
 }
 pub(crate) fn normalized_radii(r: Corners, size: Size<i32, Logical>) -> [f32; 4] {
     let mut values = [
