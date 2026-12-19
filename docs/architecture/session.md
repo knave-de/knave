@@ -66,6 +66,13 @@ restores `GTK_USE_PORTAL`, and clears shared activation variables only while it
 still owns the profile and display. Nested sessions leave the host activation
 environment alone.
 
+## Update checks
+
+A session of an installed Knave also runs a small service thread that checks
+for new releases and offers the update through a notification. It owns a timer
+only while checks are enabled, stops with the session, and never kills a
+running installer. See [updates](updates.md).
+
 ## Recovery and shutdown
 
 - Partial startup is cleaned up before returning an error.

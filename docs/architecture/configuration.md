@@ -30,6 +30,13 @@ and reject conflicting changes to the same section. Binding entries replace
 the built-in binding with the same keys, with the remaining built-in bindings
 still active.
 
+## Update checks
+
+`[updates] check = true` (the default) lets an installed Knave look for a newer
+release and notify once per version. `false` turns the periodic check off at
+the next reload; `knave update` still works. The channel is not configured
+here: it comes from the install record. See [updates](updates.md).
+
 ## Reload and recovery
 
 `knave config check` validates the source and `knave reload` applies live
