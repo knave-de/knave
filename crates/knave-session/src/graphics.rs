@@ -1,6 +1,6 @@
-//! EGL routing for the owned processes on a direct hybrid-GPU session.
+//! Graphics environment for the owned processes on a direct session.
 
-use knave_desktop_api::{AUTO_EGL_VENDOR, EGL_VENDOR_FILENAMES};
+use knave_desktop_api::{AUTO_EGL_VENDOR, AUTO_MESA_BO_REUSE, EGL_VENDOR_FILENAMES, MESA_BO_REUSE};
 use std::{
     env, fs,
     os::unix::fs::{FileTypeExt, MetadataExt},
@@ -10,12 +10,13 @@ use std::{
 
 pub(super) struct Route {
     device: PathBuf,
-    vendor: PathBuf,
+    vendor: Option<PathBuf>,
+    disable_bo_reuse: bool,
 }
 
 impl Route {
     pub(super) fn detect(device: PathBuf) -> Option<Self> {
-        if [
+        let explicit_vendor = [
             EGL_VENDOR_FILENAMES,
             "__EGL_VENDOR_LIBRARY_DIRS",
             "DRI_PRIME",
@@ -31,10 +32,7 @@ impl Route {
             "MESA_VK_DEVICE_SELECT",
         ]
         .into_iter()
-        .any(|name| env::var_os(name).is_some())
-        {
-            return None;
-        }
+        .any(|name| env::var_os(name).is_some());
         let metadata = fs::metadata(&device).ok()?;
         if !metadata.file_type().is_char_device() {
             return None;
@@ -46,29 +44,42 @@ impl Route {
             libc::minor(number)
         ))
         .ok()?;
-        if !matches!(
-            driver.file_name()?.to_str()?,
-            "i915" | "xe" | "amdgpu" | "radeon" | "nouveau"
-        ) {
-            return None;
-        }
-        let vendor = mesa_on_hybrid([
-            Path::new("/etc/glvnd/egl_vendor.d"),
-            Path::new("/usr/share/glvnd/egl_vendor.d"),
-        ])?;
-        Some(Self { device, vendor })
+        let driver = driver.file_name()?.to_str()?;
+        let disable_bo_reuse =
+            matches!(driver, "i915" | "xe") && env::var_os(MESA_BO_REUSE).is_none();
+        let vendor = (!explicit_vendor
+            && matches!(driver, "i915" | "xe" | "amdgpu" | "radeon" | "nouveau"))
+        .then(|| {
+            mesa_on_hybrid([
+                Path::new("/etc/glvnd/egl_vendor.d"),
+                Path::new("/usr/share/glvnd/egl_vendor.d"),
+            ])
+        })
+        .flatten();
+        (disable_bo_reuse || vendor.is_some()).then_some(Self {
+            device,
+            vendor,
+            disable_bo_reuse,
+        })
     }
 
     pub(super) fn compositor(&self, command: &mut Command) {
-        // Pin the same node that supplied the vendor decision.
+        // Pin the node that supplied the driver policy.
         command.env("VILLAIN_DRM_DEVICE", &self.device);
         self.shell(command);
     }
 
     pub(super) fn shell(&self, command: &mut Command) {
-        command
-            .env(EGL_VENDOR_FILENAMES, &self.vendor)
-            .env(AUTO_EGL_VENDOR, "1");
+        if let Some(vendor) = &self.vendor {
+            command
+                .env(EGL_VENDOR_FILENAMES, vendor)
+                .env(AUTO_EGL_VENDOR, "1");
+        }
+        if self.disable_bo_reuse {
+            // Iris can keep deleted render targets, such as a hidden surface's
+            // swapchain, resident until later BO activity.
+            command.env(MESA_BO_REUSE, "0").env(AUTO_MESA_BO_REUSE, "1");
+        }
     }
 }
 
@@ -104,6 +115,30 @@ fn mesa_on_hybrid<'a>(directories: impl IntoIterator<Item = &'a Path>) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buffer_reuse_policy_applies_to_owned_graphics_processes() {
+        let route = Route {
+            device: PathBuf::from("/dev/dri/card0"),
+            vendor: None,
+            disable_bo_reuse: true,
+        };
+        let mut compositor = Command::new("knave");
+        let mut shell = Command::new("knave");
+        route.compositor(&mut compositor);
+        route.shell(&mut shell);
+        for command in [&compositor, &shell] {
+            let settings: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+            assert_eq!(
+                settings[std::ffi::OsStr::new(MESA_BO_REUSE)],
+                Some(std::ffi::OsStr::new("0"))
+            );
+            assert_eq!(
+                settings[std::ffi::OsStr::new(AUTO_MESA_BO_REUSE)],
+                Some(std::ffi::OsStr::new("1"))
+            );
+        }
+    }
 
     #[test]
     fn limits_discovery_only_for_recognized_hybrid_vendor_manifests() {

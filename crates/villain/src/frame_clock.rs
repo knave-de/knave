@@ -83,11 +83,10 @@ impl Villain {
                         Villain::send_window_frame(window, target, now);
                     }
                     for index in 0..state.workspaces.len() {
+                        // Snapshot overview panes ignore commits, so only live
+                        // panes keep their clients drawing.
                         if !state.workspace_scene_visible(index)
-                            && !state
-                                .overview_panes
-                                .iter()
-                                .any(|pane| pane.workspace.0 as usize == index + 1)
+                            && !state.overview_workspace_live(index)
                         {
                             continue;
                         }

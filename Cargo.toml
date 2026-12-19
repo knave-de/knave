@@ -54,3 +54,11 @@ toml_edit = { version = "0.23", features = ["serde"] }
 wayland-client = { version = "0.31.15", features = ["system"] }
 wgpu = "30.0.1"
 xkbcommon = "0.8"
+
+# Installed builds. Whole-program optimization shrinks the code every Knave
+# process maps and the relocated data each one copies privately. It stays out
+# of `release` because it makes incremental rebuilds about ten times slower.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
