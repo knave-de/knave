@@ -1949,6 +1949,54 @@ fn application_watch_recovers_missing_and_replaced_directories() {
     wait_for_apps(&mut app, &["Still Watched"]);
 }
 
+#[test]
+fn reopening_the_overview_picks_up_apps_installed_while_it_was_hidden() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("applications");
+    std::fs::create_dir(&directory).unwrap();
+    install_entry(&directory.join("old.desktop"), "Reopen Old");
+    let mut app = Overview::new()
+        .with_catalog_environment(Environment {
+            data_dirs: vec![root.path().into()],
+            ..Default::default()
+        })
+        .with_icon_lookup(icon_lookup(true));
+    app.desktop_snapshot(&snapshot());
+    app.query = TextEdit::new("Reopen").unwrap();
+    wait_for_apps(&mut app, &["Reopen Old"]);
+    // Hiding the overview stops the worker and, with it, the application watch.
+    app.surface_unmapped();
+    install_entry(&directory.join("new.desktop"), "Reopen New");
+    let hidden = snapshot();
+    let mut shown = snapshot();
+    shown.generation += 1;
+    app.desktop_snapshot(&DesktopSnapshot {
+        overview_visible: false,
+        ..hidden
+    });
+    app.desktop_snapshot(&shown);
+    // The stale catalog stays on screen while its replacement loads.
+    assert!(matches!(app.apps, Apps::Ready(_)));
+    app.query = TextEdit::new("Reopen").unwrap();
+    wait_for_apps(&mut app, &["Reopen New", "Reopen Old"]);
+    // The reload restarted the watch, so later installs appear without reopening.
+    install_entry(&directory.join("later.desktop"), "Reopen Later");
+    wait_for_apps(&mut app, &["Reopen Later", "Reopen New", "Reopen Old"]);
+}
+
+#[test]
+fn a_catalog_load_cut_off_by_hiding_is_retried_on_the_next_visit() {
+    let mut app = Overview::new()
+        .with_catalog_environment(apps_environment())
+        .with_icon_lookup(icon_lookup(true));
+    app.apps = Apps::Loading;
+    app.surface_unmapped();
+    assert!(matches!(app.apps, Apps::Unloaded));
+    app.desktop_snapshot(&snapshot());
+    settle(&mut app, [1200.0, 800.0]);
+    assert!(matches!(app.apps, Apps::Ready(_)));
+}
+
 const DRAG_GHOST_HINT: ElementId = ElementId(0x230_0000_0004);
 fn strip_card(workspace: u32) -> ElementId {
     ElementId(0x100_0000_0000 + u64::from(workspace) * 512 + u64::from(workspace))
