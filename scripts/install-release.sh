@@ -222,24 +222,31 @@ check_libraries
 command -v swaylock >/dev/null 2>&1 ||
     printf 'Warning: screen locking requires Swaylock and its PAM configuration on the target system.\n' >&2
 
+# An unchanged session file needs no root, so a per-user update without a
+# terminal (Knave's update notification) does not need sudo.
+session_current=false
+if $register_session; then
+    session_tmp=$(mktemp -d)
+    trap 'rm -rf -- "$session_tmp"' EXIT
+    awk -v bin="$installed_bin" '
+        /^Exec=/ { sub(/^Exec=[^ ]*/, "Exec=" bin) }
+        /^TryExec=/ { $0 = "TryExec=" bin }
+        { print }
+    ' "$bundle_dir/share/wayland-sessions/knave.desktop" > "$session_tmp/knave.desktop"
+    cmp -s "$session_tmp/knave.desktop" "$session_file" && session_current=true
+fi
+
 # Authenticate before writing anything so a refused sudo cannot leave a
 # half-installed system.
-if $register_session; then
+if $register_session && ! $session_current; then
     run_for yes "$session_file" true
 fi
 for i in "${!srcs[@]}"; do
     run_for "$escalate" "${dests[$i]}" install -Dm"${modes[$i]}" "$bundle_dir/${srcs[$i]}" "${dests[$i]}"
 done
 
-if $register_session; then
-    tmp=$(mktemp -d)
-    trap 'rm -rf -- "$tmp"' EXIT
-    awk -v bin="$installed_bin" '
-        /^Exec=/ { sub(/^Exec=[^ ]*/, "Exec=" bin) }
-        /^TryExec=/ { $0 = "TryExec=" bin }
-        { print }
-    ' "$bundle_dir/share/wayland-sessions/knave.desktop" > "$tmp/knave.desktop"
-    run_for yes "$session_file" install -Dm644 "$tmp/knave.desktop" "$session_file"
+if $register_session && ! $session_current; then
+    run_for yes "$session_file" install -Dm644 "$session_tmp/knave.desktop" "$session_file"
 fi
 
 printf 'Installed knave (%s)\n' "$mode"

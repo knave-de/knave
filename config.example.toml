@@ -272,6 +272,12 @@ mode = "system" # system, dark, or light
 contrast = "standard" # standard or high
 chroma = "full-color" # full-color or monochrome for UI chrome
 
+[updates]
+# An installed Knave checks for a newer release a few minutes after login and
+# every six hours, and notifies once per version. The channel (stable or
+# nightly) comes from the installer's record. `knave update` works either way.
+check = true
+
 [portal]
 # The portal mirrors [appearance.theme] mode, contrast and accent; only these
 # keys configure it directly.

@@ -16,6 +16,12 @@ The `knave` binary owns configuration and session operations:
 | `knave config init` | Create a user override file, or a default configuration when `KNAVE_CONFIG` is set. Fail if the target already exists. |
 | `knave config check` | Parse and validate the configuration without writing it. |
 | `knave config print` | Print the preserved editable TOML document. |
+| `knave update --check` | Print the installed and the newest published release of the installed channel. Exits 0 whether or not an update exists, non-zero only if it cannot find out. |
+| `knave update` | Check, and if a newer release exists run the installer in the terminal, showing its output. A system install asks for authorization through `pkexec`. |
+
+`knave update` works only for a Knave installed by `install.sh`, which writes
+the record that names its channel and mode; see
+[update checks](updates.md).
 
 See the [configuration precedence](configuration.md#ownership-and-writes)
 for the user path, system directories, and isolated `KNAVE_CONFIG` override.

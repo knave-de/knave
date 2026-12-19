@@ -42,6 +42,18 @@ Knave. The processes used 9, 38, and 1 threads respectively. Shutdown left no
 project child processes. These are host-specific nested baselines, not
 acceptance thresholds; direct TTY/DRM/GPU behavior remains unverified.
 
+## Update checks
+
+A release nested-session sample on 2026-12-20 compared the session supervisor
+(`knave session start`) over 30 seconds, 15 seconds after startup, with no
+install record (no service), a record with checks on (the default five-minute
+timer pending) and a record with `check = false`: 5, 6 and 6 threads; 25, 29
+and 29 file descriptors; about 19.6 MiB RSS in each; and 611, 610 and 611
+context switches (the supervisor's existing 50 ms polling loop dominates). The
+`knave-updates` thread had zero context switches and no CPU time in both
+configurations. An active check runs one `curl` process for at most 20 seconds
+and then exits. These are host-specific values, not thresholds.
+
 Performance regressions require explanation, mitigation, or an explicit
 reviewed exception. Do not hide them by weakening the workload or omitting the
 measurement.

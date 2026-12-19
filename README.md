@@ -83,7 +83,9 @@ build and assemble without publishing; only runs on `master` publish.
 Use `knave --help` to discover commands, `knave config check` to validate your
 configuration, and `knave reload` to apply live changes. From a running Knave
 session, `knave dispatch screenshot region clipboard` copies a selected region
-to the clipboard. See the [CLI reference](docs/architecture/cli.md).
+to the clipboard. `knave update` installs a newer release of an installed
+Knave; set `[updates] check = false` to stop the notification. See the
+[CLI reference](docs/architecture/cli.md) and [updates](docs/architecture/updates.md).
 
 ## Companion apps
 

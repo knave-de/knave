@@ -1,6 +1,6 @@
 //! Applies session-owned policy after each successful configuration reload.
-//! Wallpapers reload inside the Shell host; the session keeps only the GTK
-//! window-controls policy.
+//! Wallpapers reload inside the Shell host; the session keeps the GTK
+//! window-controls policy and the update-check switch.
 
 use std::{
     env,
@@ -20,7 +20,7 @@ use knave_desktop_api::{
     socket_path_for_display,
 };
 
-use crate::gtk_settings::PolicyReloader;
+use crate::{gtk_settings::PolicyReloader, updates};
 
 const INITIAL_BACKOFF: Duration = Duration::from_millis(250);
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
@@ -56,10 +56,11 @@ pub(super) fn thread(
     runtime: PathBuf,
     subscription: Arc<ReloadSubscription>,
     gtk_policy: PolicyReloader,
+    updates: Option<updates::Control>,
 ) -> JoinHandle<()> {
     thread::Builder::new()
         .name("knave-config-reload".into())
-        .spawn(move || serve(runtime, subscription, gtk_policy))
+        .spawn(move || serve(runtime, subscription, gtk_policy, updates))
         .expect("configuration reload thread spawns")
 }
 
@@ -72,7 +73,12 @@ fn subscription_address(runtime: &Path, display: &str) -> PathBuf {
     socket_path_for_display(runtime.as_os_str(), OsStr::new(display))
 }
 
-fn serve(runtime: PathBuf, state: Arc<ReloadSubscription>, gtk_policy: PolicyReloader) {
+fn serve(
+    runtime: PathBuf,
+    state: Arc<ReloadSubscription>,
+    gtk_policy: PolicyReloader,
+    updates: Option<updates::Control>,
+) {
     let mut backoff = INITIAL_BACKOFF;
     let mut last_error: Option<String> = None;
     loop {
@@ -100,6 +106,9 @@ fn serve(runtime: PathBuf, state: Arc<ReloadSubscription>, gtk_policy: PolicyRel
                 ) {
                     match ConfigDocument::at_default_path() {
                         Ok(reloaded) => {
+                            if let Some(updates) = &updates {
+                                updates.set_enabled(reloaded.config().updates.check);
+                            }
                             if let Err(error) =
                                 gtk_policy.update(reloaded.config().effective_gtk_button_layout())
                             {

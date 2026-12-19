@@ -21,6 +21,9 @@ fn internal_dispatch_rejects_malformed_modes_without_starting_a_desktop() {
         vec!["session", "start", "extra"],
         vec!["config", "init", "extra"],
         vec!["version", "extra"],
+        vec!["update", "extra"],
+        vec!["update", "--check", "extra"],
+        vec!["update", "--bogus"],
     ] {
         let output = knave().args(&args).output().unwrap();
         assert!(!output.status.success(), "unexpected success: {args:?}");
@@ -72,4 +75,118 @@ fn public_control_commands_adapt_to_private_transport() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("windows"));
+}
+
+/// A user-mode install of 0.0.1 and a release site, all under one directory.
+struct UpdateFixture {
+    directory: tempfile::TempDir,
+}
+
+impl UpdateFixture {
+    fn new(stable: &str, installer_exit: i32) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        std::fs::create_dir_all(path.join("site/releases")).unwrap();
+        std::fs::write(
+            path.join("record"),
+            "release=0.0.1\nchannel=stable\nmode=user\nsession=no\n",
+        )
+        .unwrap();
+        std::fs::write(path.join("site/releases/stable"), format!("{stable}\n")).unwrap();
+        std::fs::write(
+            path.join("site/install.sh"),
+            format!(
+                "echo \"installer: $*\"\necho \"$*\" > {}\nexit {installer_exit}\n",
+                path.join("args").display()
+            ),
+        )
+        .unwrap();
+        Self { directory }
+    }
+
+    fn knave(&self, args: &[&str]) -> std::process::Output {
+        let path = self.directory.path();
+        knave()
+            .args(args)
+            .env("KNAVE_UPDATE_RECORD", path.join("record"))
+            .env(
+                "KNAVE_UPDATE_SITE_URL",
+                format!("file://{}", path.join("site").display()),
+            )
+            .env("XDG_STATE_HOME", path.join("state"))
+            .output()
+            .unwrap()
+    }
+}
+
+#[test]
+fn update_check_reports_installed_and_available_versions() {
+    let newer = UpdateFixture::new("0.0.2", 0).knave(&["update", "--check"]);
+    assert!(newer.status.success());
+    let text = String::from_utf8_lossy(&newer.stdout);
+    assert!(
+        text.contains("installed: 0.0.1 (stable, user install)"),
+        "{text}"
+    );
+    assert!(text.contains("available: 0.0.2"), "{text}");
+    assert!(text.contains("update available"), "{text}");
+
+    let current = UpdateFixture::new("0.0.1", 0).knave(&["update", "--check"]);
+    assert!(current.status.success());
+    assert!(String::from_utf8_lossy(&current.stdout).contains("up to date"));
+}
+
+#[test]
+fn update_check_fails_only_when_it_cannot_find_out() {
+    let broken = UpdateFixture::new("0.0.2", 0);
+    std::fs::remove_file(broken.directory.path().join("site/releases/stable")).unwrap();
+    let output = broken.knave(&["update", "--check"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("could not fetch"));
+
+    // Without an install record there is nothing to check.
+    let output = knave()
+        .args(["update", "--check"])
+        .env_remove("KNAVE_UPDATE_RECORD")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not installed by install.sh"));
+}
+
+#[test]
+fn update_runs_the_installer_for_the_recorded_mode_and_channel() {
+    let fixture = UpdateFixture::new("0.0.2", 0);
+    let output = fixture.knave(&["update"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("installer: --user --yes --no-session --stable"),
+        "{text}"
+    );
+    assert!(text.contains("Knave 0.0.2 installed"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(fixture.directory.path().join("args"))
+            .unwrap()
+            .trim(),
+        "--user --yes --no-session --stable"
+    );
+}
+
+#[test]
+fn update_does_nothing_when_current_and_reports_installer_failure() {
+    let current = UpdateFixture::new("0.0.1", 0);
+    let output = current.knave(&["update"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("up to date"));
+    assert!(!current.directory.path().join("args").exists());
+
+    let failing = UpdateFixture::new("0.0.2", 4);
+    let output = failing.knave(&["update"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("exit status 4"));
 }

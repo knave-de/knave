@@ -2,13 +2,13 @@
 use std::{io::BufRead, time::Duration};
 use zbus::Connection;
 
-pub(super) struct PrivateBus {
+pub(crate) struct PrivateBus {
     child: std::process::Child,
-    pub(super) address: String,
+    pub(crate) address: String,
     _directory: tempfile::TempDir,
 }
 impl PrivateBus {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("system-bus.conf");
         std::fs::write(&config, "<busconfig><type>system</type><listen>unix:tmpdir=/tmp</listen><policy context=\"default\"><allow send_destination=\"*\"/><allow receive_sender=\"*\"/><allow own=\"*\"/></policy></busconfig>").unwrap();
@@ -28,7 +28,7 @@ impl PrivateBus {
             _directory: dir,
         }
     }
-    pub(super) async fn connect(&self) -> Connection {
+    pub(crate) async fn connect(&self) -> Connection {
         zbus::connection::Builder::address(self.address.as_str())
             .unwrap()
             .method_timeout(Duration::from_secs(3))

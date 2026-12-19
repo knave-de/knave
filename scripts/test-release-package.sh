@@ -99,6 +99,15 @@ cmp "$bundle/knave" "$XDG_BIN_HOME/knave" || fail "installed binary differs from
 "$bundle/install.sh" --user --register-session
 grep -qx "Exec=$XDG_BIN_HOME/knave session start" "$work/sessions/knave.desktop" || fail "session Exec"
 grep -qx "TryExec=$XDG_BIN_HOME/knave" "$work/sessions/knave.desktop" || fail "session TryExec"
+# Reinstalling with an unchanged session file needs no root (updates from a
+# notification have no terminal for sudo).
+mkdir "$work/no-sudo"
+printf '#!/bin/sh\nexit 1\n' > "$work/no-sudo/sudo"
+chmod +x "$work/no-sudo/sudo"
+chmod 555 "$work/sessions"
+PATH=$work/no-sudo:$PATH "$bundle/install.sh" --user --register-session >/dev/null ||
+    fail "reinstall with an unchanged session file needed sudo"
+chmod 755 "$work/sessions"
 
 # Offline uninstall: a website installer keeps only install.sh and BUILDINFO.
 mkdir "$work/kept"

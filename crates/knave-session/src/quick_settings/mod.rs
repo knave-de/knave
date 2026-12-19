@@ -5,7 +5,7 @@ mod sleep;
 mod status;
 mod system;
 #[cfg(test)]
-mod test_bus;
+pub(crate) mod test_bus;
 mod upower;
 use knave_config::{
     Config, ConfigDocument,

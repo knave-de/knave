@@ -22,6 +22,7 @@ pub mod appearance;
 pub mod bar;
 pub mod gesture;
 pub mod notifications;
+pub mod updates;
 pub mod wallpaper;
 pub use appearance::WindowAppearance;
 pub use wallpaper::{DataDirectories, EffectiveWallpaper, WallpaperSource};
@@ -725,6 +726,8 @@ pub struct Config {
     #[serde(default)]
     pub notifications: notifications::NotificationConfig,
     #[serde(default)]
+    pub updates: updates::UpdatesConfig,
+    #[serde(default)]
     pub portal: PortalConfig,
     #[serde(default)]
     pub appearance: AppearanceConfig,
@@ -1158,6 +1161,7 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
     merge_known_table(document.as_item_mut(), "quick_settings", quick.as_table());
 
     notifications::apply(document, &config.notifications);
+    updates::apply(document, &config.updates);
     // Harness/config serializers may normalize the projection to an inline table.
     if let Some(table) = document
         .get("compositor")
