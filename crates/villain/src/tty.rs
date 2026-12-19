@@ -1047,8 +1047,12 @@ fn configure_input_device(
             "could not configure tap-to-click"
         );
     }
+    let natural_scroll = crate::input_devices::natural_scroll_default(
+        crate::input_devices::is_touchpad(device),
+        global,
+    );
     if device.config_scroll_has_natural_scroll()
-        && let Err(error) = device.config_scroll_set_natural_scroll_enabled(global.natural_scroll)
+        && let Err(error) = device.config_scroll_set_natural_scroll_enabled(natural_scroll)
     {
         tracing::warn!(
                     device = %device.name(),
