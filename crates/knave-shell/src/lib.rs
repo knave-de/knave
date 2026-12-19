@@ -15,12 +15,13 @@ pub mod quick_settings;
 
 pub mod polkit;
 
-/// Resolve the toolkit stylesheet selection for Knave's desktop preference.
-/// `system` has no authoritative system source yet, so toolkit scenes use dark.
+/// Resolve the toolkit stylesheet selection for Knave's effective theme, so
+/// `system` resolves to dark here exactly as in Villain and the portal.
 pub fn toolkit_theme(preference: knave_config::Theme) -> knave_ui::toolkit::Theme {
-    match preference {
-        knave_config::Theme::Light => knave_ui::toolkit::Theme::Light,
-        knave_config::Theme::System | knave_config::Theme::Dark => knave_ui::toolkit::Theme::Dark,
+    if preference.is_light() {
+        knave_ui::toolkit::Theme::Light
+    } else {
+        knave_ui::toolkit::Theme::Dark
     }
 }
 

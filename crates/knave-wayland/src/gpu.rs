@@ -45,6 +45,31 @@ impl HasDisplayHandle for WaylandDisplay {
     }
 }
 
+/// Frees Mesa's GLSL builtin-function library, about 5 MiB of heap that Mesa
+/// otherwise keeps for the context's lifetime. A later pipeline compile
+/// rebuilds it on demand. Other backends have no equivalent and are skipped.
+fn release_shader_compiler(device: &wgpu::Device) {
+    // SAFETY: the HAL device is only borrowed to reach its GL context.
+    let Some(hal) = (unsafe { device.as_hal::<wgpu::hal::api::Gles>() }) else {
+        return;
+    };
+    let context = hal.context();
+    let Some(release) = context
+        .egl_instance()
+        .and_then(|egl| egl.get_proc_address("glReleaseShaderCompiler"))
+    else {
+        return;
+    };
+    // The lock makes wgpu's context current on this thread for the call.
+    let _current = context.lock();
+    release();
+    // glibc keeps freed heap pages mapped; hand them back to the system.
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 pub(crate) struct GpuContext {
     // Drop GPU resources and device before the instance and Wayland connection.
     painter: Option<(wgpu::TextureFormat, WgpuPainter)>,
@@ -54,6 +79,8 @@ pub(crate) struct GpuContext {
     instance: wgpu::Instance,
     connection: Connection,
     supports_surface_view_formats: bool,
+    /// A new painter compiled pipelines; release the GLSL compiler after its first frame.
+    release_compiler: bool,
 }
 
 impl GpuContext {
@@ -137,6 +164,7 @@ impl GpuContext {
                 instance,
                 connection,
                 supports_surface_view_formats,
+                release_compiler: false,
             },
             surface,
         ))
@@ -196,6 +224,7 @@ impl GpuContext {
                 WaylandError::Dispatch(format!("cannot create renderer: {error}"))
             })?;
             self.painter = Some((format, painter));
+            self.release_compiler = true;
         }
         let (_, painter) = self.painter.as_mut().expect("painter initialized");
         Ok(painter)
@@ -238,6 +267,10 @@ impl GpuContext {
         };
         if let Err(error) = result {
             eprintln!("knave-shell: renderer failed to prepare frame: {error}");
+        }
+        // Text pipelines can be created lazily while the first frame is encoded.
+        if std::mem::take(&mut self.release_compiler) {
+            release_shader_compiler(&self.device);
         }
     }
 

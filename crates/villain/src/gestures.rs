@@ -76,9 +76,23 @@ impl Recognizer {
             && self.y.abs() * 4.0 >= height * 0.25)
             .then_some(self.y < 0.0)
     }
+    /// Vertical travel as a fraction of the reveal; positive opens Overview.
+    fn reveal_travel(&self, height: f64) -> f64 {
+        if self.axis == Axis::Vertical && height > 0.0 {
+            (-self.y * 4.0 / height).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
+    }
     fn commits(&self, width: f64, cancelled: bool) -> bool {
         !cancelled && width > 0.0 && self.offset(width).abs() >= width * 0.25
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RevealSwipe {
+    Opening,
+    Closing,
 }
 
 enum Owner {
@@ -94,6 +108,8 @@ struct Stream {
     overview: bool,
     horizontal: bool,
     vertical: bool,
+    /// Set once a vertical swipe starts driving the Overview zoom.
+    reveal: Option<RevealSwipe>,
 }
 #[derive(Clone)]
 pub(crate) struct Transition {
@@ -177,11 +193,16 @@ impl Villain {
         }
         if let Some(stream) = &mut self.gestures.stream {
             stream.owner = Owner::Discard;
+            stream.reveal = None;
         }
         self.stop_swipe_visual();
+        self.release_tracked_overview_reveal();
+        self.settle_overview_carousel(false);
     }
     pub(crate) fn maintain_swipe(&mut self) {
-        if self.workspace_motion.active() && self.workspace_motion_blocked() {
+        if (self.workspace_motion.active() && self.workspace_motion_blocked())
+            || (self.overview_motion.active() && self.overview_motion_blocked())
+        {
             self.cancel_workspace_motion();
         }
         let target_disappeared = self.config.workspace.skip_empty
@@ -266,6 +287,7 @@ impl Villain {
             horizontal,
             vertical,
             owner,
+            reveal: None,
         });
     }
     pub(crate) fn swipe_update(&mut self, device: &str, x: f64, y: f64, time: u32) {
@@ -279,7 +301,8 @@ impl Villain {
             .as_ref()
             .filter(|stream| stream.device == device)
             .and_then(|stream| stream.output.clone());
-        let width = f64::from(self.swipe_output_size(stream_output.as_ref()).w);
+        let size = self.swipe_output_size(stream_output.as_ref());
+        let (width, height) = (f64::from(size.w), f64::from(size.h));
         let Some(stream) = self
             .gestures
             .stream
@@ -298,9 +321,34 @@ impl Villain {
             ),
             Owner::Reserved(recognizer) => {
                 let offset = recognizer.update(x, y, width);
-                // The desktop transition replaces the Overview scene. Keep its panes
-                // intact and resolve the destination only on release. Under reduced
-                // motion, skip sliding workspace previews as well.
+                if stream.vertical && recognizer.axis == Axis::Vertical {
+                    let travel = recognizer.reveal_travel(height);
+                    self.track_overview_swipe(travel);
+                    return;
+                }
+                // In Overview the carousel follows the fingers instead of the
+                // desktop transition; the switch itself still lands on release.
+                // Under reduced motion, skip sliding previews as well.
+                if stream.overview
+                    && stream.horizontal
+                    && !self.config.reduced_motion
+                    && recognizer.axis == Axis::Horizontal
+                {
+                    let source = stream.source;
+                    let direction = if offset < 0.0 {
+                        Direction::Next
+                    } else {
+                        Direction::Previous
+                    };
+                    // Nowhere to go: hold still instead of previewing a missing card.
+                    let progress = if self.workspace_target(source, direction).is_some() {
+                        offset.abs() / width
+                    } else {
+                        0.0
+                    };
+                    self.track_overview_carousel(direction == Direction::Next, progress);
+                    return;
+                }
                 if stream.overview || !stream.horizontal || self.config.reduced_motion {
                     return;
                 }
@@ -379,6 +427,19 @@ impl Villain {
             ),
             Owner::Reserved(recognizer) => {
                 let size = self.swipe_output_size(stream.output.as_ref());
+                if let Some(reveal) = stream.reveal {
+                    let goal = recognizer.overview_visibility(f64::from(size.h), cancelled);
+                    match (reveal, goal) {
+                        (RevealSwipe::Opening, Some(true))
+                        | (RevealSwipe::Closing, Some(true) | None) => {
+                            self.settle_overview_reveal(1.0);
+                        }
+                        // Hiding continues the zoom from the tracked position.
+                        (RevealSwipe::Opening, Some(false) | None)
+                        | (RevealSwipe::Closing, Some(false)) => self.set_overview_visible(false),
+                    }
+                    return;
+                }
                 if stream.vertical
                     && let Some(visible) =
                         recognizer.overview_visibility(f64::from(size.h), cancelled)
@@ -393,16 +454,18 @@ impl Villain {
                 let commit = recognizer.commits(width, cancelled);
                 if stream.overview || self.config.reduced_motion {
                     self.stop_swipe_visual();
-                    if commit {
-                        let direction = if recognizer.offset(width) < 0.0 {
-                            Direction::Next
-                        } else {
-                            Direction::Previous
-                        };
-                        if let Some(target) = self.workspace_target(stream.source, direction) {
-                            self.switch_workspace_immediate(target);
-                            self.trim_dynamic_workspaces();
-                        }
+                    let direction = if recognizer.offset(width) < 0.0 {
+                        Direction::Next
+                    } else {
+                        Direction::Previous
+                    };
+                    let target = commit
+                        .then(|| self.workspace_target(stream.source, direction))
+                        .flatten();
+                    self.settle_overview_carousel(target.is_some());
+                    if let Some(target) = target {
+                        self.switch_workspace_immediate(target);
+                        self.trim_dynamic_workspaces();
                     }
                     return;
                 }
@@ -427,6 +490,43 @@ impl Villain {
                 self.schedule_motion_tick();
             }
             Owner::Discard => {}
+        }
+    }
+    /// Follow a vertical swipe with the Overview zoom. Opening shows Overview at
+    /// once so Shell can lay out its panes while the fingers are still down.
+    fn track_overview_swipe(&mut self, travel: f64) {
+        if self.config.reduced_motion {
+            return;
+        }
+        let Some((overview, reveal)) = self
+            .gestures
+            .stream
+            .as_ref()
+            .map(|stream| (stream.overview, stream.reveal))
+        else {
+            return;
+        };
+        let reveal = match reveal {
+            Some(reveal) => Some(reveal),
+            None if !overview && travel > 0.0 => {
+                self.change_overview_visible(true, true);
+                self.overview_visible.then_some(RevealSwipe::Opening)
+            }
+            None if overview && travel < 0.0 => self
+                .begin_tracked_overview_close()
+                .then_some(RevealSwipe::Closing),
+            None => None,
+        };
+        let visible = self.overview_visible;
+        if let Some(stream) = &mut self.gestures.stream {
+            // The stream now expects the visibility it caused.
+            stream.overview = visible;
+            stream.reveal = reveal;
+        }
+        match reveal {
+            Some(RevealSwipe::Opening) => self.track_overview_reveal(travel),
+            Some(RevealSwipe::Closing) => self.track_overview_reveal(1.0 + travel),
+            None => {}
         }
     }
     pub(crate) fn advance_swipe_settle(&mut self, now: Instant) -> bool {

@@ -51,16 +51,18 @@ root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 if ! command -v swaylock >/dev/null; then
     echo "Warning: screen locking requires Swaylock and its PAM configuration on the target system." >&2
 fi
-cargo build --release --locked --manifest-path "$root/Cargo.toml" -p knave
+cargo build --profile dist --locked --manifest-path "$root/Cargo.toml" -p knave
 
 install_cmd=(install)
 if [[ "$prefix" == /usr/* ]] && [[ "$(id -u)" -ne 0 ]]; then
     install_cmd=(sudo install)
 fi
 
-"${install_cmd[@]}" -Dm755 "$root/target/release/knave" "$prefix/bin/knave"
+"${install_cmd[@]}" -Dm755 "$root/target/dist/knave" "$prefix/bin/knave"
 "${install_cmd[@]}" -Dm644 "$root/share/systemd/user/knave-session@.target" "$prefix/share/systemd/user/knave-session@.target"
 "${install_cmd[@]}" -Dm644 "$root/crates/villain/share/xdg-desktop-portal/villain-portals.conf" "$prefix/share/xdg-desktop-portal/villain-portals.conf"
+"${install_cmd[@]}" -Dm644 "$root/share/applications/knave-mimeapps.list" "$prefix/share/applications/knave-mimeapps.list"
+"${install_cmd[@]}" -Dm644 "$root/share/xdg-terminal-exec/knave-xdg-terminals.list" "$prefix/share/xdg-terminal-exec/knave-xdg-terminals.list"
 "${install_cmd[@]}" -Dm644 "$root/README.md" "$prefix/share/doc/knave/README.md"
 for wallpaper in "$root"/share/knave/themes/knave/wallpapers/*.png; do
     "${install_cmd[@]}" -Dm644 "$wallpaper" "$prefix/share/knave/themes/knave/wallpapers/$(basename -- "$wallpaper")"

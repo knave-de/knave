@@ -25,8 +25,11 @@ switch_to_new_window_workspace = true
 # Workspace switches slide windows and wallpaper for 160 ms with cubic ease-out
 # unless [portal] reduced_motion = true is set, in which case switches and swipes
 # complete without slide animations or swipe previews. Focus changes immediately;
-# panels stay stationary. A click or scroll finishes the transition before input
-# is delivered. Overview browsing is separate.
+# panels stay stationary. A button press or scroll finishes the transition before input
+# is delivered. Opening and closing Overview zooms the workspace into its card,
+# and switching inside Overview slides the cards; a vertical three-finger swipe
+# follows the fingers, as does a horizontal swipe in Overview. reduced_motion
+# disables these as well.
 
 # Opt in to skipping empty slots for next/previous shortcuts and workspace swipes.
 # Number shortcuts and bar clicks select predefined slots and the existing
@@ -46,7 +49,10 @@ enabled = true
 
 [compositor.input]
 tap_to_click = true
-natural_scroll = true
+# Natural scrolling moves content with your fingers. On by default for
+# touchpads, off for mice, trackballs, and pointing sticks.
+touchpad_natural_scroll = true
+mouse_natural_scroll = false
 # Focus the window under the pointer while it moves. Set to false to
 # switch window focus on click only.
 focus_follows_mouse = true

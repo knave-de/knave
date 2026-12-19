@@ -46,10 +46,8 @@ impl Model {
             snapshot: NotificationSnapshot {
                 owned: false,
                 dnd,
-                light: config.appearance.theme.color_scheme() == 2
-                    || (config.appearance.theme.color_scheme() == 0
-                        && config.portal.color_scheme == 2),
-                high_contrast: config.portal.high_contrast,
+                light: config.appearance.effective_theme().is_light(),
+                high_contrast: config.appearance.high_contrast(),
                 history_days: config.notifications.history_days,
                 history_limit: config.notifications.history_limit,
                 app_banners: config
