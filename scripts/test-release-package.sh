@@ -98,9 +98,19 @@ cmp "$bundle/knave" "$XDG_BIN_HOME/knave" || fail "installed binary differs from
 grep -qx "Exec=$XDG_BIN_HOME/knave session start" "$work/sessions/knave.desktop" || fail "session Exec"
 grep -qx "TryExec=$XDG_BIN_HOME/knave" "$work/sessions/knave.desktop" || fail "session TryExec"
 
-"$bundle/install.sh" --user --register-session --uninstall
+# Offline uninstall: a website installer keeps only install.sh and BUILDINFO.
+mkdir "$work/kept"
+cp "$bundle/install.sh" "$bundle/BUILDINFO" "$work/kept/"
+"$work/kept/install.sh" --user --register-session --uninstall
 for file in "${expected[@]}" "$work/sessions/knave.desktop"; do
     [[ -e $file ]] && fail "not removed: $file"
 done
 [[ -d $XDG_DATA_HOME/knave ]] && fail "empty knave data directory left behind"
+
+# Same for --system (temp PREFIX and sessions dir, so no sudo is involved).
+PREFIX=$work/prefix "$bundle/install.sh" --system
+[[ -x $work/prefix/bin/knave && -f $work/sessions/knave.desktop ]] || fail "system install"
+grep -qx "Exec=$work/prefix/bin/knave session start" "$work/sessions/knave.desktop" || fail "system session Exec"
+PREFIX=$work/prefix "$work/kept/install.sh" --system --uninstall
+[[ -n $(find "$work/prefix" "$work/sessions" -type f) ]] && fail "system uninstall left files behind"
 printf 'release package smoke test passed (%s)\n' "$distro"

@@ -28,11 +28,14 @@ install -Dm644 "$root/share/applications/knave-mimeapps.list" "$stage/share/appl
 install -Dm644 "$root/share/xdg-terminal-exec/knave-xdg-terminals.list" "$stage/share/xdg-terminal-exec/knave-xdg-terminals.list"
 install -Dm644 "$root/share/wayland-sessions/knave.desktop" "$stage/share/wayland-sessions/knave.desktop"
 
-wallpapers=("$root"/share/knave/themes/knave/wallpapers/*.png)
-if [[ ! -e ${wallpapers[0]} ]]; then
-    printf 'no wallpapers found under share/knave/themes/knave/wallpapers\n' >&2
+# install.sh lists the wallpapers itself so --uninstall works without the
+# bundle; refuse to package if the shipped set differs from that list.
+mapfile -t listed < <(sed -n 's/^wallpapers=(\(.*\))$/\1/p' "$root/scripts/install-release.sh" | tr ' ' '\n' | sort)
+mapfile -t shipped < <(cd "$root/share/knave/themes/knave/wallpapers" && for f in *.png; do printf '%s\n' "${f%.png}"; done | sort)
+if [[ ${#listed[@]} -eq 0 || "${listed[*]}" != "${shipped[*]}" ]]; then
+    printf 'wallpapers in share/ (%s) differ from the list in scripts/install-release.sh (%s)\n' "${shipped[*]}" "${listed[*]}" >&2
     exit 1
 fi
-for wallpaper in "${wallpapers[@]}"; do
-    install -Dm644 "$wallpaper" "$stage/share/knave/themes/knave/wallpapers/$(basename -- "$wallpaper")"
+for base in "${listed[@]}"; do
+    install -Dm644 "$root/share/knave/themes/knave/wallpapers/$base.png" "$stage/share/knave/themes/knave/wallpapers/$base.png"
 done

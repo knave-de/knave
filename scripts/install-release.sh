@@ -18,7 +18,8 @@ Installs the prebuilt knave executable, desktop data and wallpapers.
                       (implied by --system)
   --force             install even though this system's distribution differs from the
                       one this tarball was built for (missing libraries still abort)
-  --uninstall         remove exactly the files this script installs
+  --uninstall         remove exactly the files this script installs; needs nothing else
+                      from the tarball, so keeping install.sh is enough
 
 Before installing, the tarball's BUILDINFO distro is compared with /etc/os-release
 (ID and ID_LIKE) and the binary is checked with ldd for missing libraries.
@@ -88,10 +89,11 @@ add share/applications/knave-mimeapps.list 644 "$data_dir/applications/knave-mim
 add share/xdg-terminal-exec/knave-xdg-terminals.list 644 "$data_dir/xdg-terminal-exec/knave-xdg-terminals.list"
 add README.md 644 "$data_dir/doc/knave/README.md"
 add LICENSE 644 "$data_dir/doc/knave/LICENSE"
-for wallpaper in "$bundle_dir"/share/knave/themes/knave/wallpapers/*.png; do
-    [[ -e $wallpaper ]] || die "bundle has no wallpapers"
-    base=$(basename -- "$wallpaper")
-    add "share/knave/themes/knave/wallpapers/$base" 644 "$data_dir/knave/themes/knave/wallpapers/$base"
+# Fixed list, so --uninstall needs nothing from the bundle but this script.
+# stage-bundle.sh fails if the shipped wallpapers drift from it.
+wallpapers=(dark-high-contrast dark-monochrome dark-standard light-high-contrast light-monochrome light-standard)
+for base in "${wallpapers[@]}"; do
+    add "share/knave/themes/knave/wallpapers/$base.png" 644 "$data_dir/knave/themes/knave/wallpapers/$base.png"
 done
 # Directories owned by Knave, removed on uninstall once empty.
 owned_dirs=(

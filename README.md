@@ -62,7 +62,7 @@ are not checked by the installer. Screen locking also needs `swaylock`.
 `--system` installs into `/usr/local` (override with `PREFIX`) and registers the
 login session. With `--user`, `--register-session` additionally writes
 `/usr/share/wayland-sessions/knave.desktop` using sudo, the only root step.
-`--uninstall` removes exactly what the install wrote. Verify downloads with
+`--uninstall` removes exactly what the install wrote and needs only `install.sh` (keep it to uninstall later). Verify downloads with
 `sha256sum -c SHA256SUMS.txt`; `BUILDINFO` in each tarball records the tag,
 commit, `knave-ui` version, and the distribution it was built on.
 
