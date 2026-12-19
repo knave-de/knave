@@ -1286,7 +1286,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "knave"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "knave-config",
  "knave-desktop-api",
@@ -1299,14 +1299,14 @@ dependencies = [
 
 [[package]]
 name = "knave-apps"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "knave-capture-protocol"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "wayland-backend",
  "wayland-client",
@@ -1317,7 +1317,7 @@ dependencies = [
 
 [[package]]
 name = "knave-config"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "regex",
  "serde",
@@ -1329,7 +1329,7 @@ dependencies = [
 
 [[package]]
 name = "knave-desktop-api"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "base64",
  "serde",
@@ -1340,7 +1340,7 @@ dependencies = [
 
 [[package]]
 name = "knave-icons"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "png 0.18.1",
  "resvg 0.48.1",
@@ -1349,7 +1349,7 @@ dependencies = [
 
 [[package]]
 name = "knave-portal-api"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1357,9 +1357,9 @@ dependencies = [
 
 [[package]]
 name = "knave-renderer"
-version = "0.0.1"
+version = "0.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f4955482c1ef3e4f1ffee4c5d7639ae97a3cf371061bffe529aca59bfda7dd2"
+checksum = "a88ddd67ba142faf0cc35c893af69defaac5eb5c2c877c8be373424cd6e677c8"
 dependencies = [
  "bytemuck",
  "glyphon",
@@ -1370,7 +1370,7 @@ dependencies = [
 
 [[package]]
 name = "knave-session"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "futures-util",
  "image",
@@ -1390,7 +1390,7 @@ dependencies = [
 
 [[package]]
 name = "knave-shell"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "async-channel",
  "base64",
@@ -1420,7 +1420,7 @@ dependencies = [
 
 [[package]]
 name = "knave-shell-ui"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "knave-config",
  "knave-desktop-api",
@@ -1434,9 +1434,9 @@ dependencies = [
 
 [[package]]
 name = "knave-ui"
-version = "0.0.1"
+version = "0.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53e2677def955adde6167b6583446c913d61b99a52476bef8fde5a5a7fcc6c2a"
+checksum = "be87636bf6427f93178520fd9c2acfc95d2c4339fb97b46de783d0c3f0f77a8b"
 dependencies = [
  "log",
  "resvg 0.45.1",
@@ -1446,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "knave-wayland"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "base64",
  "futures-util",
@@ -1475,7 +1475,7 @@ dependencies = [
 
 [[package]]
 name = "knavectl"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "knave-desktop-api",
  "serde_json",
@@ -3476,7 +3476,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "villain"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "base64",
  "cosmic-text",
