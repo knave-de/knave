@@ -77,11 +77,13 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
+      # Tags only: the policy needs the org release graph, and pull request
+      # dry runs exist to prove the distro builds.
       - name: Enforce official Knave UI and tagged library versions
+        if: startsWith(github.ref, 'refs/tags/')
         uses: knave-de/.github/actions/check-dependencies@master
         with:
-          # Dry runs must not fail on the stable pinning rules reserved for tags.
-          channel: ${{ startsWith(github.ref, 'refs/tags/') && 'stable' || 'ci' }}
+          channel: stable
 
       - name: Install system packages
         uses: ./.github/actions/system-deps
