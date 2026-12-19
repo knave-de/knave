@@ -26,11 +26,11 @@ use knave_desktop_api::{
 };
 use thiserror::Error;
 
-use crate::wallpaper_assignment::AssignmentSlot;
+use crate::config_reload::ReloadSubscription;
 
+mod config_reload;
 mod graphics;
 mod gtk_settings;
-mod wallpaper_assignment;
 
 // Villain can take many seconds to load and initialize the GPU on a cold disk or
 // under memory pressure. Startup waits as long as it is alive, up to this limit
@@ -132,12 +132,8 @@ fn supervise(
     };
 
     let mut restarts = RestartBudget::default();
-    let slot = Arc::new(AssignmentSlot::new(
-        executable.to_owned(),
-        Some(settings.profile().to_owned()),
-        Some(settings.gtk_config_dirs().to_owned()),
-    ));
-    let _slot_guard = SlotGuard(Arc::clone(&slot));
+    let reloads = Arc::new(ReloadSubscription::default());
+    let _reload_guard = ReloadGuard(Arc::clone(&reloads));
     let (mut compositor, mut display, mut shells) = start_components(
         &config,
         &runtime,
@@ -147,18 +143,10 @@ fn supervise(
         graphics,
     )?;
     let mut started = Instant::now();
-    if let Err(error) = slot.reset(&config, &display) {
-        shells.extend(slot.take_for_shutdown());
-        stop_components(shells, Vec::new(), Some(compositor));
-        return Err(error);
-    }
-    slot.retarget(&display);
-    let _assignment = wallpaper_assignment::thread(
-        config.clone(),
-        runtime.clone(),
-        slot.clone(),
-        settings.reloader(),
-    );
+    reloads.retarget(&display.name);
+    let quick_settings = start_quick_settings(&config, &runtime, &display);
+    let _reload_thread =
+        config_reload::thread(runtime.clone(), reloads.clone(), settings.reloader());
     let xwayland_display = if config.session.startup.is_empty() {
         None
     } else {
@@ -179,7 +167,6 @@ fn supervise(
     }
     loop {
         if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
-            shells.extend(slot.take_for_shutdown());
             stop_components(shells, startup_commands, Some(compositor));
             return Ok(());
         }
@@ -187,7 +174,6 @@ fn supervise(
         let status = match compositor.try_wait() {
             Ok(status) => status,
             Err(error) => {
-                shells.extend(slot.take_for_shutdown());
                 stop_components(shells, startup_commands, Some(compositor));
                 return Err(SessionError::Process(format!(
                     "villain wait failed: {error}"
@@ -205,7 +191,6 @@ fn supervise(
                 Err(e) => e.kind() != io::ErrorKind::NotFound,
             };
             if status.success() || locked {
-                shells.extend(slot.take_for_shutdown());
                 stop_components(shells, startup_commands, None);
                 if !status.success() {
                     return Err(SessionError::EarlyExit {
@@ -215,20 +200,15 @@ fn supervise(
                 }
                 return Ok(());
             }
-            // The wallpaper surface belongs to the dead compositor; hand it
-            // back to the reaper before any restart attempt.
-            shells.extend(slot.take_children());
             stop_components(shells, startup_commands, None);
             let Some(delay) = restarts.next(config.session.restart_on_failure, started.elapsed())
             else {
-                slot.shutdown();
                 return Err(SessionError::EarlyExit {
                     component: "villain".into(),
                     status,
                 });
             };
             if wait_restart_delay(delay) {
-                slot.shutdown();
                 return Ok(());
             }
             let (new_compositor, new_display, new_shells) = start_components(
@@ -238,18 +218,15 @@ fn supervise(
                 profile,
                 gtk_config_dirs,
                 graphics,
-            )
-            .inspect_err(|_| slot.shutdown())?;
+            )?;
             compositor = new_compositor;
             started = Instant::now();
             display = new_display;
             shells = new_shells;
-            // The assignment subscription follows the possibly new display.
-            slot.retarget(&display);
-            if let Err(error) = slot.reset(&config, &display) {
-                shells.extend(slot.take_for_shutdown());
-                stop_components(shells, Vec::new(), Some(compositor));
-                return Err(error);
+            // The reload subscription follows the possibly new display.
+            reloads.retarget(&display.name);
+            if let Some(service) = &quick_settings {
+                service.compositor_started(desktop_socket(&runtime, &display));
             }
             let xwayland_display = if config.session.startup.is_empty() {
                 None
@@ -271,14 +248,13 @@ fn supervise(
         for shell in &mut shells {
             shell.poll(restart);
         }
-        slot.poll(restart);
         thread::sleep(POLL_INTERVAL);
     }
 }
 
-struct SlotGuard(Arc<AssignmentSlot>);
+struct ReloadGuard(Arc<ReloadSubscription>);
 
-impl Drop for SlotGuard {
+impl Drop for ReloadGuard {
     fn drop(&mut self) {
         self.0.shutdown();
     }
@@ -587,33 +563,7 @@ fn spawn_shells(
         .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
     let start_polkit = polkit_session(&config.session.backend, inherited_display);
     let mut shells = Vec::new();
-    if start_polkit {
-        match spawn_shell(
-            config,
-            "polkit-agent",
-            display,
-            executable,
-            profile,
-            gtk_config_dirs,
-        ) {
-            Ok(shell) => shells.push(shell),
-            Err(error) => return Err(cleanup_shell_startup(shells, error)),
-        }
-    }
     let panel = config.shell.start_bar || config.shell.start_overview_service;
-    if panel || start_polkit {
-        match spawn_shell(
-            config,
-            "quick-settings-service",
-            display,
-            executable,
-            profile,
-            gtk_config_dirs,
-        ) {
-            Ok(shell) => shells.push(shell),
-            Err(error) => return Err(cleanup_shell_startup(shells, error)),
-        }
-    }
     let mut host_roles = Vec::new();
     if panel {
         host_roles.push("quick-settings");
@@ -630,6 +580,15 @@ fn spawn_shells(
     if config.shell.start_overview_service {
         host_roles.push("overview");
     }
+    // Each wallpaper runs on its own host thread and follows config reloads.
+    host_roles.push("wallpaper");
+    if has_secondary {
+        host_roles.push("wallpaper-secondary");
+    }
+    // The agent shares the host's process and GPU context; it restarts with it.
+    if start_polkit {
+        host_roles.push("polkit-agent");
+    }
     if !host_roles.is_empty() {
         match spawn_shell_host(
             config,
@@ -644,9 +603,35 @@ fn spawn_shells(
             Err(error) => return Err(cleanup_shell_startup(shells, error)),
         }
     }
-    // The wallpaper child lives in the assignment slot; the assignment
-    // thread and reload events manage it after startup.
     Ok(shells)
+}
+
+/// Quick Settings serves the Shell panel and, in direct sessions, locks the
+/// desktop before sleep. It outlives compositor restarts in this process.
+fn start_quick_settings(
+    config: &Config,
+    runtime: &Path,
+    display: &SessionDisplay,
+) -> Option<quick_settings::QuickSettingsService> {
+    let inherited_display = ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
+    let logind_lock = polkit_session(&config.session.backend, inherited_display);
+    let panel = config.shell.start_bar || config.shell.start_overview_service;
+    if !panel && !logind_lock {
+        return None;
+    }
+    quick_settings::QuickSettingsService::start(
+        config,
+        desktop_socket(runtime, display),
+        logind_lock,
+    )
+    .inspect_err(|error| eprintln!("knave-session: quick settings unavailable: {error}"))
+    .ok()
+}
+
+fn desktop_socket(runtime: &Path, display: &SessionDisplay) -> PathBuf {
+    knave_desktop_api::socket_path_for_display(runtime.as_os_str(), OsStr::new(&display.name))
 }
 
 // Nested desktops must not register an agent for their enclosing login session.
@@ -661,29 +646,6 @@ fn polkit_session(backend: &SessionBackend, inherited_display: bool) -> bool {
 fn cleanup_shell_startup(mut shells: Vec<ManagedChild>, error: SessionError) -> SessionError {
     terminate_children(&mut shells);
     error
-}
-
-pub(crate) fn spawn_shell(
-    config: &Config,
-    role: &'static str,
-    display: &str,
-    executable: &Path,
-    profile: Option<&Path>,
-    gtk_config_dirs: Option<&OsStr>,
-) -> Result<ManagedChild, SessionError> {
-    let mut command = shell_command(config, role, display, executable, profile, gtk_config_dirs);
-    let child = spawn_with_brief_retry(&mut command).map_err(|source| SessionError::Spawn {
-        component: format!("knave-shell {role}"),
-        source,
-    })?;
-    Ok(ManagedChild {
-        role,
-        command,
-        child: Some(child),
-        started: Instant::now(),
-        budget: RestartBudget::default(),
-        retry_at: None,
-    })
 }
 
 fn spawn_shell_host(
@@ -735,24 +697,8 @@ fn shell_command(
     let mut command = Command::new(executable);
     gtk_settings::configure(&mut command, profile, gtk_config_dirs);
     command.arg("--internal");
-    if role == "quick-settings-service" {
-        let nested = ["DISPLAY", "WAYLAND_DISPLAY"]
-            .iter()
-            .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()));
-        command.env(
-            "KNAVE_LOGIND_LOCK",
-            if polkit_session(&config.session.backend, nested) {
-                "1"
-            } else {
-                "0"
-            },
-        );
-        command.env_remove("KNAVE_SOCKET");
-    }
-    if role != "quick-settings-service" {
-        command.arg("shell");
-    }
     command
+        .arg("shell")
         .arg(role)
         .env("WAYLAND_DISPLAY", display)
         .env("KNAVE_SESSION", "1")
@@ -766,18 +712,6 @@ fn shell_command(
         )
         .env("XDG_CURRENT_DESKTOP", "Knave:Villain")
         .env("XDG_SESSION_DESKTOP", "knave");
-    if matches!(role, "wallpaper" | "wallpaper-secondary") {
-        command
-            .arg(
-                config
-                    .shell
-                    .wallpaper
-                    .image
-                    .as_deref()
-                    .expect("configured wallpaper"),
-            )
-            .arg(config.shell.wallpaper.fit.as_str());
-    }
     if role == "overview" {
         command.env("KNAVE_OVERVIEW_SERVICE", "1");
     }

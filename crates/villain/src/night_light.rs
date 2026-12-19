@@ -93,7 +93,8 @@ impl NightLight {
                         &[UniformName::new("gains", UniformType::_3f)],
                     )
                     .map_err(EffectError::Renderer)?,
-            )
+            );
+            crate::render::release_shader_compiler(renderer);
         }
         let buffer = &self.cache[slot].as_ref().unwrap().4;
         // The cached frame is output-resolution; sample all of it 1:1.
