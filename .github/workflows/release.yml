@@ -1,9 +1,20 @@
 name: Release
 
+# Tag pushes publish a release. Pull requests touching the packaging, and
+# manual runs, build and smoke-test every distro but never publish.
 on:
   push:
     tags:
       - "v*.*.*"
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/actions/system-deps/**
+      - scripts/package-release.sh
+      - scripts/stage-bundle.sh
+      - scripts/install-release.sh
+      - scripts/test-release-package.sh
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,6 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.validate.outputs.version }}
+      tag: ${{ steps.validate.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,38 +43,45 @@ jobs:
 
       - name: Validate release tag and package version
         id: validate
+        env:
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Release tag '$tag' must match ^v[0-9]+\.[0-9]+\.[0-9]+$ (pre-release suffixes are not allowed)." >&2
-            exit 1
-          fi
-          version="${tag#v}"
           # The knave crate inherits its version from [workspace.package].
-          python3 - "$version" <<'PY'
+          version="$(python3 - <<'PY'
           import json
           import subprocess
-          import sys
 
-          expected = sys.argv[1]
           metadata = json.loads(
               subprocess.check_output(
                   ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]
               )
           )
-          actual = next(p["version"] for p in metadata["packages"] if p["name"] == "knave")
-          if actual != expected:
-              raise SystemExit(
-                  f"knave package version {actual!r} does not match release tag version {expected!r}."
-              )
+          print(next(p["version"] for p in metadata["packages"] if p["name"] == "knave"))
           PY
+          )"
+          if [ "$IS_TAG" = true ]; then
+            tag="${GITHUB_REF_NAME}"
+            if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Release tag '$tag' must match ^v[0-9]+\.[0-9]+\.[0-9]+$ (pre-release suffixes are not allowed)." >&2
+              exit 1
+            fi
+            if [ "${tag#v}" != "$version" ]; then
+              echo "knave package version '$version' does not match release tag '$tag'." >&2
+              exit 1
+            fi
+          else
+            # Dry run: package under a throwaway tag derived from the crate version.
+            tag="v${version}-ci"
+          fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
       - name: Enforce official Knave UI and tagged library versions
         uses: knave-de/.github/actions/check-dependencies@master
         with:
-          channel: stable
+          # Dry runs must not fail on the stable pinning rules reserved for tags.
+          channel: ${{ startsWith(github.ref, 'refs/tags/') && 'stable' || 'ci' }}
 
       - name: Install system packages
         uses: ./.github/actions/system-deps
@@ -156,10 +175,14 @@ jobs:
           fi
 
       - name: Package release archive
-        run: bash scripts/package-release.sh "${GITHUB_REF_NAME}" "${{ matrix.distro }}"
+        env:
+          TAG: ${{ needs.checks.outputs.tag }}
+        run: bash scripts/package-release.sh "$TAG" "${{ matrix.distro }}"
 
       - name: Smoke-test the archive in this container
-        run: bash scripts/test-release-package.sh "${GITHUB_REF_NAME}"
+        env:
+          TAG: ${{ needs.checks.outputs.tag }}
+        run: bash scripts/test-release-package.sh "$TAG"
 
       - name: Record build environment
         run: |
@@ -179,6 +202,7 @@ jobs:
   release:
     name: Publish release
     needs: [checks, build]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
