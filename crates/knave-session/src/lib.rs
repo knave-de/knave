@@ -2,6 +2,7 @@
 
 pub mod notifications;
 pub mod quick_settings;
+pub mod updates;
 
 use std::{
     collections::BTreeMap,
@@ -131,6 +132,8 @@ fn supervise(
         None
     };
 
+    // Only an install made by install.sh has a record; development builds get no service.
+    let updates = updates::UpdateService::start(&config);
     let mut restarts = RestartBudget::default();
     let reloads = Arc::new(ReloadSubscription::default());
     let _reload_guard = ReloadGuard(Arc::clone(&reloads));
@@ -145,8 +148,12 @@ fn supervise(
     let mut started = Instant::now();
     reloads.retarget(&display.name);
     let quick_settings = start_quick_settings(&config, &runtime, &display);
-    let _reload_thread =
-        config_reload::thread(runtime.clone(), reloads.clone(), settings.reloader());
+    let _reload_thread = config_reload::thread(
+        runtime.clone(),
+        reloads.clone(),
+        settings.reloader(),
+        updates.as_ref().map(updates::UpdateService::control),
+    );
     let xwayland_display = if config.session.startup.is_empty() {
         None
     } else {

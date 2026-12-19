@@ -7,6 +7,7 @@ fn usage() -> &'static str {
   knave version
   knave session start|check
   knave config path|init|check|print
+  knave update [--check]
   knave reload
   knave snapshot|windows|workspaces|devices|keybinds|watch|active-window|active-workspace|desktop-version
   knave dispatch <command> [args...]"
@@ -55,6 +56,14 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             _ => return Err(usage().into()),
         },
+        ("update", []) => println!(
+            "{}",
+            knave_session::updates::update().map_err(|e| e.to_string())?
+        ),
+        ("update", [flag]) if flag == "--check" => println!(
+            "{}",
+            knave_session::updates::check_report().map_err(|e| e.to_string())?
+        ),
         ("config", [action]) => match action.as_str() {
             "path" => println!(
                 "{}",
