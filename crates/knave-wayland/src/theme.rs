@@ -1,5 +1,5 @@
 //! Selected desktop theme loading, shared by all shell surface hosts.
-use knave_config::{ChromaPreference, ConfigDocument, ContrastPreference, Theme as Preference};
+use knave_config::{ChromaPreference, ConfigDocument, ContrastPreference};
 use knave_ui::toolkit::{Chroma, Contrast, Element, Scene, Theme, ThemePolicy, Widget, theme_file};
 use std::path::{Path, PathBuf};
 
@@ -37,9 +37,10 @@ impl Selection {
     }
     fn from_document(document: &ConfigDocument, data: &Path) -> Result<Self, String> {
         let appearance = &document.config().appearance;
-        let theme = match appearance.theme {
-            Preference::Light => Theme::Light,
-            Preference::Dark | Preference::System => Theme::Dark,
+        let theme = if appearance.effective_theme().is_light() {
+            Theme::Light
+        } else {
+            Theme::Dark
         };
         let contrast = match appearance.contrast {
             ContrastPreference::Standard => Contrast::Standard,
@@ -124,6 +125,14 @@ mod tests {
         fs::write(theme.join("dark.css"), css).unwrap();
         assert_eq!(Selection::at(&config, &base).unwrap().css, css);
         fs::write(theme.join("light.css"), ":root { --accent: #abcdef; }").unwrap();
+        fs::write(
+            &config,
+            "[appearance.theme]\ntheme = \"custom\"\nmode = \"system\"\n",
+        )
+        .unwrap();
+        let system = Selection::at(&config, &base).unwrap();
+        assert_eq!(system.policy.scheme, Theme::Dark);
+        assert_eq!(system.css, css);
         fs::write(
             &config,
             "[appearance.theme]\ntheme = \"custom\"\nmode = \"light\"\ncontrast = \"high\"\nchroma = \"monochrome\"\n",

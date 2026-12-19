@@ -474,8 +474,8 @@ pub fn run() -> Result<(), String> {
     let config = doc.config();
     let settings = config.quick_settings.clone();
     let snapshot = QuickSettingsSnapshot {
-        light: config.appearance.theme == knave_config::Theme::Light,
-        high_contrast: config.portal.high_contrast,
+        light: config.appearance.effective_theme().is_light(),
+        high_contrast: config.appearance.high_contrast(),
         ..Default::default()
     };
     let service = Service {
