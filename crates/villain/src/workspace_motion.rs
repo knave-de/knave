@@ -145,7 +145,8 @@ impl Villain {
         self.trim_dynamic_workspaces();
     }
     pub(crate) fn finish_workspace_motion(&mut self) {
-        if self.timed_workspace_motion() {
+        // Includes a carousel held for Shell's layout after a swipe.
+        if self.timed_workspace_motion() || self.overview_motion.active() {
             self.cancel_workspace_motion();
             self.stop_swipe_visual();
             self.refresh_pointer_surface(0);

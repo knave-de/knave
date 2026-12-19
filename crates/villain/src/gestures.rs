@@ -197,6 +197,7 @@ impl Villain {
         }
         self.stop_swipe_visual();
         self.release_tracked_overview_reveal();
+        self.settle_overview_carousel(false);
     }
     pub(crate) fn maintain_swipe(&mut self) {
         if (self.workspace_motion.active() && self.workspace_motion_blocked())
@@ -325,9 +326,29 @@ impl Villain {
                     self.track_overview_swipe(travel);
                     return;
                 }
-                // The desktop transition replaces the Overview scene. Keep its panes
-                // intact and resolve the destination only on release. Under reduced
-                // motion, skip sliding workspace previews as well.
+                // In Overview the carousel follows the fingers instead of the
+                // desktop transition; the switch itself still lands on release.
+                // Under reduced motion, skip sliding previews as well.
+                if stream.overview
+                    && stream.horizontal
+                    && !self.config.reduced_motion
+                    && recognizer.axis == Axis::Horizontal
+                {
+                    let source = stream.source;
+                    let direction = if offset < 0.0 {
+                        Direction::Next
+                    } else {
+                        Direction::Previous
+                    };
+                    // Nowhere to go: hold still instead of previewing a missing card.
+                    let progress = if self.workspace_target(source, direction).is_some() {
+                        offset.abs() / width
+                    } else {
+                        0.0
+                    };
+                    self.track_overview_carousel(direction == Direction::Next, progress);
+                    return;
+                }
                 if stream.overview || !stream.horizontal || self.config.reduced_motion {
                     return;
                 }
@@ -433,16 +454,18 @@ impl Villain {
                 let commit = recognizer.commits(width, cancelled);
                 if stream.overview || self.config.reduced_motion {
                     self.stop_swipe_visual();
-                    if commit {
-                        let direction = if recognizer.offset(width) < 0.0 {
-                            Direction::Next
-                        } else {
-                            Direction::Previous
-                        };
-                        if let Some(target) = self.workspace_target(stream.source, direction) {
-                            self.switch_workspace_immediate(target);
-                            self.trim_dynamic_workspaces();
-                        }
+                    let direction = if recognizer.offset(width) < 0.0 {
+                        Direction::Next
+                    } else {
+                        Direction::Previous
+                    };
+                    let target = commit
+                        .then(|| self.workspace_target(stream.source, direction))
+                        .flatten();
+                    self.settle_overview_carousel(target.is_some());
+                    if let Some(target) = target {
+                        self.switch_workspace_immediate(target);
+                        self.trim_dynamic_workspaces();
                     }
                     return;
                 }

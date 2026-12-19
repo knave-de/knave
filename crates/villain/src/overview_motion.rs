@@ -69,10 +69,27 @@ struct Track {
     to_alpha: f64,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum SlideProgress {
+    /// A horizontal swipe owns the position until release.
+    Tracked(f64),
+    Settling(Tween),
+}
+
 struct Slide {
     output: Output,
-    tween: Tween,
+    progress: SlideProgress,
     tracks: Vec<Track>,
+    /// Direction of the swipe that is dragging the carousel; `true` is next.
+    swipe: Option<bool>,
+}
+impl Slide {
+    fn sample(&self, now: Instant) -> f64 {
+        match self.progress {
+            SlideProgress::Tracked(value) => value,
+            SlideProgress::Settling(tween) => tween.sample(now).value,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -229,13 +246,74 @@ fn plan_slide(old: &[PaneFrame], new: &[OverviewPane]) -> Vec<Track> {
     tracks
 }
 
+/// Swipe preview: every card in the carousel row heads for its neighbour's
+/// slot in the direction of travel, and the card leaving the row fades out.
+/// Shell's real layout replaces these goals once the switch lands.
+fn plan_drag(panes: &[OverviewPane], next: bool) -> Vec<Track> {
+    let Some(main) = main_pane(panes) else {
+        return Vec::new();
+    };
+    let row = pane_rect(main);
+    let in_row = |rect: Rect| {
+        let middle = rect.loc.y + rect.size.h / 2.0;
+        (row.loc.y..=row.loc.y + row.size.h).contains(&middle)
+    };
+    let mut slots: Vec<Rect> = panes
+        .iter()
+        .map(pane_rect)
+        .filter(|rect| in_row(*rect))
+        .collect();
+    slots.sort_by(|a, b| center_x(*a).total_cmp(&center_x(*b)));
+    let step = f64::from(main.width) + CAROUSEL_GAP;
+    panes
+        .iter()
+        .map(|pane| {
+            let from = pane_rect(pane);
+            let slot = in_row(from)
+                .then(|| slots.iter().position(|slot| *slot == from))
+                .flatten();
+            let (to, to_alpha) = match slot {
+                None => (from, 1.0),
+                Some(index) => {
+                    let goal = if next {
+                        index.checked_sub(1)
+                    } else {
+                        Some(index + 1).filter(|goal| *goal < slots.len())
+                    };
+                    match goal {
+                        Some(goal) => (slots[goal], 1.0),
+                        None => {
+                            let dx = if next { -step } else { step };
+                            (
+                                Rectangle::new((from.loc.x + dx, from.loc.y).into(), from.size),
+                                0.0,
+                            )
+                        }
+                    }
+                }
+            };
+            Track {
+                workspace: workspace_index(pane),
+                size: pane_size(pane),
+                corner_radius: pane.corner_radius,
+                from,
+                to,
+                from_alpha: 1.0,
+                to_alpha,
+            }
+        })
+        .collect()
+}
+
 impl OverviewMotion {
     pub fn active(&self) -> bool {
         self.reveal.is_some() || self.slide.is_some()
     }
     /// Motion the shared refresh timer must advance; held and tracked reveals wait for input.
     pub fn timed(&self) -> bool {
-        self.slide.is_some()
+        self.slide
+            .as_ref()
+            .is_some_and(|slide| matches!(slide.progress, SlideProgress::Settling(_)))
             || self
                 .reveal
                 .as_ref()
@@ -285,7 +363,7 @@ impl OverviewMotion {
             .slide
             .as_ref()
             .filter(|slide| &slide.output == output)?;
-        let t = slide.tween.sample(now).value;
+        let t = slide.sample(now);
         Some(
             slide
                 .tracks
@@ -340,10 +418,18 @@ impl OverviewMotion {
     /// Returns whether anything visible moved.
     pub(crate) fn advance(&mut self, now: Instant) -> bool {
         let mut changed = false;
-        if let Some(slide) = &self.slide {
+        if let Some(slide) = &mut self.slide
+            && let SlideProgress::Settling(tween) = slide.progress
+        {
             changed = true;
-            if slide.tween.sample(now).finished {
-                self.slide = None;
+            let sample = tween.sample(now);
+            if sample.finished {
+                if slide.swipe.is_some() {
+                    // A committed drag holds its predicted layout until Shell's arrives.
+                    slide.progress = SlideProgress::Tracked(sample.value);
+                } else {
+                    self.slide = None;
+                }
             }
         }
         if let Some(reveal) = &self.reveal
@@ -459,10 +545,16 @@ impl Villain {
         let Some(output) = self.overview_output().cloned() else {
             return;
         };
+        let dragging = self
+            .overview_motion
+            .slide
+            .as_ref()
+            .is_some_and(|slide| slide.swipe.is_some());
         let sliding = self.overview_motion.slide.is_some();
         let switched = main_pane(&previous).map(|pane| pane.workspace)
             != main_pane(&self.overview_panes).map(|pane| pane.workspace);
-        if !switched && !sliding {
+        // A drag keeps its own goals until its switch arrives.
+        if (!switched && !sliding) || (dragging && !switched) {
             return;
         }
         let shown = self
@@ -483,9 +575,57 @@ impl Villain {
         let tracks = plan_slide(&shown, &self.overview_panes);
         self.overview_motion.slide = Some(Slide {
             output,
-            tween: Tween::new(0.0, 1.0, now, SLIDE),
+            progress: SlideProgress::Settling(Tween::new(0.0, 1.0, now, SLIDE)),
             tracks,
+            swipe: None,
         });
+        self.request_repaint();
+        self.schedule_motion_tick();
+    }
+    /// Move the carousel with a horizontal swipe in Overview. `progress` is
+    /// the fraction of the way to the neighbouring workspace.
+    pub(crate) fn track_overview_carousel(&mut self, next: bool, progress: f64) {
+        if self.overview_motion_blocked()
+            || self.overview_motion.reveal.is_some()
+            || !self.overview_mapped()
+        {
+            return;
+        }
+        let Some(output) = self.overview_output().cloned() else {
+            return;
+        };
+        let progress = progress.clamp(0.0, 1.0);
+        match &mut self.overview_motion.slide {
+            Some(slide) if slide.swipe == Some(next) => {
+                slide.progress = SlideProgress::Tracked(progress);
+            }
+            slide => {
+                *slide = Some(Slide {
+                    output,
+                    progress: SlideProgress::Tracked(progress),
+                    tracks: plan_drag(&self.overview_panes, next),
+                    swipe: Some(next),
+                });
+            }
+        }
+        self.request_repaint();
+    }
+    /// Finish a dragged carousel: on toward the switch, or back to rest.
+    pub(crate) fn settle_overview_carousel(&mut self, commit: bool) {
+        let now = Instant::now();
+        let Some(slide) = &mut self.overview_motion.slide else {
+            return;
+        };
+        let SlideProgress::Tracked(from) = slide.progress else {
+            return;
+        };
+        let goal = if commit { 1.0 } else { 0.0 };
+        slide.progress = SlideProgress::Settling(Tween::new(from, goal, now, SLIDE));
+        // Keep the drag marker until Shell's layout arrives so a pane commit
+        // in between does not restart the motion from the old layout.
+        if !commit {
+            slide.swipe = None;
+        }
         self.request_repaint();
         self.schedule_motion_tick();
     }
@@ -570,6 +710,28 @@ mod tests {
         assert_eq!(tracks[1].to_alpha, 0.0);
         let back = plan_slide(&shown(&after), &before);
         assert!(back[0].from.loc.x < back[0].to.loc.x);
+    }
+
+    #[test]
+    fn dragging_moves_row_cards_to_neighbour_slots_and_keeps_the_strip() {
+        let panes = [
+            pane(2, 200, 10, 80, 45),
+            pane(1, -800, 230, 880, 495),
+            pane(3, 1100, 230, 880, 495),
+            pane(2, 128, 170, 1024, 576),
+        ];
+        let next = plan_drag(&panes, true);
+        assert_eq!(next[0].from, next[0].to, "strip thumbnail stays");
+        assert_eq!(next[3].to, pane_rect(&panes[1]), "selected card heads left");
+        assert_eq!(
+            next[2].to,
+            pane_rect(&panes[3]),
+            "next card grows into the middle"
+        );
+        assert_eq!(next[1].to_alpha, 0.0, "leftmost card leaves the row");
+        let previous = plan_drag(&panes, false);
+        assert_eq!(previous[1].to, pane_rect(&panes[3]));
+        assert_eq!(previous[2].to_alpha, 0.0);
     }
 
     #[test]
