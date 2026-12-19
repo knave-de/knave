@@ -236,3 +236,22 @@ Only the nested locker loads the disposable PAM fixture. The script exercises
 two outputs, rejected and accepted test credentials, locker crash and recovery,
 blocked quit, shortcut, CLI, power menu and idle reload. Inspect the screenshots
 and session-lock.mp4. Never enter real credentials into a recorded desktop.
+
+## Update notification
+
+Build the workspace and run the update smoke test with a fresh directory:
+
+```sh
+python3 scripts/desktop-update-smoke.py --run /tmp/knave-update-001
+```
+
+It runs the desktop with a fake per-user install record, a `file://` release site
+and a stub installer, through the `KNAVE_UPDATE_RECORD`, `KNAVE_UPDATE_SITE_URL`,
+`KNAVE_UPDATE_INITIAL_DELAY` and `KNAVE_UPDATE_INTERVAL` overrides. It waits for
+the "Knave 0.0.2 is available" banner, clicks Update, and verifies that the stub
+received `--user --yes --stable`, that "Updating Knave…" is replaced by the
+installed notification, that the version is announced only once, and that
+editing `[updates] check` is applied by the automatic reload. It records an MP4
+and screenshots and writes `update-smoke-result.json`. `pkexec` (system
+installs) cannot run in the private desktop; the system command line is covered
+by unit tests only.
