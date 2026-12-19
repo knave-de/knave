@@ -29,6 +29,11 @@ the supervisor uses Mesa EGL for Villain and the resident Shell host. It keeps
 the compositor's DRM selection, honors explicit graphics overrides, and keeps
 its automatic choice out of launched applications.
 
+The supervisor waits for Villain's first desktop answer as long as Villain is
+running, up to two minutes, because loading and GPU setup can take many
+seconds on a cold disk or under memory pressure. It logs once when startup
+passes ten seconds.
+
 For direct Intel sessions, the supervisor disables Mesa buffer-object reuse in
 Villain and the Shell host so deleted render targets and hidden surfaces'
 swapchains can be released when rendering goes idle. Launched applications keep
@@ -36,7 +41,7 @@ their normal driver settings. An explicit `bo_reuse` environment setting takes
 precedence.
 
 Startup commands run as executable/argument arrays after Shell starts. They
-inherit Knave's Wayland display and, if ready within five seconds, Villain's
+inherit Knave's Wayland display and, if ready within 60 seconds, Villain's
 XWayland display. Spawn errors are logged. Commands that exit are reaped, and
 a compositor restart relaunches them against the replacement display.
 
