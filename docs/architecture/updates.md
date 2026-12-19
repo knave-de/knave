@@ -70,9 +70,10 @@ on `$XDG_STATE_HOME/knave/updates.lock`). The installer gets its own process
 group and is never killed: ending the session while it runs abandons it to
 finish.
 
-A per-user install that registered the login session makes the installer call
-`sudo` for one file. The session has no terminal, so that update fails
-unless `sudo` can authenticate without one; use `knave update` in a terminal.
+A per-user install that registered the login session only needs `sudo` when
+the session file would change (knave's installer skips an identical one). If
+the binary path changed, the session has no terminal for `sudo`; use
+`knave update` in a terminal.
 
 **CLI.** `knave update --check` prints the installed and available versions
 and exits 0 unless it could not find out. `knave update` runs the same
