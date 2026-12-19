@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if (($# < 1 || $# > 2)); then
-    printf 'Usage: scripts/package-release.sh <tag> [arch|fedora|debian]\n' >&2
+    printf 'Usage: [KNAVE_RELEASE_VERSION=<v>] [KNAVE_RELEASE_TAG=<t>] scripts/package-release.sh <tag> [arch|fedora|debian]\n' >&2
     exit 2
 fi
 
@@ -11,6 +11,15 @@ if ! [[ $tag =~ ^v[0-9A-Za-z][0-9A-Za-z._-]*$ ]]; then
     printf 'invalid release tag: %s\n' "$tag" >&2
     exit 2
 fi
+# The coordinated nightly (.github/workflows/nightly.yml) names the archive
+# after its own version but records tag=nightly in BUILDINFO. Unset means an
+# ordinary release, where BUILDINFO mirrors <tag> and the package version.
+for var in KNAVE_RELEASE_VERSION KNAVE_RELEASE_TAG; do
+    if [[ -v $var && ! ${!var} =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
+        printf '%s is not a valid BUILDINFO value: %q\n' "$var" "${!var}" >&2
+        exit 2
+    fi
+done
 if [[ $(uname -s)-$(uname -m) != Linux-x86_64 ]]; then
     printf 'release packaging supports only x86_64 Linux\n' >&2
     exit 1
@@ -86,7 +95,8 @@ fi
 rm -rf dist "$archive" SHA256SUMS.txt
 bash scripts/stage-bundle.sh "$stage"
 
-# A stale binary would silently ship the wrong version.
+# A stale binary would silently ship the wrong version. The binary reports
+# the crate version even in a nightly, whose BUILDINFO version is longer.
 built=$("$stage/knave" version)
 if [[ $built != "knave $version" ]]; then
     printf "binary reports '%s' but the package version is '%s'\n" "$built" "$version" >&2
@@ -96,8 +106,8 @@ fi
 # Contract: plain key=value, read by the website installer.
 cat > "$stage/BUILDINFO" <<BUILDINFO
 name=knave
-version=$version
-tag=$tag
+version=${KNAVE_RELEASE_VERSION-$version}
+tag=${KNAVE_RELEASE_TAG-$tag}
 commit=$commit
 knave_core=$tag
 knave_ui=${ui_versions[0]}

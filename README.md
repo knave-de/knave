@@ -66,6 +66,18 @@ login session. With `--user`, `--register-session` additionally writes
 `sha256sum -c SHA256SUMS.txt`; `BUILDINFO` in each tarball records the tag,
 commit, `knave-ui` version, and the distribution it was built on.
 
+### Nightly channel
+
+`.github/workflows/nightly.yml` builds one coordinated nightly every six hours
+(and on manual dispatch): knave, the portal backend and the companion apps are
+all built against the same knave commit and published together as the rolling
+`nightly` pre-release (`knave-v<version>-nightly.<YYYYMMDD>.<run>` assets,
+`SHA256SUMS.txt`, and a `nightly.toml` manifest). A scheduled run publishes
+nothing when every repository's `master` is already at the commit recorded in
+the current nightly or at its latest stable tag. Dispatch with `dry_run` to
+build and assemble without publishing; only runs on `master` publish.
+`scripts/nightly.py` holds the planning, pinning and verification logic.
+
 ## Command line
 
 Use `knave --help` to discover commands, `knave config check` to validate your
