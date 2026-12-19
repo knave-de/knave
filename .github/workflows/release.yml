@@ -1,0 +1,131 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Validate release tag and package version
+        id: validate
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release tag '$tag' must match ^v[0-9]+\.[0-9]+\.[0-9]+$ (pre-release suffixes are not allowed)." >&2
+            exit 1
+          fi
+          version="${tag#v}"
+          # The knave crate inherits its version from [workspace.package].
+          python3 - "$version" <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          expected = sys.argv[1]
+          metadata = json.loads(
+              subprocess.check_output(
+                  ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]
+              )
+          )
+          actual = next(p["version"] for p in metadata["packages"] if p["name"] == "knave")
+          if actual != expected:
+              raise SystemExit(
+                  f"knave package version {actual!r} does not match release tag version {expected!r}."
+              )
+          PY
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Enforce official Knave UI and tagged library versions
+        uses: knave-de/.github/actions/check-dependencies@master
+        with:
+          channel: stable
+
+      - name: Install system packages
+        uses: ./.github/actions/system-deps
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+      - name: Build dist binary
+        run: cargo build --profile dist --locked -p knave
+
+      - name: Verify embedded version string
+        run: |
+          set -euo pipefail
+          expected="knave ${{ steps.validate.outputs.version }}"
+          actual="$(./target/dist/knave version)"
+          if [ "$actual" != "$expected" ]; then
+            echo "Expected version '$expected', got '$actual'" >&2
+            exit 1
+          fi
+
+      - name: Package release archive
+        run: bash scripts/package-release.sh "${GITHUB_REF_NAME}"
+
+      - name: Smoke-test the archive
+        run: bash scripts/test-release-package.sh "${GITHUB_REF_NAME}"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${{ steps.validate.outputs.version }}"
+          archive="knave-${GITHUB_REF_NAME}-linux-x86_64.tar.gz"
+          if [ -f CHANGELOG.md ] && python3 - "$version" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          version = sys.argv[1]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = re.compile(
+              rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          match = pattern.search(text)
+          notes = match.group(1).strip() if match else ""
+          if not notes:
+              sys.exit(1)
+          pathlib.Path("release-notes.md").write_text(notes + "\n", encoding="utf-8")
+          PY
+          then
+            gh release create "${GITHUB_REF_NAME}" \
+              --title "knave ${GITHUB_REF_NAME}" \
+              --notes-file release-notes.md \
+              "$archive" \
+              SHA256SUMS.txt
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              --title "knave ${GITHUB_REF_NAME}" \
+              --generate-notes \
+              "$archive" \
+              SHA256SUMS.txt
+          fi
