@@ -15,7 +15,8 @@ use smithay::{
 };
 
 use crate::{cursor::CursorRenderElement, state::Villain};
-use std::time::Instant;
+use knave_desktop_api::OverviewPane;
+use std::{ops::RangeInclusive, time::Instant};
 
 const SLOW_OVERVIEW_STAGE_US: u128 = 8_000;
 const SLOW_OVERVIEW_TOTAL_US: u128 = 16_000;
@@ -67,12 +68,72 @@ smithay::backend::renderer::element::render_elements! {
     ScreenshotOverlay=SolidColorRenderElement,
 }
 
+/// Workspace indices whose overview panes follow client content every frame:
+/// the selected workspace, which Shell draws as the largest pane, and its
+/// immediate neighbors without wrapping. Other panes are cached snapshots.
+pub(crate) fn live_workspace_range(
+    panes: &[OverviewPane],
+    workspace_count: usize,
+) -> Option<RangeInclusive<usize>> {
+    let selected = panes
+        .iter()
+        .filter(|pane| (1..=workspace_count).contains(&(pane.workspace.0 as usize)))
+        // The first maximum wins, so equal-sized panes pick deterministically.
+        .rev()
+        .max_by_key(|pane| u64::from(pane.width) * u64::from(pane.height))?
+        .workspace
+        .0 as usize
+        - 1;
+    Some(selected.saturating_sub(1)..=(selected + 1).min(workspace_count - 1))
+}
+
+/// The largest pane of a live workspace; its scene is shared by the workspace's
+/// smaller panes. `panes` must be sorted largest first.
+fn largest_live_pane(
+    panes: &[OverviewPane],
+    live: Option<&RangeInclusive<usize>>,
+    workspace: usize,
+) -> Option<Rectangle<i32, Logical>> {
+    if !live?.contains(&workspace) {
+        return None;
+    }
+    let pane = panes
+        .iter()
+        .find(|pane| pane.workspace.0 as usize == workspace + 1)?;
+    Some(Rectangle::new(
+        (pane.x, pane.y).into(),
+        (
+            i32::try_from(pane.width).ok()?,
+            i32::try_from(pane.height).ok()?,
+        )
+            .into(),
+    ))
+}
+
+impl Villain {
+    /// Whether a workspace has an overview pane that tracks live content, so
+    /// its clients need frame callbacks and their commits need repaints.
+    pub(crate) fn overview_workspace_live(&self, workspace: usize) -> bool {
+        self.overview_panes
+            .iter()
+            .any(|pane| pane.workspace.0 as usize == workspace + 1)
+            && live_workspace_range(&self.overview_panes, self.workspaces.len())
+                .is_some_and(|live| live.contains(&workspace))
+    }
+}
+
 /// Overview pane textures are cached only for as long as the overview (or a
 /// reopen that already has its panes queued) can show them.
-fn begin_overview_frame(state: &mut Villain) {
+fn begin_overview_frame(state: &mut Villain, renderer: &mut GlesRenderer) {
     if state.overview_panes.is_empty() && state.pending_overview_panes.is_none() {
         state.appearance_renderer.release_overview_cache();
     }
+    if state.gestures.transition.is_none() && !state.workspace_motion.active() {
+        state
+            .appearance_renderer
+            .release_idle_workspace_scenes(state.visible_workspaces());
+    }
+    state.appearance_renderer.release_retired(renderer);
     state.appearance_renderer.begin_overview_frame();
 }
 
@@ -81,7 +142,7 @@ pub fn elements(
     renderer: &mut GlesRenderer,
     cursor: Vec<CursorRenderElement>,
 ) -> Result<Vec<OverviewRenderElement>, crate::appearance::render::EffectError> {
-    begin_overview_frame(state);
+    begin_overview_frame(state, renderer);
     let profile = tracing::enabled!(target: "villain::perf", tracing::Level::DEBUG);
     let total_started = profile.then(Instant::now);
     if state.screenshot.selecting() {
@@ -380,6 +441,13 @@ pub(crate) fn overview_elements(
     let mut overview_panes = state.overview_panes.clone();
     overview_panes
         .sort_by_key(|pane| std::cmp::Reverse(u64::from(pane.width) * u64::from(pane.height)));
+    let live = live_workspace_range(&overview_panes, state.workspaces.len());
+    if state.appearance_renderer.set_overview_live(live.clone()) {
+        use smithay::backend::renderer::Renderer;
+        if let Err(error) = renderer.cleanup_texture_cache() {
+            tracing::debug!(%error, "overview texture cleanup will retry on the next render");
+        }
+    }
     for pane in &overview_panes {
         if state
             .workspace_preview_scene(pane.workspace.0 as usize - 1)
@@ -401,6 +469,11 @@ pub(crate) fn overview_elements(
             pane.workspace.0 as usize - 1,
             Rectangle::new((pane.x, pane.y).into(), (width, height).into()),
             pane.corner_radius,
+            largest_live_pane(
+                &overview_panes,
+                live.as_ref(),
+                pane.workspace.0 as usize - 1,
+            ),
         );
         state.appearance_renderer = effects;
         let element = match element {
@@ -417,6 +490,10 @@ pub(crate) fn overview_elements(
             CropRenderElement::from_element(positioned, scale, physical_clip)
                 .map(OverviewRenderElement::Swipe),
         );
+    }
+    // Panes past this frame's render budget show stale content until redrawn.
+    if state.appearance_renderer.take_pane_deferred() {
+        state.request_repaint();
     }
     result.push(OverviewRenderElement::ScreenshotOverlay(
         SolidColorRenderElement::new(
@@ -457,7 +534,7 @@ pub(crate) fn output_elements(
     output: &smithay::output::Output,
     cursor: Vec<CursorRenderElement>,
 ) -> Result<Vec<OverviewRenderElement>, crate::appearance::render::EffectError> {
-    begin_overview_frame(state);
+    begin_overview_frame(state, renderer);
     let origin = state
         .space
         .output_geometry(output)
@@ -583,4 +660,53 @@ fn solid(
     (rect.size.w > 0 && rect.size.h > 0).then(|| {
         SolidColorRenderElement::new(id, rect, CommitCounter::default(), color, Kind::Unspecified)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::live_workspace_range;
+    use knave_desktop_api::{OverviewPane, WorkspaceId};
+
+    fn pane(workspace: u32, width: u32) -> OverviewPane {
+        OverviewPane {
+            workspace: WorkspaceId(workspace),
+            x: 0,
+            y: 0,
+            width,
+            height: width * 9 / 16,
+            corner_radius: 12,
+        }
+    }
+
+    #[test]
+    fn live_set_is_largest_pane_and_neighbors_without_wrapping() {
+        // Strip thumbnails for every workspace, neighbor previews, and the selected preview.
+        let mut panes: Vec<_> = (1..=8).map(|workspace| pane(workspace, 128)).collect();
+        panes.extend([pane(4, 900), pane(6, 900), pane(5, 1040)]);
+        assert_eq!(live_workspace_range(&panes, 8), Some(3..=5));
+
+        let first: Vec<_> = (1..=8)
+            .map(|workspace| pane(workspace, 128))
+            .chain([pane(2, 900), pane(1, 1040)])
+            .collect();
+        assert_eq!(live_workspace_range(&first, 8), Some(0..=1));
+
+        let last: Vec<_> = (1..=8)
+            .map(|workspace| pane(workspace, 128))
+            .chain([pane(7, 900), pane(8, 1040)])
+            .collect();
+        assert_eq!(live_workspace_range(&last, 8), Some(6..=7));
+        assert_eq!(live_workspace_range(&[pane(1, 1040)], 1), Some(0..=0));
+    }
+
+    #[test]
+    fn live_set_ignores_stale_workspaces_and_empty_pane_lists() {
+        assert_eq!(live_workspace_range(&[], 4), None);
+        // A pane naming a removed workspace cannot select the live set.
+        assert_eq!(
+            live_workspace_range(&[pane(9, 1040), pane(2, 128)], 4),
+            Some(0..=2)
+        );
+        assert_eq!(live_workspace_range(&[pane(1, 1040)], 0), None);
+    }
 }

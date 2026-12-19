@@ -316,21 +316,17 @@ impl Drop for Agent {
         }
     }
 }
-pub fn run() -> Result<(), String> {
-    run_with_theme(Theme::Dark)
+fn surface_options() -> SurfaceOptions {
+    SurfaceOptions {
+        size: Some([360, 220]),
+        keyboard: KeyboardMode::None,
+        layer: SurfaceLayer::Overlay,
+        namespace: "knave-shell-polkit".into(),
+        ..Default::default()
+    }
 }
-pub fn run_with_theme(theme: Theme) -> Result<(), String> {
-    knave_wayland::run_application(
-        SurfaceOptions {
-            size: Some([360, 220]),
-            keyboard: KeyboardMode::None,
-            layer: SurfaceLayer::Overlay,
-            namespace: "knave-shell-polkit".into(),
-            ..Default::default()
-        },
-        Agent::with_theme(theme),
-    )
-    .map_err(|e| e.to_string())
+pub(crate) fn host_surface(theme: Theme) -> knave_wayland::HostSurface {
+    knave_wayland::HostSurface::application(surface_options(), Agent::with_theme(theme))
 }
 
 #[cfg(test)]
