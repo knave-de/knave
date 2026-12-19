@@ -26,7 +26,9 @@ switch_to_new_window_workspace = true
 # unless [portal] reduced_motion = true is set, in which case switches and swipes
 # complete without slide animations or swipe previews. Focus changes immediately;
 # panels stay stationary. A click or scroll finishes the transition before input
-# is delivered. Overview browsing is separate.
+# is delivered. Opening and closing Overview zooms the workspace into its card,
+# and switching inside Overview slides the cards; a vertical three-finger swipe
+# follows the fingers. reduced_motion disables these as well.
 
 # Opt in to skipping empty slots for next/previous shortcuts and workspace swipes.
 # Number shortcuts and bar clicks select predefined slots and the existing

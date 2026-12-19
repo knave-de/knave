@@ -117,7 +117,7 @@ impl Villain {
             || self.tty.as_ref().is_some_and(|tty| !tty.is_active())
     }
     pub(crate) fn timed_workspace_motion(&self) -> bool {
-        self.workspace_motion.active() || self.gestures.settling()
+        self.workspace_motion.active() || self.gestures.settling() || self.overview_motion.timed()
     }
     pub(crate) fn cancel_workspace_motion(&mut self) {
         if self.workspace_motion.active() {
@@ -125,6 +125,10 @@ impl Villain {
             self.request_repaint();
             self.refresh_pointer_surface(0);
             self.restore_active_workspace_focus();
+        }
+        if self.overview_motion.active() {
+            self.overview_motion.clear();
+            self.request_repaint();
         }
         self.retire_motion_timer();
         self.trim_dynamic_workspaces();
@@ -168,6 +172,10 @@ impl Villain {
         if self.workspace_motion_blocked() || width <= 0 {
             return;
         }
+        // A closing Overview zoom would cover the slide on the same output.
+        if self.overview_motion.active() {
+            self.overview_motion.clear();
+        }
         if self.workspace_motion.active() && self.workspace_motion.output != output {
             self.workspace_motion.clear();
         }
@@ -187,6 +195,7 @@ impl Villain {
         let refresh = self
             .workspace_motion
             .output()
+            .or_else(|| self.overview_motion.output())
             .or_else(|| {
                 self.gestures
                     .transition
@@ -211,7 +220,8 @@ impl Villain {
                     });
                 let changed = state.workspace_motion.advance(active, now);
                 let swipe_changed = state.advance_swipe_settle(now);
-                if changed || swipe_changed {
+                let overview_changed = state.overview_motion.advance(now);
+                if changed || swipe_changed || overview_changed {
                     state.request_repaint();
                 }
                 if state.timed_workspace_motion() {
@@ -228,6 +238,7 @@ impl Villain {
             Err(error) => {
                 tracing::warn!(%error, "could not schedule workspace motion");
                 self.workspace_motion.clear();
+                self.overview_motion.clear();
                 self.stop_swipe_visual();
                 self.refresh_pointer_surface(0);
                 self.restore_active_workspace_focus();

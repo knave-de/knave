@@ -945,17 +945,23 @@ impl EffectsRenderer {
         log_slow_scene_total("effects", total_started, window_count);
         Ok(vec![EffectElement::Texture(element)])
     }
-    pub(crate) fn overview_pane(
+    /// Draw a pane texture rendered at `size` into `display`. Motion keeps one
+    /// cached texture per pane while its displayed rectangle changes each frame.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn overview_pane_at(
         &mut self,
         state: &Villain,
         renderer: &mut GlesRenderer,
         workspace: usize,
-        geometry: Geometry,
+        size: Size<i32, Logical>,
         corner_radius: u16,
+        display: Geometry,
+        alpha: f32,
     ) -> Result<EffectElement, EffectError> {
         use smithay::backend::renderer::element::utils::{
             ConstrainAlign, ConstrainScaleBehavior, constrain_render_elements,
         };
+        let geometry = Rectangle::new(display.loc, size);
         // Panes are drawn at output resolution like the desktop they preview.
         let scale = state.config.output_scale;
         let target = physical_rect(geometry, scale).size;
@@ -984,26 +990,26 @@ impl EffectsRenderer {
             let cached = self.panes.remove(index).expect("pane cache index");
             let element = EffectElement::Texture(scaled_texture_element(
                 &cached.texture,
-                geometry,
+                display,
                 full_target,
                 scale,
-                1.0,
+                alpha,
             ));
             self.panes.push_back(cached);
             return Ok(element);
         }
         if self.pane_refresh_budget == 0 {
-            let location = geometry
+            let location = display
                 .loc
                 .to_physical_precise_round(state.config.output_scale);
-            let size = geometry
+            let size = display
                 .size
                 .to_physical_precise_round(state.config.output_scale);
             return Ok(EffectElement::Solid(SolidColorRenderElement::new(
                 Id::new(),
                 Rectangle::new(location, size),
                 CommitCounter::default(),
-                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, alpha],
                 Kind::Unspecified,
             )));
         }
@@ -1060,10 +1066,10 @@ impl EffectsRenderer {
         let texture = TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None);
         let element = EffectElement::Texture(scaled_texture_element(
             &texture,
-            geometry,
+            display,
             full_target,
             scale,
-            1.0,
+            alpha,
         ));
         self.panes.push_back(CachedPane {
             workspace,
