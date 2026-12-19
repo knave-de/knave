@@ -6,6 +6,8 @@ mod recovery;
 mod writers;
 
 use std::{
+    env,
+    ffi::OsString,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -26,6 +28,19 @@ pub use wallpaper::{DataDirectories, EffectiveWallpaper, WallpaperSource};
 
 pub const GTK_BUTTON_LAYOUT_STANDARD: &str = ":minimize,maximize,close";
 pub const GTK_BUTTON_LAYOUT_NONE: &str = ":";
+
+/// Wayland preferences for launched applications, with inherited overrides.
+pub fn wayland_application_environment() -> impl Iterator<Item = (&'static str, OsString)> {
+    [
+        ("XDG_SESSION_TYPE", "wayland"),
+        ("ELECTRON_OZONE_PLATFORM_HINT", "wayland"),
+        ("MOZ_ENABLE_WAYLAND", "1"),
+        ("QT_QPA_PLATFORM", "wayland;xcb"),
+        ("GDK_BACKEND", "wayland,x11"),
+    ]
+    .into_iter()
+    .map(|(key, default)| (key, env::var_os(key).unwrap_or_else(|| default.into())))
+}
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
