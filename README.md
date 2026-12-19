@@ -33,21 +33,38 @@ Installation is explicit and never writes to /usr/local without --system.
 
 ### Install from a release
 
-Releases ship a prebuilt x86_64 Linux tarball, so no Rust toolchain is needed:
+Releases ship prebuilt x86_64 Linux tarballs, one per distribution because the
+binary links distro-specific libraries. No Rust toolchain is needed:
 
-    tar -xzf knave-vX.Y.Z-linux-x86_64.tar.gz
-    cd knave-vX.Y.Z-linux-x86_64
-    ./install.sh --user                 # or: --system, --register-session, --uninstall
+    tar -xzf knave-vX.Y.Z-linux-x86_64-<distro>.tar.gz
+    cd knave-vX.Y.Z-linux-x86_64-<distro>
+    ./install.sh --user                 # or: --system, --register-session, --force, --uninstall
+
+| Tarball (`<distro>`) | Built on | Use on |
+| --- | --- | --- |
+| `arch` | `archlinux:latest` (rolling; build date in the release notes) | Arch and derivatives |
+| `fedora` | Fedora 45 | Fedora and derivatives |
+| `debian` | Debian 13 (trixie) | Debian; Ubuntu and other `ID_LIKE=debian` systems new enough for Debian 13's libraries |
+
+`install.sh` refuses a tarball built for a different distribution (it compares
+`BUILDINFO` with `ID`/`ID_LIKE` in `/etc/os-release`; `--force` overrides) and
+refuses to install when `ldd` reports missing libraries, listing them. Install
+the runtime packages first:
+
+- **Arch:** `pacman -S sqlite polkit glib2 libdrm mesa seatd systemd-libs libinput libxkbcommon`
+- **Fedora:** `dnf install sqlite-libs polkit-libs glib2 libdrm mesa-libgbm libseat systemd-libs libinput libxkbcommon`
+- **Debian:** `apt install libsqlite3-0 libpolkit-agent-1-0 libpolkit-gobject-1-0 libglib2.0-0t64 libdrm2 libgbm1 libseat1 libudev1 libinput10 libxkbcommon0`
+
+Wayland, EGL and Vulkan libraries and a GPU driver are loaded at run time and
+are not checked by the installer. Screen locking also needs `swaylock`.
 
 `--user` installs into `~/.local` (honoring `XDG_BIN_HOME` and `XDG_DATA_HOME`);
 `--system` installs into `/usr/local` (override with `PREFIX`) and registers the
 login session. With `--user`, `--register-session` additionally writes
 `/usr/share/wayland-sessions/knave.desktop` using sudo, the only root step.
-`--uninstall` removes exactly what the install wrote. Verify the download with
-`sha256sum -c SHA256SUMS.txt`; `BUILDINFO` in the tarball records the release
-tag, commit, and `knave-ui` version. Runtime libraries (Wayland, DRM/GBM,
-libinput, libseat, xkbcommon, udev, polkit, Vulkan/EGL drivers) must be
-installed by your distribution.
+`--uninstall` removes exactly what the install wrote. Verify downloads with
+`sha256sum -c SHA256SUMS.txt`; `BUILDINFO` in each tarball records the tag,
+commit, `knave-ui` version, and the distribution it was built on.
 
 ## Command line
 

@@ -6,7 +6,7 @@ set -euo pipefail
 
 usage() {
     cat <<'USAGE'
-Usage: ./install.sh [--user | --system | --prefix PATH] [--register-session] [--uninstall]
+Usage: ./install.sh [--user | --system | --prefix PATH] [--register-session] [--force] [--uninstall]
 
 Installs the prebuilt knave executable, desktop data and wallpapers.
 
@@ -16,9 +16,15 @@ Installs the prebuilt knave executable, desktop data and wallpapers.
   --prefix PATH       install to PATH/bin and PATH/share without registering the session
   --register-session  also write /usr/share/wayland-sessions/knave.desktop with sudo
                       (implied by --system)
+  --force             install even though this system's distribution differs from the
+                      one this tarball was built for (missing libraries still abort)
   --uninstall         remove exactly the files this script installs
 
-KNAVE_WAYLAND_SESSIONS_DIR overrides /usr/share/wayland-sessions for packagers.
+Before installing, the tarball's BUILDINFO distro is compared with /etc/os-release
+(ID and ID_LIKE) and the binary is checked with ldd for missing libraries.
+
+KNAVE_WAYLAND_SESSIONS_DIR overrides /usr/share/wayland-sessions and KNAVE_OS_RELEASE
+overrides /etc/os-release, for packagers and tests.
 USAGE
 }
 
@@ -30,6 +36,7 @@ die() {
 mode=
 register_session=false
 uninstall=false
+force=false
 prefix=${PREFIX:-/usr/local}
 while (($# > 0)); do
     case "$1" in
@@ -45,6 +52,7 @@ while (($# > 0)); do
             shift
             ;;
         --register-session) register_session=true ;;
+        --force) force=true ;;
         --uninstall) uninstall=true ;;
         -h | --help) usage; exit 0 ;;
         *) printf 'unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
@@ -146,6 +154,60 @@ if $uninstall; then
     exit 0
 fi
 
+# A build for another distribution links sonames this system may not have.
+# Skipped when there is no BUILDINFO (developer installs from a checkout).
+buildinfo_value() { sed -n "s/^$1=//p" "$bundle_dir/BUILDINFO" | head -n 1; }
+check_distro() {
+    local built built_version os_release=${KNAVE_OS_RELEASE:-/etc/os-release} ids id_like
+    [[ -f $bundle_dir/BUILDINFO ]] || return 0
+    built=$(buildinfo_value distro)
+    built_version=$(buildinfo_value distro_version)
+    [[ -n $built ]] || die "BUILDINFO has no distro key"
+    # shellcheck source=/dev/null
+    ids=$( [[ -r $os_release ]] && . "$os_release" >/dev/null 2>&1 && printf '%s' "${ID-}" || true)
+    # shellcheck source=/dev/null
+    id_like=$( [[ -r $os_release ]] && . "$os_release" >/dev/null 2>&1 && printf '%s' "${ID_LIKE-}" || true)
+    if [[ " $ids $id_like " != *" $built "* ]]; then
+        if $force; then
+            printf 'Warning: this tarball was built for %s %s but this system is %s (ID_LIKE: %s); continuing because of --force.\n' \
+                "$built" "$built_version" "${ids:-unknown}" "${id_like:-none}" >&2
+            return 0
+        fi
+        printf 'error: this tarball was built for %s %s, but this system is %s (ID_LIKE: %s).\n' \
+            "$built" "$built_version" "${ids:-unknown}" "${id_like:-none}" >&2
+        printf 'Download the %s tarball from the release page, or rerun with --force to install anyway.\n' "$built" >&2
+        exit 1
+    fi
+    if [[ $ids != "$built" ]]; then
+        printf 'Note: this tarball was built on %s %s; installing on %s (ID_LIKE: %s).\n' \
+            "$built" "$built_version" "$ids" "$id_like" >&2
+    fi
+}
+
+# Lists unresolved shared libraries so the user knows what to install.
+check_libraries() {
+    local line missing=()
+    if ! command -v ldd >/dev/null 2>&1; then
+        printf 'Warning: ldd not found; cannot check the binary for missing libraries.\n' >&2
+        return 0
+    fi
+    # "lib.so => not found" is a missing library; "version `X' not found" means
+    # the installed library (usually glibc) is older than the build's.
+    while IFS= read -r line; do
+        if [[ $line =~ ^[[:space:]]*([^[:space:]]+)\ =\>\ not\ found ]]; then
+            missing+=("${BASH_REMATCH[1]}")
+        elif [[ $line == *"not found (required by"* ]]; then
+            missing+=("$line")
+        fi
+    done < <(ldd "$bundle_dir/knave" 2>&1 || true)
+    if ((${#missing[@]} > 0)); then
+        printf 'error: knave cannot run on this system:\n' >&2
+        printf '  %s\n' "${missing[@]}" >&2
+        printf 'Install the packages providing them (see "Install from a release" in README.md), then rerun.\n' >&2
+        exit 1
+    fi
+}
+
 for src in "${srcs[@]}"; do
     [[ -f $bundle_dir/$src ]] || die "bundle is incomplete: missing $src"
 done
@@ -153,6 +215,8 @@ if $register_session; then
     session_path_ok
     [[ -f $bundle_dir/share/wayland-sessions/knave.desktop ]] || die "bundle is incomplete: missing share/wayland-sessions/knave.desktop"
 fi
+check_distro
+check_libraries
 command -v swaylock >/dev/null 2>&1 ||
     printf 'Warning: screen locking requires Swaylock and its PAM configuration on the target system.\n' >&2
 

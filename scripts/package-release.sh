@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (($# != 1)); then
-    printf 'Usage: scripts/package-release.sh <tag>\n' >&2
+if (($# < 1 || $# > 2)); then
+    printf 'Usage: scripts/package-release.sh <tag> [arch|fedora|debian]\n' >&2
     exit 2
 fi
 
@@ -16,11 +16,40 @@ if [[ $(uname -s)-$(uname -m) != Linux-x86_64 ]]; then
     exit 1
 fi
 
+# Tarballs are per distribution because the binary links distro-specific
+# sonames, so the build host must be (or derive from) the target distribution.
+os_release=${KNAVE_OS_RELEASE:-/etc/os-release}
+[[ -r $os_release ]] || { printf 'cannot read %s\n' "$os_release" >&2; exit 1; }
+# shellcheck source=/dev/null
+host_ids=$(. "$os_release" && printf '%s %s' "${ID-}" "${ID_LIKE-}")
+# shellcheck source=/dev/null
+host_version=$(. "$os_release" && printf '%s' "${VERSION_ID-}")
+distro=${2-}
+if [[ -z $distro ]]; then
+    for candidate in $host_ids; do
+        case $candidate in arch | fedora | debian) distro=$candidate; break ;; esac
+    done
+fi
+case $distro in
+    arch | fedora | debian) ;;
+    *) printf "unknown distro '%s'; supported: arch fedora debian (host: %s)\n" "${distro:-?}" "$host_ids" >&2; exit 2 ;;
+esac
+[[ " $host_ids " == *" $distro "* ]] || {
+    printf 'cannot package for %s on this host (%s)\n' "$distro" "$host_ids" >&2
+    exit 1
+}
+if [[ $distro == arch ]]; then
+    distro_version=rolling
+else
+    distro_version=$host_version
+fi
+[[ -n $distro_version ]] || { printf 'VERSION_ID missing from %s\n' "$os_release" >&2; exit 1; }
+
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 project_dir=$(cd -- "$script_dir/.." && pwd)
 cd "$project_dir"
 
-name="knave-${tag}-linux-x86_64"
+name="knave-${tag}-linux-x86_64-${distro}"
 archive="$name.tar.gz"
 stage="dist/$name"
 
@@ -73,6 +102,8 @@ commit=$commit
 knave_core=$tag
 knave_ui=${ui_versions[0]}
 target=x86_64-unknown-linux-gnu
+distro=$distro
+distro_version=$distro_version
 BUILDINFO
 
 tar --sort=name --owner=0 --group=0 --numeric-owner \

@@ -56,8 +56,9 @@ jobs:
       - name: Build dist binary
         run: cargo build --profile dist --locked -p knave
 
+      # ubuntu-latest derives from Debian, so it packages as the debian flavor.
       - name: Package with a dummy tag
-        run: bash scripts/package-release.sh v0.0.0-smoke
+        run: bash scripts/package-release.sh v0.0.0-smoke debian
 
       - name: Verify, install and uninstall the tarball
         run: bash scripts/test-release-package.sh v0.0.0-smoke
