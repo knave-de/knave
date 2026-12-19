@@ -545,7 +545,12 @@ fn finish(
     let token = state
         .loop_handle
         .insert_source(receiver, |event, _, state| match event {
-            Event::Closed => state.screenshot.encoder.reap(),
+            Event::Closed => {
+                state.screenshot.encoder.reap();
+                // Encoding leaves several screen-sized buffers freed in the
+                // worker's arena.
+                crate::heap::trim();
+            }
             Event::Msg(Err(error)) => tracing::error!(%error, "screenshot failed"),
             Event::Msg(Ok(done)) => {
                 if state.session_lock.active {

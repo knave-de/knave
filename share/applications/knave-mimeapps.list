@@ -1,0 +1,12 @@
+# Knave session defaults, read only when XDG_CURRENT_DESKTOP contains "Knave".
+# A user's ~/.config/mimeapps.list or knave-mimeapps.list takes precedence.
+# Only types the companion apps declare in their MimeType= are listed here.
+[Default Applications]
+inode/directory=knave-files.desktop;
+text/plain=knave-notepad.desktop;
+text/markdown=knave-notepad.desktop;
+text/x-shellscript=knave-notepad.desktop;
+text/x-python=knave-notepad.desktop;
+application/json=knave-notepad.desktop;
+application/toml=knave-notepad.desktop;
+application/xml=knave-notepad.desktop;

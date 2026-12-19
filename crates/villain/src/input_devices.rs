@@ -25,6 +25,21 @@ fn glob(pattern: &[char], name: &[char]) -> bool {
     }
 }
 
+/// libinput exposes tapping only on touchpads, so a tap-capable device is
+/// treated as a touchpad; mice, trackballs, and pointing sticks are not.
+pub fn is_touchpad(device: &Device) -> bool {
+    device.config_tap_finger_count() > 0
+}
+
+/// Global natural-scroll policy for a device class, before device rules apply.
+pub fn natural_scroll_default(is_touchpad: bool, input: crate::config::InputConfig) -> bool {
+    if is_touchpad {
+        input.touchpad_natural_scroll
+    } else {
+        input.mouse_natural_scroll
+    }
+}
+
 /// Resolve whether a device should receive events. Absence of an `enabled`
 /// field means enabled, so removing a disable rule re-enables the device on the
 /// next reload instead of leaving stale libinput state behind.
@@ -188,7 +203,22 @@ fn click_method(method: knave_config::DeviceClickMethod) -> ClickMethod {
 
 #[cfg(test)]
 mod tests {
-    use super::{matches, resolved_enabled};
+    use super::{matches, natural_scroll_default, resolved_enabled};
+
+    #[test]
+    fn natural_scroll_defaults_to_touchpads_only() {
+        let input = crate::config::InputConfig::default();
+        assert!(natural_scroll_default(true, input));
+        assert!(!natural_scroll_default(false, input));
+
+        let inverted = crate::config::InputConfig {
+            touchpad_natural_scroll: false,
+            mouse_natural_scroll: true,
+            ..input
+        };
+        assert!(!natural_scroll_default(true, inverted));
+        assert!(natural_scroll_default(false, inverted));
+    }
 
     #[test]
     fn wildcards_and_case_are_insensitive() {

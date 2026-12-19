@@ -18,7 +18,6 @@ fn internal(args: &[String]) -> Result<(), String> {
         Some((mode, args)) => match mode.as_str() {
             "compositor" => villain::run(args.iter().cloned()).map_err(|e| e.to_string()),
             "shell" => knave_shell::entrypoint::run(args),
-            "quick-settings-service" if args.is_empty() => knave_session::quick_settings::run(),
             "notifications-service" if args.is_empty() => {
                 knave_session::notifications::run_default()
             }

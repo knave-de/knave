@@ -70,7 +70,10 @@ repeat_rate = 25
 
 [compositor.input]
 tap_to_click = true
-natural_scroll = true
+# Natural scrolling moves content with your fingers. On by default for
+# touchpads, off for mice, trackballs, and pointing sticks.
+touchpad_natural_scroll = true
+mouse_natural_scroll = false
 # Focus the window under the pointer while it moves. Set to false to
 # switch window focus on click only.
 focus_follows_mouse = true

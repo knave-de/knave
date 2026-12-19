@@ -15,6 +15,7 @@ use smithay::{
     },
     utils::{Logical, Rectangle},
     wayland::{
+        compositor,
         selection::{
             SelectionTarget,
             data_device::{
@@ -26,7 +27,7 @@ use smithay::{
                 request_primary_client_selection, set_primary_selection,
             },
         },
-        xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+        xwayland_shell::{XWaylandShellCachedState, XWaylandShellHandler, XWaylandShellState},
     },
     xwayland::{
         X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
@@ -207,9 +208,19 @@ impl XWaylandShellHandler for Villain {
     fn surface_associated(
         &mut self,
         _xwm: XwmId,
-        _surface: smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+        surface: smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
         window: X11Surface,
     ) {
+        // Smithay keeps the pending serial after commit, and its pre-commit
+        // hook then adds a destruction hook on every later commit of this
+        // surface. Clearing the consumed serial keeps that list bounded.
+        compositor::with_states(&surface, |states| {
+            states
+                .cached_state
+                .get::<XWaylandShellCachedState>()
+                .pending()
+                .serial = None;
+        });
         if let Some(window) = self.window_for_x11_surface(&window) {
             window.on_commit();
             // X11 focus can be selected before XWayland creates its wl_surface.
@@ -314,6 +325,7 @@ impl XwmHandler for Villain {
 
     fn destroyed_window(&mut self, _xwm: XwmId, window: X11Surface) {
         self.remove_x11_window(&window);
+        self.schedule_heap_trim();
     }
 
     /// Translate X11 client geometry into the compositor's outer-frame geometry.
@@ -1837,5 +1849,236 @@ mod tests {
             slot.size.h as u16,
         );
         pump_until(&mut event_loop, &mut state, |_| x_rect(&conn) == bare);
+    }
+
+    #[test]
+    #[ignore = "requires Xwayland and an isolated XDG_RUNTIME_DIR"]
+    fn repro_large_png_paste() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_writer(std::io::stderr)
+            .try_init();
+        let mut event_loop = EventLoop::try_new().unwrap();
+        let mut state = Villain::new(
+            &mut event_loop,
+            Display::new().unwrap(),
+            crate::config::RuntimeConfig::load().unwrap(),
+        );
+        let output = smithay::output::Output::new(
+            "test".into(),
+            smithay::output::PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: smithay::output::Subpixel::Unknown,
+                make: "test".into(),
+                model: "test".into(),
+                serial_number: String::new(),
+            },
+        );
+        output.create_global::<Villain>(&state.display_handle);
+        let mode = smithay::output::Mode {
+            size: (800, 600).into(),
+            refresh: 60_000,
+        };
+        output.change_current_state(Some(mode), None, None, Some((0, 0).into()));
+        output.set_preferred(mode);
+        state.space.map_output(&output, (0, 0));
+        init(&mut state);
+        pump_until(&mut event_loop, &mut state, |state| {
+            state.xwayland_display.is_some()
+        });
+        let display = format!(":{}", state.xwayland_display.unwrap());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            sender
+                .send(smithay::reexports::x11rb::connect(Some(&display)))
+                .unwrap()
+        });
+        let mut connection = None;
+        pump_until(&mut event_loop, &mut state, |_| {
+            connection = receiver.try_recv().ok();
+            connection.is_some()
+        });
+        let (conn, screen) = connection.unwrap().unwrap();
+        let root = conn.setup().roots[screen].root;
+        let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
+        let (clipboard, png, prop, incr) = (
+            atom(b"CLIPBOARD"),
+            atom(b"image/png"),
+            atom(b"KNAVE_TEST"),
+            atom(b"INCR"),
+        );
+        let focus = conn.generate_id().unwrap();
+        conn.create_window(
+            0,
+            focus,
+            root,
+            0,
+            0,
+            800,
+            600,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new(),
+        )
+        .unwrap();
+        conn.map_window(focus).unwrap();
+        conn.flush().unwrap();
+        pump_until(&mut event_loop, &mut state, |state| {
+            state
+                .window_for_x11_id(focus)
+                .is_some_and(|w| w.x11_surface().unwrap().wl_surface().is_some())
+        });
+        pump_until(&mut event_loop, &mut state, |state| {
+            matches!(
+                state.keyboard.current_focus(),
+                Some(crate::focus::KeyboardFocus::X11(_))
+            )
+        });
+        // Chromium requests selections through a hidden InputOnly override-redirect window.
+        let id = conn.generate_id().unwrap();
+        conn.create_window(
+            0,
+            id,
+            root,
+            -100,
+            -100,
+            10,
+            10,
+            0,
+            WindowClass::INPUT_ONLY,
+            0,
+            &CreateWindowAux::new()
+                .override_redirect(1)
+                .event_mask(EventMask::PROPERTY_CHANGE),
+        )
+        .unwrap();
+        conn.flush().unwrap();
+        for _ in 0..10 {
+            event_loop
+                .dispatch(Duration::from_millis(5), &mut state)
+                .unwrap();
+        }
+        let sizes: Vec<usize> = std::env::var("REPRO_SIZES")
+            .ok()
+            .map(|v| v.split(',').map(|s| s.parse().unwrap()).collect())
+            .unwrap_or(vec![5_000, 70_000, 300_000, 2_000_000]);
+        let rounds: usize = std::env::var("REPRO_ROUNDS")
+            .ok()
+            .map(|v| v.parse().unwrap())
+            .unwrap_or(5);
+        for round in 0..rounds {
+            for &size in &sizes {
+                let payload: Vec<u8> = (0..size).map(|i| (i * 31 + round) as u8).collect();
+                smithay::wayland::selection::data_device::set_data_device_selection::<Villain>(
+                    &state.display_handle,
+                    &state.seat,
+                    vec!["image/png".into()],
+                    crate::screenshot::SelectionPayload::Png(std::sync::Arc::from(payload.clone())),
+                );
+                crate::screenshot::announce_screenshot_clipboard_to_xwayland(&mut state).unwrap();
+                // Smithay flushes queued owner changes while handling the next X event.
+                conn.change_property8(
+                    PropMode::REPLACE,
+                    focus,
+                    AtomEnum::WM_NAME,
+                    AtomEnum::STRING,
+                    b"nudge",
+                )
+                .unwrap();
+                conn.flush().unwrap();
+                pump_until(&mut event_loop, &mut state, |_| {
+                    conn.get_selection_owner(clipboard)
+                        .unwrap()
+                        .reply()
+                        .unwrap()
+                        .owner
+                        != smithay::reexports::x11rb::NONE
+                });
+                eprintln!(
+                    "focus before request: {:?}",
+                    state
+                        .keyboard
+                        .current_focus()
+                        .map(|f| std::mem::discriminant(&f))
+                );
+                eprintln!(
+                    "is x11: {}",
+                    matches!(
+                        state.keyboard.current_focus(),
+                        Some(crate::focus::KeyboardFocus::X11(_))
+                    )
+                );
+                let started = Instant::now();
+                conn.convert_selection(
+                    id,
+                    clipboard,
+                    png,
+                    prop,
+                    smithay::reexports::x11rb::CURRENT_TIME,
+                )
+                .unwrap();
+                conn.flush().unwrap();
+                let mut got = Vec::new();
+                let mut notified: Option<u32> = None;
+                let mut is_incr = false;
+                let mut done = false;
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !done {
+                    assert!(
+                        Instant::now() < deadline,
+                        "round {round} size {size}: stalled after {} bytes (incr={is_incr}, notified={notified:?})",
+                        got.len()
+                    );
+                    event_loop
+                        .dispatch(Duration::from_millis(2), &mut state)
+                        .unwrap();
+                    state.display_handle.flush_clients().unwrap();
+                    while let Some(event) = conn.poll_for_event().unwrap() {
+                        use smithay::reexports::x11rb::protocol::Event as X;
+                        match event {
+                            X::SelectionNotify(n) => {
+                                notified = Some(n.property);
+                                assert_ne!(n.property, 0, "round {round} size {size}: refused");
+                                let r = conn
+                                    .get_property(true, id, prop, AtomEnum::ANY, 0, u32::MAX / 4)
+                                    .unwrap()
+                                    .reply()
+                                    .unwrap();
+                                conn.flush().unwrap();
+                                if r.type_ == incr {
+                                    is_incr = true;
+                                } else {
+                                    got = r.value;
+                                    done = true;
+                                }
+                            }
+                            X::PropertyNotify(p)
+                                if is_incr && p.atom == prop && p.state == Property::NEW_VALUE =>
+                            {
+                                let r = conn
+                                    .get_property(true, id, prop, AtomEnum::ANY, 0, u32::MAX / 4)
+                                    .unwrap()
+                                    .reply()
+                                    .unwrap();
+                                conn.flush().unwrap();
+                                if r.value.is_empty() {
+                                    done = true;
+                                } else {
+                                    got.extend_from_slice(&r.value);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                assert_eq!(got.len(), size, "round {round}: truncated");
+                assert!(got == payload, "round {round} size {size}: corrupted");
+                eprintln!(
+                    "round {round} size {size} ok incr={is_incr} in {:?}",
+                    started.elapsed()
+                );
+            }
+        }
     }
 }
