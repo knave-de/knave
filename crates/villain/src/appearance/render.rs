@@ -947,6 +947,9 @@ impl EffectsRenderer {
     }
     /// Draw a pane texture rendered at `size` into `display`. Motion keeps one
     /// cached texture per pane while its displayed rectangle changes each frame.
+    /// `in_motion` reuses a cached texture even when its windows have since
+    /// committed: animation frames wake clients every frame, and re-rendering
+    /// every preview on each of them is what made Overview motion stutter.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn overview_pane_at(
         &mut self,
@@ -957,6 +960,7 @@ impl EffectsRenderer {
         corner_radius: u16,
         display: Geometry,
         alpha: f32,
+        in_motion: bool,
     ) -> Result<EffectElement, EffectError> {
         use smithay::backend::renderer::element::utils::{
             ConstrainAlign, ConstrainScaleBehavior, constrain_render_elements,
@@ -966,17 +970,30 @@ impl EffectsRenderer {
         let scale = state.config.output_scale;
         let target = physical_rect(geometry, scale).size;
         let full_target = Rectangle::from_size(target);
-        let scene = self.scene(state, renderer, workspace, SceneLayers::Preview, scale)?;
-        let sources: Vec<_> = scene
-            .iter()
-            .map(|element| source_key(element, scale))
-            .collect();
         let same_pane = |p: &CachedPane| {
             p.workspace == workspace
                 && p.geometry.size == geometry.size
                 && p.target == target
                 && p.corner_radius == corner_radius
         };
+        // Skip even the scene lookup: with effects it recomposes the workspace.
+        if in_motion && let Some(index) = self.panes.iter().position(same_pane) {
+            let cached = self.panes.remove(index).expect("pane cache index");
+            let element = EffectElement::Texture(scaled_texture_element(
+                &cached.texture,
+                display,
+                full_target,
+                scale,
+                alpha,
+            ));
+            self.panes.push_back(cached);
+            return Ok(element);
+        }
+        let scene = self.scene(state, renderer, workspace, SceneLayers::Preview, scale)?;
+        let sources: Vec<_> = scene
+            .iter()
+            .map(|element| source_key(element, scale))
+            .collect();
         if let Some(index) = self
             .panes
             .iter()

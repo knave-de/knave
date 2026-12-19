@@ -392,10 +392,10 @@ pub(crate) fn overview_elements(
         }
     }
     log_slow_stage("overview_shell_layers", stage_started, result.len());
-    let mut frames = state
-        .overview_motion
-        .slide_frames(&output, now)
-        .unwrap_or_else(|| state.overview_panes.iter().map(pane_frame).collect());
+    let sliding = state.overview_motion.slide_frames(&output, now);
+    let in_motion = sliding.is_some();
+    let mut frames =
+        sliding.unwrap_or_else(|| state.overview_panes.iter().map(pane_frame).collect());
     frames.sort_by(|a, b| {
         (b.rect.size.w * b.rect.size.h).total_cmp(&(a.rect.size.w * a.rect.size.h))
     });
@@ -413,6 +413,7 @@ pub(crate) fn overview_elements(
             frame.corner_radius,
             logical_rect(frame.rect),
             frame.alpha as f32,
+            in_motion,
         );
         state.appearance_renderer = effects;
         let element = match element {
@@ -544,21 +545,27 @@ fn reveal_elements(
         let display = main.map_or(full, |main| {
             crate::overview_motion::lerp_rect(full, main, progress)
         });
-        // Render at output size so the zoom only ever downsamples; scale the
-        // radius so it lands on the pane's radius when settled.
-        let radius = frame.pane.as_ref().map_or(0, |pane| {
-            (f64::from(pane.corner_radius) * full.size.w / f64::from(pane.width.max(1)))
-                .round()
-                .min(f64::from(u16::MAX)) as u16
+        // Zoom the texture the settled card uses, so neither end of the
+        // motion renders a texture of its own.
+        let (size, radius) = frame.pane.as_ref().map_or((geometry.size, 0), |pane| {
+            (
+                (
+                    i32::try_from(pane.width).unwrap_or(i32::MAX),
+                    i32::try_from(pane.height).unwrap_or(i32::MAX),
+                )
+                    .into(),
+                pane.corner_radius,
+            )
         });
         let main = effects.overview_pane_at(
             state,
             renderer,
             workspace,
-            geometry.size,
+            size,
             radius,
             logical_rect(display),
             1.0,
+            true,
         )?;
         if state.overview_mapped() {
             let mut secondary: Vec<_> = state
@@ -582,6 +589,7 @@ fn reveal_elements(
                     pane.corner_radius,
                     logical_rect(pane.rect),
                     shown,
+                    true,
                 )?);
             }
         }

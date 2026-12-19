@@ -110,9 +110,6 @@ fn pane_size(pane: &OverviewPane) -> Size<i32, Logical> {
 fn center_x(rect: Rect) -> f64 {
     rect.loc.x + rect.size.w / 2.0
 }
-fn area(size: Size<i32, Logical>) -> i64 {
-    i64::from(size.w) * i64::from(size.h)
-}
 /// Shell's selected carousel card is always its largest pane.
 pub(crate) fn main_pane(panes: &[OverviewPane]) -> Option<&OverviewPane> {
     panes
@@ -196,12 +193,8 @@ fn plan_slide(old: &[PaneFrame], new: &[OverviewPane]) -> Vec<Track> {
                 let frame = &old[previous];
                 Track {
                     workspace: frame.workspace,
-                    // Render at the larger end so the growing card is never upscaled.
-                    size: if area(frame.size) > area(size) {
-                        frame.size
-                    } else {
-                        size
-                    },
+                    // The settled card's texture, so the slide ends without a render.
+                    size,
                     corner_radius: pane.corner_radius,
                     from: frame.rect,
                     to,
@@ -554,7 +547,7 @@ mod tests {
         assert_eq!(
             selected.size,
             (1024, 576).into(),
-            "grows from a full-size texture"
+            "uses the settled card texture"
         );
         let previous = &tracks[3];
         assert_eq!(previous.workspace, 0);
