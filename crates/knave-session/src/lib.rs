@@ -154,13 +154,14 @@ fn supervise(
         settings.reloader(),
         updates.as_ref().map(updates::UpdateService::control),
     );
-    let xwayland_display = if config.session.startup.is_empty() {
+    let launches = session_launches(&config);
+    let xwayland_display = if launches.is_empty() {
         None
     } else {
         wait_for_xwayland_display(&runtime, &display.name, &mut compositor)
     };
     let mut startup_commands = start_startup_commands(
-        &config.session.startup,
+        &launches,
         &display.name,
         xwayland_display.as_deref(),
         profile,
@@ -235,13 +236,13 @@ fn supervise(
             if let Some(service) = &quick_settings {
                 service.compositor_started(desktop_socket(&runtime, &display));
             }
-            let xwayland_display = if config.session.startup.is_empty() {
+            let xwayland_display = if launches.is_empty() {
                 None
             } else {
                 wait_for_xwayland_display(&runtime, &display.name, &mut compositor)
             };
             startup_commands = start_startup_commands(
-                &config.session.startup,
+                &launches,
                 &display.name,
                 xwayland_display.as_deref(),
                 profile,
@@ -405,6 +406,34 @@ fn wait_for_xwayland_display(
     }
 }
 
+/// Configured startup commands followed by XDG autostart entries.
+///
+/// Autostart is login behavior: a nested desktop runs inside a session whose
+/// own autostart already ran, so it starts only configured commands.
+fn session_launches(config: &Config) -> Vec<StartupCommand> {
+    let mut launches = config.session.startup.clone();
+    if !polkit_session(&config.session.backend, inherited_display()) {
+        return launches;
+    }
+    // Matches the XDG_CURRENT_DESKTOP that launched commands receive.
+    let environment =
+        knave_apps::autostart::AutostartEnvironment::from_process(&["Knave", "Villain"]);
+    let autostart = knave_apps::autostart::resolve(&environment);
+    for id in &autostart.rejected {
+        eprintln!("knave-session: autostart entry {id} cannot be launched");
+    }
+    if autostart.truncated {
+        eprintln!(
+            "knave-session: autostart limited to {} entries",
+            knave_apps::autostart::MAX_COMMANDS
+        );
+    }
+    launches.extend(autostart.entries.into_iter().map(|entry| StartupCommand {
+        command: entry.argv,
+    }));
+    launches
+}
+
 fn start_startup_commands(
     commands: &[StartupCommand],
     display: &str,
@@ -433,7 +462,10 @@ fn start_startup_commands(
         match spawn_with_brief_retry(&mut command) {
             Ok(child) => children.push(child),
             Err(error) => {
-                eprintln!("knave-session: startup command {index} could not be started: {error}")
+                eprintln!(
+                    "knave-session: startup command {index} ({}) could not be started: {error}",
+                    startup.command[0]
+                )
             }
         }
     }
@@ -568,10 +600,7 @@ fn spawn_shells(
 ) -> Result<Vec<ManagedChild>, SessionError> {
     let has_secondary = display.has_secondary;
     let display = &display.name;
-    let inherited_display = ["DISPLAY", "WAYLAND_DISPLAY"]
-        .iter()
-        .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
-    let start_polkit = polkit_session(&config.session.backend, inherited_display);
+    let start_polkit = polkit_session(&config.session.backend, inherited_display());
     let mut shells = Vec::new();
     let panel = config.shell.start_bar || config.shell.start_overview_service;
     let mut host_roles = Vec::new();
@@ -623,10 +652,7 @@ fn start_quick_settings(
     runtime: &Path,
     display: &SessionDisplay,
 ) -> Option<quick_settings::QuickSettingsService> {
-    let inherited_display = ["DISPLAY", "WAYLAND_DISPLAY"]
-        .iter()
-        .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
-    let logind_lock = polkit_session(&config.session.backend, inherited_display);
+    let logind_lock = polkit_session(&config.session.backend, inherited_display());
     let panel = config.shell.start_bar || config.shell.start_overview_service;
     if !panel && !logind_lock {
         return None;
@@ -642,6 +668,12 @@ fn start_quick_settings(
 
 fn desktop_socket(runtime: &Path, display: &SessionDisplay) -> PathBuf {
     knave_desktop_api::socket_path_for_display(runtime.as_os_str(), OsStr::new(&display.name))
+}
+
+fn inherited_display() -> bool {
+    ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()))
 }
 
 // Nested desktops must not register an agent for their enclosing login session.
@@ -980,6 +1012,16 @@ mod tests {
         assert!(polkit_session(&SessionBackend::Auto, false));
         assert!(polkit_session(&SessionBackend::Tty, true));
         assert!(polkit_session(&SessionBackend::Tty, false));
+    }
+
+    #[test]
+    fn nested_sessions_start_only_configured_commands() {
+        let mut config = Config::default();
+        config.session.backend = SessionBackend::Winit;
+        config.session.startup = vec![StartupCommand {
+            command: vec!["kitty".into()],
+        }];
+        assert_eq!(session_launches(&config), config.session.startup);
     }
 
     #[test]

@@ -1,8 +1,9 @@
-//! Installed-application catalog built from XDG `.desktop` files.
+//! Installed-application catalog and autostart entries built from XDG `.desktop` files.
 //!
 //! The catalog is a value: loading reads files once, and searching never touches
 //! the filesystem. Every scan is bounded so a hostile or broken data directory
 //! cannot stall or exhaust the shell.
+pub mod autostart;
 mod entry;
 
 use std::{

@@ -56,6 +56,7 @@ fn start_fixture(status: &str, restart: bool, secondary: bool) -> Fixture {
         "",
         "",
         knave_config::GTK_BUTTON_LAYOUT_STANDARD,
+        |_| {},
     )
 }
 
@@ -66,9 +67,11 @@ fn start_fixture_with_config(
     extra_session_config: &str,
     extra_config: &str,
     expected_button_layout: &str,
+    setup: impl FnOnce(&Path),
 ) -> Fixture {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
+    setup(root);
     let user_gtk = root.join("gtk-4.0");
     fs::create_dir(&user_gtk).unwrap();
     let user_settings = "[Settings]\ngtk-font-name=Sans 13\n";
@@ -324,6 +327,7 @@ fn disabled_titlebars_hide_gtk_window_controls_in_auto_mode() {
         "",
         "[compositor.titlebar]\nenabled = false\n",
         knave_config::GTK_BUTTON_LAYOUT_NONE,
+        |_| {},
     );
     fs::write(fixture.root().join("quit"), "").unwrap();
     assert!(fixture.session.wait().success());
@@ -339,10 +343,65 @@ fn explicit_standard_window_controls_decouple_from_disabled_titlebars() {
         "window_controls = \"standard\"\n",
         "[compositor.titlebar]\nenabled = false\n",
         knave_config::GTK_BUTTON_LAYOUT_STANDARD,
+        |_| {},
     );
     fs::write(fixture.root().join("quit"), "").unwrap();
     assert!(fixture.session.wait().success());
     assert_policy_cleaned(&fixture);
+}
+
+#[test]
+fn login_sessions_start_configured_and_xdg_autostart_commands() {
+    let mut fixture = start_fixture_with_config(
+        "0",
+        false,
+        false,
+        "[[session.startup]]\ncommand = [\"/bin/sh\", \"-c\", \"printf configured > \\\"$KNAVE_LIFECYCLE_TEST_ROOT/started-configured\\\"\"]\n",
+        "",
+        knave_config::GTK_BUTTON_LAYOUT_STANDARD,
+        |root| {
+            let mark = root.join("mark");
+            fs::write(
+                &mark,
+                "#!/bin/sh\nprintf '%s' \"$XDG_CURRENT_DESKTOP\" > \"$KNAVE_LIFECYCLE_TEST_ROOT/started-$1\"\n",
+            )
+            .unwrap();
+            fs::set_permissions(&mark, fs::Permissions::from_mode(0o700)).unwrap();
+            let entry = |dir: &str, name: &str, body: &str| {
+                let dir = root.join(dir).join("autostart");
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(
+                    dir.join(format!("{name}.desktop")),
+                    format!(
+                        "[Desktop Entry]\nType=Application\nName={name}\nExec=\"{}\" {name}\n{body}",
+                        mark.display()
+                    ),
+                )
+                .unwrap();
+            };
+            // XDG_CONFIG_HOME is the fixture root; system-a precedes system-b.
+            entry(".", "user", "");
+            entry(".", "masked", "Hidden=true\n");
+            entry("system-a", "masked", "");
+            entry("system-a", "system", "OnlyShowIn=Knave;\n");
+            entry("system-b", "system", "Exec=lower-priority-copy\n");
+            entry("system-b", "gnome", "OnlyShowIn=GNOME;\n");
+            entry("system-b", "off", "X-GNOME-Autostart-enabled=false\n");
+        },
+    );
+    let root = fixture.root().to_path_buf();
+    let started = |name: &str| fs::read_to_string(root.join(format!("started-{name}"))).ok();
+    wait_until(|| {
+        ["configured", "user", "system"]
+            .iter()
+            .all(|name| started(name).is_some())
+    });
+    assert_eq!(started("user").as_deref(), Some("Knave:Villain"));
+    fs::write(root.join("quit"), "").unwrap();
+    assert!(fixture.session.wait().success());
+    for name in ["masked", "gnome", "off"] {
+        assert_eq!(started(name), None, "{name} must not autostart");
+    }
 }
 
 #[test]
@@ -426,6 +485,7 @@ fn component() {
         let desktop = UnixListener::bind(desktop_socket).unwrap();
         let _listener = UnixListener::bind(&socket).unwrap();
         send_workspace_snapshot(&desktop);
+        thread::spawn(move || answer_later_requests(&desktop));
         wait_until(|| root.join("quit").exists() && socket.with_extension("ready").exists());
         if status == "signal" {
             unsafe {
@@ -437,6 +497,35 @@ fn component() {
             return;
         }
         std::process::exit(status.parse().unwrap());
+    }
+}
+
+/// Answer post-startup queries the way a compositor without XWayland does.
+fn answer_later_requests(listener: &UnixListener) {
+    use knave_desktop_api::{DesktopQuery, DesktopRequest, DesktopResponse, XWaylandStatus};
+    use std::io::{BufRead, BufReader, Write};
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { return };
+        // Clients such as the reload subscription hold their connection open.
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            while matches!(reader.read_line(&mut request), Ok(1..)) {
+                let response = match serde_json::from_str(&request) {
+                    Ok(DesktopRequest::Query(DesktopQuery::XWaylandStatus)) => {
+                        DesktopResponse::XWaylandStatus(XWaylandStatus::Unavailable)
+                    }
+                    Ok(DesktopRequest::Dispatch(_)) => DesktopResponse::Ok,
+                    _ => {
+                        request.clear();
+                        continue;
+                    }
+                };
+                request.clear();
+                let _ = serde_json::to_writer(&mut stream, &response);
+                let _ = writeln!(stream);
+            }
+        });
     }
 }
 
