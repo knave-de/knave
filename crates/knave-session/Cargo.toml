@@ -9,6 +9,7 @@ description = "Knave desktop session supervisor"
 
 [dependencies]
 notify = { version = "8.2", default-features = false }
+knave-apps.workspace = true
 knave-config.workspace = true
 knave-desktop-api.workspace = true
 libc.workspace = true

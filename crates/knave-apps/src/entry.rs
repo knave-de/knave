@@ -15,6 +15,8 @@ pub(crate) struct Entry {
     /// `Hidden=true` marks the entry as deleted, which also masks lower-priority copies.
     pub deleted: bool,
     pub terminal: bool,
+    /// `X-GNOME-Autostart-enabled=false`, the common per-entry autostart switch.
+    pub autostart_disabled: bool,
     pub only_show_in: Vec<String>,
     pub not_show_in: Vec<String>,
 }
@@ -79,6 +81,7 @@ pub(crate) fn parse(text: &str, locales: &[String]) -> Entry {
             "NoDisplay" => entry.no_display = value == "true",
             "Hidden" => entry.deleted = value == "true",
             "Terminal" => entry.terminal = value == "true",
+            "X-GNOME-Autostart-enabled" => entry.autostart_disabled = value == "false",
             "OnlyShowIn" => entry.only_show_in = split_list(value),
             "NotShowIn" => entry.not_show_in = split_list(value),
             _ => {}

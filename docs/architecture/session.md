@@ -45,6 +45,18 @@ inherit Knave's Wayland display and, if ready within 60 seconds, Villain's
 XWayland display. Spawn errors are logged. Commands that exit are reaped, and
 a compositor restart relaunches them against the replacement display.
 
+Login sessions also start [XDG autostart] entries after the configured
+commands, with the same environment and lifecycle. The supervisor reads
+`$XDG_CONFIG_HOME/autostart` and then each `$XDG_CONFIG_DIRS/autostart` once at
+startup. A user file masks a system file of the same name. Entries are skipped
+when `Hidden=true`, `X-GNOME-Autostart-enabled=false`, `OnlyShowIn`/`NotShowIn`
+excludes `Knave`/`Villain`, or `TryExec` is missing. `Terminal=true` and
+malformed `Exec` entries are logged and skipped. Delays, phases and
+desktop-specific conditions are ignored, and at most 64 entries start. Nested
+sessions skip autostart because their enclosing session already ran it.
+
+[XDG autostart]: https://specifications.freedesktop.org/autostart-spec/latest/
+
 Startup commands and Villain-launched apps prefer native Wayland. Knave
 supplies backend preferences for GTK, Qt, Firefox, and Electron versions that
 honor the Ozone environment hint. Inherited environment variables override

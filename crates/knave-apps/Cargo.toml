@@ -3,7 +3,10 @@ name = "knave-apps"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "XDG application catalog and search for the Knave shell"
+description = "XDG application catalog, search, and autostart entries for Knave"
 
 [dependencies]
 thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
