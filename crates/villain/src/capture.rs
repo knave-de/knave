@@ -190,8 +190,11 @@ impl Dispatch<manager::ExtImageCopyCaptureManagerV1, ()> for Villain {
                 };
                 let mut size = output
                     .as_ref()
-                    .and_then(Output::current_mode)
-                    .map(|m| Size::<i32, Buffer>::from((m.size.w, m.size.h)))
+                    .and_then(|output| {
+                        let mode = output.current_mode()?;
+                        let rotated = output.current_transform().transform_size(mode.size);
+                        Some(Size::<i32, Buffer>::from((rotated.w, rotated.h)))
+                    })
                     .unwrap_or_default();
                 if let CaptureSource::Window(id) = target {
                     size = state
@@ -579,6 +582,7 @@ fn render_with(
     let mut target = Offscreen::<GlesRenderbuffer>::create_buffer(renderer, Fourcc::Abgr8888, size)
         .map_err(|e| e.to_string())?;
     let mut framebuffer = renderer.bind(&mut target).map_err(|e| e.to_string())?;
+    let output_scale = state.output_scale_for(output);
     let cursors = if cursor {
         state.cursor.render_elements(
             renderer,
@@ -589,7 +593,7 @@ fn render_with(
                     .map(|geometry| geometry.loc.to_f64())
                     .unwrap_or_default(),
             state.start_time.elapsed(),
-            state.config.output_scale,
+            output_scale,
         )
     } else {
         Vec::new()
@@ -610,7 +614,12 @@ fn render_with(
                 },
                 utils::{Rectangle, Transform},
             };
-            let scale = state.config.output_scale;
+            let scale = state
+                .output_pair
+                .as_ref()
+                .map_or(state.config.output_scale, |pair| {
+                    state.output_scale_for(&pair.primary)
+                });
             let primary_size = state.output_size;
             let primary_phys = primary_size.to_physical_precise_round(scale);
             let target_size = state
@@ -694,7 +703,7 @@ fn render_with(
                 renderer,
                 state.workspace_on_output(output),
                 crate::appearance::render::SceneLayers::None,
-                state.config.output_scale,
+                output_scale,
             );
             state.appearance_renderer = effects;
             let mut elements: Vec<_> = cursors
@@ -774,7 +783,8 @@ pub(crate) fn screenshot_output_frame(
     let mode = output
         .current_mode()
         .ok_or_else(|| "output has no active mode".to_owned())?;
-    let size = Size::<i32, Buffer>::from((mode.size.w, mode.size.h));
+    let rotated = output.current_transform().transform_size(mode.size);
+    let size = Size::<i32, Buffer>::from((rotated.w, rotated.h));
     if size.w <= 0 || size.h <= 0 || i64::from(size.w) * i64::from(size.h) > MAX_PIXELS {
         return Err("output exceeds the 8 Mi pixel screenshot limit".into());
     }

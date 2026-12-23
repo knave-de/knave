@@ -363,22 +363,6 @@ pub fn parse_output_mode(value: &str) -> Result<ParsedOutputMode, String> {
     })
 }
 
-/// One `[[compositor.output.display]]` rule for a display output.
-///
-/// `name` is matched case-insensitively against the output connector name
-/// (such as `eDP-1`, `DP-1`, or `HDMI-A-1`) and supports `*` and `?` wildcards.
-/// Later matching rules override earlier ones for any field they set.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub struct CompositorOutputConfig {
-    pub name: String,
-    /// Optional mode selector (`WIDTHxHEIGHT` or `WIDTHxHEIGHT@HZ`); omitted
-    /// keeps the connector's preferred mode.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vrr: Option<VrrMode>,
-}
-
 /// One `[[compositor.device]]` rule for a libinput device.
 ///
 /// `name` is matched case-insensitively against the runtime device name and
@@ -528,14 +512,130 @@ impl Default for TitlebarConfig {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+/// Multi-monitor arrangement when explicit per-monitor positions are unset.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutputLayout {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+impl OutputLayout {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Horizontal => "horizontal",
+            Self::Vertical => "vertical",
+        }
+    }
+}
+
+/// Output rotation and reflection, matching Wayland `wl_output.transform`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum OutputTransform {
+    #[default]
+    #[serde(rename = "normal")]
+    Normal,
+    #[serde(rename = "90")]
+    Rotate90,
+    #[serde(rename = "180")]
+    Rotate180,
+    #[serde(rename = "270")]
+    Rotate270,
+    #[serde(rename = "flipped")]
+    Flipped,
+    #[serde(rename = "flipped-90")]
+    Flipped90,
+    #[serde(rename = "flipped-180")]
+    Flipped180,
+    #[serde(rename = "flipped-270")]
+    Flipped270,
+}
+
+impl OutputTransform {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Rotate90 => "90",
+            Self::Rotate180 => "180",
+            Self::Rotate270 => "270",
+            Self::Flipped => "flipped",
+            Self::Flipped90 => "flipped-90",
+            Self::Flipped180 => "flipped-180",
+            Self::Flipped270 => "flipped-270",
+        }
+    }
+
+    pub const fn swaps_axes(self) -> bool {
+        matches!(
+            self,
+            Self::Rotate90 | Self::Rotate270 | Self::Flipped90 | Self::Flipped270
+        )
+    }
+}
+
+/// Optional per-monitor overrides under `[[compositor.output.display]]`,
+/// matched case-insensitively against the connector name (e.g. `eDP-1`, `DP-1`,
+/// `HDMI-A-1`). Mode and VRR rules support `*` and `?` wildcards. When several
+/// entries match the same output they apply in file order, so a later entry
+/// overrides only the fields it specifies.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct DisplayConfig {
+    pub name: String,
+    /// Optional mode selector (`WIDTHxHEIGHT` or `WIDTHxHEIGHT@HZ`); omitted
+    /// keeps the connector's preferred mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrr: Option<VrrMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<OutputTransform>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[i32; 2]>,
+}
+
+/// Effective layout overrides after merging matching `[[compositor.output.display]]` entries.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ResolvedDisplay {
+    pub transform: Option<OutputTransform>,
+    pub scale: Option<f64>,
+    pub position: Option<[i32; 2]>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct OutputConfig {
     /// Mirror the primary output's workspace onto the secondary output.
     pub mirror: bool,
-    /// Per-output overrides, matched by connector name and applied in order.
+    /// Multi-monitor arrangement when explicit per-monitor positions are unset.
+    pub layout: OutputLayout,
+    /// Optional per-monitor overrides matched by Wayland/DRM output name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub display: Vec<CompositorOutputConfig>,
+    pub display: Vec<DisplayConfig>,
+}
+
+impl OutputConfig {
+    /// Merge all matching `display` entries for `name` (case-insensitive) in file order.
+    pub fn resolved_display(&self, name: &str) -> ResolvedDisplay {
+        let mut resolved = ResolvedDisplay::default();
+        for entry in &self.display {
+            if entry.name.eq_ignore_ascii_case(name) {
+                if entry.transform.is_some() {
+                    resolved.transform = entry.transform;
+                }
+                if entry.scale.is_some() {
+                    resolved.scale = entry.scale;
+                }
+                if entry.position.is_some() {
+                    resolved.position = entry.position;
+                }
+            }
+        }
+        resolved
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -930,6 +1030,37 @@ impl Config {
                 "compositor.scale must be finite and between 1 and 4".into(),
             ));
         }
+        if self.compositor.output.display.len() > 64 {
+            return Err(ConfigError::Invalid(
+                "compositor.output.display must contain at most 64 entries".into(),
+            ));
+        }
+        for (index, display) in self.compositor.output.display.iter().enumerate() {
+            if display.name.trim().is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "compositor.output.display[{index}].name must not be empty"
+                )));
+            }
+            if let Some(mode) = &display.mode {
+                parse_output_mode(mode).map_err(|error| {
+                    ConfigError::Invalid(format!("compositor.output.display[{index}].mode {error}"))
+                })?;
+            }
+            if let Some(scale) = display.scale
+                && (!scale.is_finite() || !(1.0..=4.0).contains(&scale))
+            {
+                return Err(ConfigError::Invalid(format!(
+                    "compositor.output.display[{index}].scale must be finite and between 1 and 4"
+                )));
+            }
+            if let Some([x, y]) = display.position
+                && (!(-100_000..=100_000).contains(&x) || !(-100_000..=100_000).contains(&y))
+            {
+                return Err(ConfigError::Invalid(format!(
+                    "compositor.output.display[{index}].position must be within -100000..=100000"
+                )));
+            }
+        }
         if !(1..=MAX_PREDEFINED_WORKSPACES).contains(&self.compositor.workspace.predefined) {
             return Err(ConfigError::Invalid(
                 "compositor.workspace.predefined must be between 1 and 4095".into(),
@@ -1024,18 +1155,6 @@ impl Config {
         self.shell.bar.validate()?;
         if self.compositor.modkey.trim().is_empty() {
             return Err(ConfigError::Invalid("compositor.modkey is empty".into()));
-        }
-        for output in &self.compositor.output.display {
-            if output.name.trim().is_empty() {
-                return Err(ConfigError::Invalid(
-                    "compositor.output.display.name must not be empty".into(),
-                ));
-            }
-            if let Some(mode) = &output.mode {
-                parse_output_mode(mode).map_err(|error| {
-                    ConfigError::Invalid(format!("compositor.output.display.mode {error}"))
-                })?;
-            }
         }
         for device in &self.compositor.device {
             if device.name.trim().is_empty() {
@@ -1516,18 +1635,31 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
     if config.compositor.output != previous.compositor.output {
         let mut output = Table::new();
         output["mirror"] = value(config.compositor.output.mirror);
+        output["layout"] = value(config.compositor.output.layout.as_str());
         if !config.compositor.output.display.is_empty()
             || !previous.compositor.output.display.is_empty()
         {
             let mut displays = ArrayOfTables::new();
-            for entry in &config.compositor.output.display {
+            for display in &config.compositor.output.display {
                 let mut table = Table::new();
-                table["name"] = value(entry.name.clone());
-                if let Some(mode) = &entry.mode {
+                table["name"] = value(display.name.clone());
+                if let Some(mode) = &display.mode {
                     table["mode"] = value(mode.clone());
                 }
-                if let Some(vrr) = entry.vrr {
+                if let Some(vrr) = display.vrr {
                     table["vrr"] = value(vrr.as_str());
+                }
+                if let Some(transform) = display.transform {
+                    table["transform"] = value(transform.as_str());
+                }
+                if let Some(scale) = display.scale {
+                    table["scale"] = value(scale);
+                }
+                if let Some([x, y]) = display.position {
+                    let mut pos = Array::new();
+                    pos.push(i64::from(x));
+                    pos.push(i64::from(y));
+                    table["position"] = Item::Value(pos.into());
                 }
                 displays.push(table);
             }
@@ -2455,10 +2587,13 @@ vrr = "fullscreen"
         );
 
         let mut edited = document.config().clone();
-        edited.compositor.output.display[0] = CompositorOutputConfig {
+        edited.compositor.output.display[0] = DisplayConfig {
             name: "HDMI-A-1".into(),
             mode: Some("3840x2160@60".into()),
             vrr: Some(VrrMode::Off),
+            transform: None,
+            scale: None,
+            position: None,
         };
         document.write(edited).unwrap();
 
@@ -2744,6 +2879,8 @@ stay_on_top = true
     fn output_mirror_defaults_round_trip_and_preserve_unknown_keys() {
         let defaults = Config::default();
         assert!(!defaults.compositor.output.mirror);
+        assert_eq!(defaults.compositor.output.layout, OutputLayout::Horizontal);
+        assert!(defaults.compositor.output.display.is_empty());
 
         let temp_dir =
             std::env::temp_dir().join(format!("knave-config-output-mirror-{}", std::process::id()));
@@ -2753,22 +2890,62 @@ stay_on_top = true
 
         fs::write(
             &path,
-            "[compositor.output]\nmirror = true\nfuture_option = 7\n",
+            "[compositor.output]\nmirror = true\nlayout = \"vertical\"\nfuture_option = 7\n\n[[compositor.output.display]]\nname = \"DP-1\"\ntransform = \"90\"\nscale = 1.5\nposition = [0, -1080]\n\n[[compositor.output.display]]\nname = \"dp-1\"\nscale = 2.0\n",
         )
         .unwrap();
         let mut document = ConfigDocument::load(&path).unwrap();
         assert!(document.config().compositor.output.mirror);
+        assert_eq!(
+            document.config().compositor.output.layout,
+            OutputLayout::Vertical
+        );
+        let resolved = document.config().compositor.output.resolved_display("DP-1");
+        assert_eq!(resolved.transform, Some(OutputTransform::Rotate90));
+        assert_eq!(resolved.scale, Some(2.0));
+        assert_eq!(resolved.position, Some([0, -1080]));
         let mut updated = document.config().clone();
         updated.compositor.output.mirror = false;
+        updated.compositor.output.layout = OutputLayout::Horizontal;
+        updated.compositor.output.display = vec![DisplayConfig {
+            name: "HDMI-A-1".into(),
+            mode: None,
+            vrr: None,
+            transform: Some(OutputTransform::Flipped270),
+            scale: Some(1.25),
+            position: Some([1920, 0]),
+        }];
         document.write(updated).unwrap();
         let saved = fs::read_to_string(&path).unwrap();
         assert!(saved.contains("future_option = 7"), "{saved}");
         assert!(saved.contains("mirror = false"), "{saved}");
+        assert!(saved.contains("layout = \"horizontal\""), "{saved}");
+        assert!(saved.contains("transform = \"flipped-270\""), "{saved}");
         let reloaded = ConfigDocument::load(&path).unwrap();
         assert!(!reloaded.config().compositor.output.mirror);
+        assert_eq!(
+            reloaded.config().compositor.output.layout,
+            OutputLayout::Horizontal
+        );
+        assert_eq!(reloaded.config().compositor.output.display.len(), 1);
 
         let _ = fs::remove_dir_all(&temp_dir);
         assert!(toml::from_str::<Config>("[compositor.output]\nmirror = \"yes\"\n").is_err());
+        assert!(toml::from_str::<Config>("[compositor.output]\nlayout = \"diagonal\"\n").is_err());
+        assert!(
+            toml::from_str::<Config>(
+                "[[compositor.output.display]]\nname = \"DP-1\"\ntransform = \"45\"\n"
+            )
+            .is_err()
+        );
+        for invalid in [
+            "[[compositor.output.display]]\nname = \"  \"\n",
+            "[[compositor.output.display]]\nname = \"DP-1\"\nscale = 0.5\n",
+            "[[compositor.output.display]]\nname = \"DP-1\"\nscale = 5.0\n",
+            "[[compositor.output.display]]\nname = \"DP-1\"\nposition = [200000, 0]\n",
+        ] {
+            let config: Config = toml::from_str(invalid).unwrap();
+            assert!(config.validate().is_err(), "{invalid}");
+        }
     }
 }
 

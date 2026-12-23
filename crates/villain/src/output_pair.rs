@@ -3,10 +3,78 @@
 
 use smithay::{
     output::Output,
-    utils::{Logical, Point, Rectangle, Size},
+    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
 };
 
 use crate::state::Villain;
+
+pub(crate) fn normalize_scale(scale: f64) -> f64 {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale.clamp(1.0, 4.0)
+    } else {
+        1.0
+    };
+    (scale * 120.0).round() / 120.0
+}
+
+pub(crate) fn smithay_transform(transform: knave_config::OutputTransform) -> Transform {
+    use knave_config::OutputTransform as T;
+    match transform {
+        T::Normal => Transform::Normal,
+        T::Rotate90 => Transform::_90,
+        T::Rotate180 => Transform::_180,
+        T::Rotate270 => Transform::_270,
+        T::Flipped => Transform::Flipped,
+        T::Flipped90 => Transform::Flipped90,
+        T::Flipped180 => Transform::Flipped180,
+        T::Flipped270 => Transform::Flipped270,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OutputPlacement {
+    pub scale: f64,
+    pub transform: knave_config::OutputTransform,
+    pub location: Point<i32, Logical>,
+    pub logical_size: Size<i32, Logical>,
+}
+
+/// Compute per-output scale, transform, logical size, and origin from the
+/// configured layout and per-monitor overrides. Outputs without an explicit
+/// `position` stack sequentially along `config.layout` starting at `(0, 0)`.
+pub(crate) fn compute_output_placements(
+    outputs: &[(&str, Size<i32, Physical>)],
+    default_scale: f64,
+    config: &knave_config::OutputConfig,
+) -> Vec<OutputPlacement> {
+    let mut cursor = Point::<i32, Logical>::from((0, 0));
+    let mut placements = Vec::with_capacity(outputs.len());
+    for &(name, mode_size) in outputs {
+        let entry = config.resolved_display(name);
+        let scale = normalize_scale(entry.scale.unwrap_or(default_scale));
+        let transform = entry.transform.unwrap_or_default();
+        let transformed_size = smithay_transform(transform).transform_size(mode_size);
+        let logical_size = crate::render::output_logical_size(transformed_size, scale);
+        let location = match entry.position {
+            Some([x, y]) => Point::from((x, y)),
+            None => {
+                let loc = cursor;
+                match config.layout {
+                    knave_config::OutputLayout::Horizontal => cursor.x += logical_size.w,
+                    knave_config::OutputLayout::Vertical => cursor.y += logical_size.h,
+                }
+                loc
+            }
+        };
+        placements.push(OutputPlacement {
+            scale,
+            transform,
+            location,
+            logical_size,
+        });
+    }
+    placements
+}
 
 pub(crate) struct OutputPair {
     pub primary: Output,
@@ -265,22 +333,27 @@ impl Villain {
             .and_then(|output| outputs.workspace_for_output(output))
     }
 
-    /// Bounding box of the output layout, used to map absolute pointer devices.
-    pub(crate) fn pointer_layout_size(&self) -> Size<i32, Logical> {
+    /// Bounding box of the output layout, preserving non-zero origins.
+    pub(crate) fn pointer_layout_bounds(&self) -> Rectangle<i32, Logical> {
         let Some(outputs) = &self.output_pair else {
-            return self.output_size;
+            return Rectangle::from_size(self.output_size);
         };
         if outputs.is_mirrored() {
             return self
                 .space
                 .output_geometry(&outputs.primary)
-                .map_or(self.output_size, |geometry| geometry.size);
+                .unwrap_or_else(|| Rectangle::from_size(self.output_size));
         }
         [&outputs.primary, &outputs.secondary]
             .into_iter()
             .filter_map(|output| self.space.output_geometry(output))
             .reduce(|bounds, geometry| bounds.merge(geometry))
-            .map_or(self.output_size, |bounds| bounds.size)
+            .unwrap_or_else(|| Rectangle::from_size(self.output_size))
+    }
+
+    /// Bounding box size of the output layout, used to map absolute pointer devices.
+    pub(crate) fn pointer_layout_size(&self) -> Size<i32, Logical> {
+        self.pointer_layout_bounds().size
     }
 
     pub(crate) fn virtual_pointer_position(
@@ -300,7 +373,7 @@ impl Villain {
         if let Some(area) = output.and_then(|o| self.space.output_geometry(o)) {
             return map_absolute(area, x, y);
         }
-        let layout = Rectangle::from_size(self.pointer_layout_size());
+        let layout = self.pointer_layout_bounds();
         self.clamp_to_outputs(map_absolute(layout, x, y))
     }
 
@@ -528,6 +601,69 @@ mod tests {
         state.switch_workspace_immediate(2);
         assert_eq!(displayed(&state), expected(&[(2, "right"), (3, "left")]));
         assert!(state.workspace_info()[2].active);
+    }
+
+    #[test]
+    fn compute_output_placements_handles_vertical_transform_scale_and_position() {
+        use knave_config::{DisplayConfig, OutputConfig, OutputLayout, OutputTransform};
+
+        let outputs = [
+            ("DP-1", Size::<i32, Physical>::from((1920, 1080))),
+            ("HDMI-A-1", Size::<i32, Physical>::from((1920, 1080))),
+        ];
+        // Horizontal default.
+        let horiz = compute_output_placements(&outputs, 1.0, &OutputConfig::default());
+        assert_eq!(horiz[0].location, (0, 0).into());
+        assert_eq!(horiz[0].logical_size, (1920, 1080).into());
+        assert_eq!(horiz[1].location, (1920, 0).into());
+
+        // Vertical stacking with rotated and per-output-scaled secondary.
+        let config = OutputConfig {
+            mirror: false,
+            layout: OutputLayout::Vertical,
+            display: vec![
+                DisplayConfig {
+                    name: "dp-1".into(),
+                    mode: None,
+                    vrr: None,
+                    transform: Some(OutputTransform::Normal),
+                    scale: Some(1.5),
+                    position: None,
+                },
+                DisplayConfig {
+                    name: "HDMI-A-1".into(),
+                    mode: None,
+                    vrr: None,
+                    transform: Some(OutputTransform::Rotate90),
+                    scale: Some(1.0),
+                    position: None,
+                },
+            ],
+        };
+        let vert = compute_output_placements(&outputs, 1.0, &config);
+        assert_eq!(vert[0].scale, 1.5);
+        assert_eq!(vert[0].location, (0, 0).into());
+        assert_eq!(vert[0].logical_size, (1280, 720).into());
+        assert_eq!(vert[1].transform, OutputTransform::Rotate90);
+        assert_eq!(vert[1].location, (0, 720).into());
+        assert_eq!(vert[1].logical_size, (1080, 1920).into());
+
+        // Explicit negative position on primary leaves auto-placed secondary at (0, 0).
+        let explicit = OutputConfig {
+            mirror: false,
+            layout: OutputLayout::Horizontal,
+            display: vec![DisplayConfig {
+                name: "DP-1".into(),
+                mode: None,
+                vrr: None,
+                transform: None,
+                scale: None,
+                position: Some([-1920, -200]),
+            }],
+        };
+        let placed = compute_output_placements(&outputs, 1.0, &explicit);
+        assert_eq!(placed[0].location, (-1920, -200).into());
+        assert_eq!(placed[1].location, (0, 0).into());
     }
 
     #[test]

@@ -115,22 +115,23 @@ impl Tty {
         }
     }
 
-    /// Rescale every output and re-place them side by side. Returns the
-    /// primary output's logical size.
-    pub(crate) fn set_scale(
+    /// Apply configured per-output scale, transform, and layout/position.
+    /// Returns the primary output's logical size.
+    pub(crate) fn set_layout(
         &mut self,
-        scale: f64,
+        default_scale: f64,
+        config: &knave_config::OutputConfig,
         space: &mut smithay::desktop::Space<smithay::desktop::Window>,
     ) -> Option<smithay::utils::Size<i32, smithay::utils::Logical>> {
         self.mirror_cache = None;
-        layout_outputs(&self.outputs, scale, space)
+        layout_outputs(&mut self.outputs, default_scale, config, space)
     }
 
     fn apply_configured_mode(
         &mut self,
         index: usize,
-        rules: &[knave_config::CompositorOutputConfig],
-        scale: f64,
+        default_scale: f64,
+        config: &knave_config::OutputConfig,
         space: &mut smithay::desktop::Space<smithay::desktop::Window>,
     ) -> Option<smithay::utils::Size<i32, smithay::utils::Logical>> {
         let (connector, output_name) = {
@@ -144,7 +145,7 @@ impl Tty {
                 return None;
             }
         };
-        let requested = resolve_output_mode(rules, &output_name);
+        let requested = resolve_output_mode(&config.display, &output_name);
         let target_mode = select_connector_mode(info.modes(), requested, &output_name)?;
         let drm_out = &mut self.outputs[index];
         if target_mode == drm_out.surface.pending_mode() {
@@ -180,31 +181,46 @@ impl Tty {
             refresh_mhz = wl_mode.refresh,
             "updated output mode"
         );
-        layout_outputs(&self.outputs, scale, space)
+        self.mirror_cache = None;
+        layout_outputs(&mut self.outputs, default_scale, config, space)
     }
 }
 
 fn layout_outputs(
-    outputs: &[DrmOutput],
-    scale: f64,
+    outputs: &mut [DrmOutput],
+    default_scale: f64,
+    config: &knave_config::OutputConfig,
     space: &mut smithay::desktop::Space<smithay::desktop::Window>,
 ) -> Option<smithay::utils::Size<i32, smithay::utils::Logical>> {
-    let mut x = 0;
+    let specs: Vec<_> = outputs
+        .iter()
+        .filter_map(|drm| {
+            let mode = drm.output.current_mode()?;
+            Some((drm.output.name(), mode.size))
+        })
+        .collect();
+    let spec_refs: Vec<_> = specs
+        .iter()
+        .map(|(name, size)| (name.as_str(), *size))
+        .collect();
+    let placements =
+        crate::output_pair::compute_output_placements(&spec_refs, default_scale, config);
     let mut primary = None;
-    for output in outputs.iter().map(|drm| &drm.output) {
-        let Some(mode) = output.current_mode() else {
-            continue;
-        };
-        let size = crate::render::output_logical_size(mode.size, scale);
-        output.change_current_state(
+    for (drm, placement) in outputs
+        .iter_mut()
+        .filter(|drm| drm.output.current_mode().is_some())
+        .zip(placements)
+    {
+        drm.output.change_current_state(
             None,
-            None,
-            Some(Scale::Fractional(scale)),
-            Some((x, 0).into()),
+            Some(crate::output_pair::smithay_transform(placement.transform)),
+            Some(Scale::Fractional(placement.scale)),
+            Some(placement.location),
         );
-        space.map_output(output, (x, 0));
-        x += size.w;
-        primary.get_or_insert(size);
+        space.map_output(&drm.output, placement.location);
+        drm.damage = OutputDamageTracker::from_output(&drm.output);
+        drm.dirty = true;
+        primary.get_or_insert(placement.logical_size);
     }
     primary
 }
@@ -218,7 +234,7 @@ struct Selected {
 /// Claim a distinct CRTC for each of the first connected connectors.
 fn select_outputs(
     drm: &mut DrmDevice,
-    rules: &[knave_config::CompositorOutputConfig],
+    rules: &[knave_config::DisplayConfig],
 ) -> Result<Vec<Selected>, Box<dyn Error>> {
     let resources = drm.resource_handles()?;
     let mut selected: Vec<Selected> = Vec::new();
@@ -323,7 +339,7 @@ fn mode_refresh_mhz(mode: &smithay::reexports::drm::control::Mode) -> u32 {
 }
 
 fn resolve_output_mode(
-    rules: &[knave_config::CompositorOutputConfig],
+    rules: &[knave_config::DisplayConfig],
     output_name: &str,
 ) -> Option<knave_config::ParsedOutputMode> {
     let mut selected = None;
@@ -486,7 +502,7 @@ pub fn init(
     let device_id = fd.dev_id()?;
     tracing::info!(gpu = %path.display(), "initializing DRM device and querying connectors");
     let (mut drm, drm_notifier) = DrmDevice::new(fd.clone(), false)?;
-    let selected = select_outputs(&mut drm, &state.config.outputs)?;
+    let selected = select_outputs(&mut drm, &state.config.output.display)?;
     if selected.is_empty() {
         return Err(
             "No connected display with a usable CRTC; connect a monitor before starting".into(),
@@ -524,14 +540,38 @@ pub fn init(
         .copied()
         .collect::<Vec<_>>();
     let allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
-    let output_scale = state.config.output_scale;
+    let default_scale = state.config.output_scale;
+    let output_config = state.config.output.clone();
+    let specs: Vec<_> = selected
+        .iter()
+        .map(|s| {
+            (
+                connector_output_name(s.connector.interface(), s.connector.interface_id()),
+                smithay::utils::Size::<i32, smithay::utils::Physical>::from((
+                    i32::from(s.mode.size().0),
+                    i32::from(s.mode.size().1),
+                )),
+            )
+        })
+        .collect();
+    let spec_refs: Vec<_> = specs
+        .iter()
+        .map(|(name, size)| (name.as_str(), *size))
+        .collect();
+    let placements =
+        crate::output_pair::compute_output_placements(&spec_refs, default_scale, &output_config);
     let mut outputs = Vec::with_capacity(selected.len());
-    let mut x = 0;
-    for Selected {
-        surface,
-        mode,
-        connector,
-    } in selected
+    for (
+        (
+            Selected {
+                surface,
+                mode,
+                connector,
+            },
+            (output_name, size),
+        ),
+        placement,
+    ) in selected.into_iter().zip(specs).zip(placements)
     {
         tracing::info!(gpu = %path.display(), crtc = ?surface.crtc(), "allocating direct display buffers");
         let crtc = surface.crtc();
@@ -549,10 +589,8 @@ pub fn init(
             }
             Err(error) => return Err(error.into()),
         };
-        let size = (i32::from(mode.size().0), i32::from(mode.size().1));
         let connector_handle = connector.handle();
         let is_internal = crate::tablet_touch::is_internal_connector(connector.interface());
-        let output_name = connector_output_name(connector.interface(), connector.interface_id());
         let vrr_support = query_vrr_support(&surface, connector_handle, &output_name);
         resync_vrr_cache(&drm, &surface, crtc, &output_name);
         if is_internal {
@@ -570,18 +608,17 @@ pub fn init(
         );
         output.create_global::<Villain>(&state.display_handle);
         let wl_mode = Mode {
-            size: size.into(),
+            size,
             refresh: mode_refresh_mhz(&mode) as i32,
         };
         output.change_current_state(
             Some(wl_mode),
-            Some(Transform::Normal),
-            Some(Scale::Fractional(output_scale)),
-            Some((x, 0).into()),
+            Some(crate::output_pair::smithay_transform(placement.transform)),
+            Some(Scale::Fractional(placement.scale)),
+            Some(placement.location),
         );
         output.set_preferred(wl_mode);
-        state.space.map_output(&output, (x, 0));
-        x += crate::render::output_logical_size(size.into(), output_scale).w;
+        state.space.map_output(&output, placement.location);
         let damage = OutputDamageTracker::from_output(&output);
         outputs.push(DrmOutput {
             surface,
@@ -599,10 +636,19 @@ pub fn init(
     }
     let primary = &outputs[0].output;
     let primary_mode = primary.current_mode().ok_or("primary output has no mode")?;
-    state.output_size = crate::render::output_logical_size(primary_mode.size, output_scale);
+    let primary_scale = primary.current_scale().fractional_scale();
+    let primary_transformed = primary
+        .current_transform()
+        .transform_size(primary_mode.size);
+    state.output_size = crate::render::output_logical_size(primary_transformed, primary_scale);
+    let primary_origin = state
+        .space
+        .output_geometry(primary)
+        .map(|g| g.loc)
+        .unwrap_or_default();
     state.pointer_location = (
-        f64::from(state.output_size.w) / 2.0,
-        f64::from(state.output_size.h) / 2.0,
+        f64::from(primary_origin.x) + f64::from(state.output_size.w) / 2.0,
+        f64::from(primary_origin.y) + f64::from(state.output_size.h) / 2.0,
     )
         .into();
     if let [first, second] = outputs.as_slice() {
@@ -811,7 +857,7 @@ impl Tty {
         let (mut buffer, age) = drm.surface.next_buffer()?;
         let mut framebuffer = self.renderer.bind(&mut buffer)?;
         let now = state.start_time.elapsed();
-        let scale = state.config.output_scale;
+        let scale = state.output_scale_for(&drm.output);
         let paired = state.outputs_extended();
         let (origin, size) = match state.space.output_geometry(&drm.output) {
             Some(geometry) if paired => (geometry.loc.to_f64(), geometry.size),
@@ -868,29 +914,36 @@ impl Tty {
     }
 
     fn render_mirrored(&mut self, index: usize, state: &mut Villain) -> Result<(), Box<dyn Error>> {
-        let scale = state.config.output_scale;
-        let primary_size = state.output_size;
-        let primary_phys = primary_size.to_physical_precise_round(scale);
         let primary_output = self.outputs[0].output.clone();
+        let primary_scale = state.output_scale_for(&primary_output);
+        let primary_origin = state
+            .space
+            .output_geometry(&primary_output)
+            .map(|g| g.loc.to_f64())
+            .unwrap_or_default();
+        let primary_size = state.output_size;
+        let primary_phys = primary_size.to_physical_precise_round(primary_scale);
         if index == 0 || self.mirror_cache.is_none() {
             let now = state.start_time.elapsed();
             let texture = if state.session_lock.active {
-                let elements =
-                    state
-                        .session_lock
-                        .elements(&mut self.renderer, &primary_output, (0, 0), scale);
+                let elements = state.session_lock.elements(
+                    &mut self.renderer,
+                    &primary_output,
+                    (0, 0),
+                    primary_scale,
+                );
                 crate::appearance::render::render_night_texture(
                     &mut self.renderer,
                     primary_phys,
-                    scale,
+                    primary_scale,
                     &elements,
                 )?
             } else {
                 let cursor_elements = state.cursor.render_elements(
                     &mut self.renderer,
-                    state.pointer_location,
+                    state.pointer_location - primary_origin,
                     now,
-                    scale,
+                    primary_scale,
                 );
                 let elements =
                     crate::overview_render::elements(state, &mut self.renderer, cursor_elements)?;
@@ -901,13 +954,13 @@ impl Tty {
                     0,
                     &mut self.renderer,
                     primary_size,
-                    scale,
+                    primary_scale,
                     elements,
                 )?;
                 crate::appearance::render::render_night_texture(
                     &mut self.renderer,
                     primary_phys,
-                    scale,
+                    primary_scale,
                     &elements,
                 )?
             };
@@ -933,10 +986,14 @@ impl Tty {
                 .into(),
         );
         let drm = &mut self.outputs[index];
+        let target_scale = drm.output.current_scale().fractional_scale();
         let target_size = drm
             .output
             .current_mode()
-            .map(|mode| crate::render::output_logical_size(mode.size, scale))
+            .map(|mode| {
+                let rotated = drm.output.current_transform().transform_size(mode.size);
+                crate::render::output_logical_size(rotated, target_scale)
+            })
             .unwrap_or(cached.logical_size);
         let fit = if index == 0 {
             smithay::utils::Rectangle::from_size(cached.logical_size)
@@ -1065,8 +1122,8 @@ pub fn render_if_needed(state: &mut Villain) {
         if should_check_mode
             && let Some(primary_size) = tty.apply_configured_mode(
                 index,
-                &state.config.outputs,
                 state.config.output_scale,
+                &state.config.output,
                 &mut state.space,
             )
         {
@@ -1684,7 +1741,6 @@ mod tests {
             "HDMI-B-3"
         );
     }
-
     #[test]
     fn mode_selection_preserves_default_and_matches_resolution_and_refresh() {
         let modes = [
@@ -1753,15 +1809,21 @@ mod tests {
     #[test]
     fn mode_rules_layer_independently_of_vrr() {
         let rules = [
-            knave_config::CompositorOutputConfig {
+            knave_config::DisplayConfig {
                 name: "DP-*".into(),
                 mode: Some("2560x1440@165".into()),
                 vrr: Some(knave_config::VrrMode::On),
+                transform: None,
+                scale: None,
+                position: None,
             },
-            knave_config::CompositorOutputConfig {
+            knave_config::DisplayConfig {
                 name: "DP-1".into(),
                 mode: None,
                 vrr: Some(knave_config::VrrMode::Fullscreen),
+                transform: None,
+                scale: None,
+                position: None,
             },
         ];
         assert_eq!(

@@ -1,6 +1,6 @@
 //! Per-output Variable Refresh Rate (VRR) policy resolution and sync state.
 
-use knave_config::{CompositorOutputConfig, VrrMode};
+use knave_config::{DisplayConfig, VrrMode};
 use smithay::{backend::drm::VrrSupport, output::Output};
 
 use crate::state::Villain;
@@ -9,7 +9,7 @@ use crate::state::Villain;
 ///
 /// Rules apply in file order using the same case-insensitive glob matching as
 /// device rules; later rules override earlier ones only when they set `vrr`.
-pub(crate) fn resolve_mode(rules: &[CompositorOutputConfig], output_name: &str) -> VrrMode {
+pub(crate) fn resolve_mode(rules: &[DisplayConfig], output_name: &str) -> VrrMode {
     let mut mode = VrrMode::Off;
     for rule in rules {
         if crate::input_devices::matches(&rule.name, output_name)
@@ -109,7 +109,7 @@ impl VrrState {
 
 impl Villain {
     pub(crate) fn output_vrr_mode(&self, output: &Output) -> VrrMode {
-        resolve_mode(&self.config.outputs, &output.name())
+        resolve_mode(&self.config.output.display, &output.name())
     }
 
     pub(crate) fn desired_vrr(&self, output: &Output) -> bool {
@@ -131,11 +131,14 @@ impl Villain {
 mod tests {
     use super::*;
 
-    fn rule(name: &str, vrr: Option<VrrMode>) -> CompositorOutputConfig {
-        CompositorOutputConfig {
+    fn rule(name: &str, vrr: Option<VrrMode>) -> DisplayConfig {
+        DisplayConfig {
             name: name.into(),
             mode: None,
             vrr,
+            transform: None,
+            scale: None,
+            position: None,
         }
     }
 
