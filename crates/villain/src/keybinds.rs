@@ -68,24 +68,34 @@ impl KeybindRegistry {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn conflicts_with(
         &self,
         other: &Self,
         trigger: &str,
         modkey: &str,
     ) -> Result<bool, String> {
+        self.describe_conflict(other, trigger, modkey)
+            .map(|conflict| conflict.is_some())
+    }
+
+    pub(crate) fn describe_conflict(
+        &self,
+        other: &Self,
+        trigger: &str,
+        modkey: &str,
+    ) -> Result<Option<String>, String> {
         let modkey = parse_modkey(modkey)?;
         let key = parse_portal_trigger(trigger, modkey)?;
-        let reserved_session_chord = (1..=12).any(|number| {
-            parse_portal_trigger(&format!("CTRL+ALT+F{number}"), modkey)
-                .is_ok_and(|reserved| key == reserved)
-        });
-        Ok(reserved_session_chord
-            || self
-                .bindings
-                .iter()
-                .chain(&other.bindings)
-                .any(|binding| binding.keys == key))
+        if let Some(conflict) = reserved_vt_conflict(key, modkey) {
+            return Ok(Some(conflict));
+        }
+        Ok(self
+            .bindings
+            .iter()
+            .chain(&other.bindings)
+            .find(|binding| binding.keys == key)
+            .map(format_binding_conflict))
     }
 
     pub(crate) fn register_global(
@@ -105,8 +115,8 @@ impl KeybindRegistry {
             return Err("shortcut ID is already registered for this app".into());
         }
         let keys = parse_portal_trigger(trigger, parse_modkey(modkey)?)?;
-        if self.bindings.iter().any(|binding| binding.keys == keys) {
-            return Err("shortcut trigger is already registered".into());
+        if let Some(binding) = self.bindings.iter().find(|binding| binding.keys == keys) {
+            return Err(format_binding_conflict(binding));
         }
         if self.bindings.len() >= MAX_GLOBAL_SHORTCUTS {
             return Err("global shortcut registration limit reached".into());
@@ -142,22 +152,24 @@ impl KeybindRegistry {
         }).ok_or_else(|| "global shortcut is not registered".to_string())?;
         let modkey = parse_modkey(modkey)?;
         let key = parse_portal_trigger(trigger, modkey)?;
-        let reserved = (1..=12).any(|number| {
-            parse_portal_trigger(&format!("CTRL+ALT+F{number}"), modkey)
-                .is_ok_and(|reserved| key == reserved)
-        });
-        if reserved
-            || configured
-                .bindings
-                .iter()
-                .any(|binding| binding.keys == key)
-            || self
-                .bindings
-                .iter()
-                .enumerate()
-                .any(|(other_index, binding)| other_index != index && binding.keys == key)
+        if let Some(conflict) = reserved_vt_conflict(key, modkey) {
+            return Err(conflict);
+        }
+        if let Some(binding) = configured
+            .bindings
+            .iter()
+            .find(|binding| binding.keys == key)
         {
-            return Err("global shortcut trigger conflicts with an existing binding".into());
+            return Err(format_binding_conflict(binding));
+        }
+        if let Some(binding) = self
+            .bindings
+            .iter()
+            .enumerate()
+            .find(|(other_index, binding)| *other_index != index && binding.keys == key)
+            .map(|(_, binding)| binding)
+        {
+            return Err(format_binding_conflict(binding));
         }
         self.bindings[index].keys = key;
         let canonical = canonical_portal_trigger(trigger);
@@ -324,7 +336,31 @@ impl KeybindRegistry {
                     custom: binding.custom,
                 })
                 .collect(),
+            global_shortcuts: Vec::new(),
         }
+    }
+
+    pub(crate) fn global_summaries(&self) -> Vec<knave_desktop_api::GlobalShortcutSummary> {
+        self.bindings
+            .iter()
+            .filter_map(|binding| {
+                let Dispatch::GlobalShortcutActivated {
+                    app_id,
+                    session_handle,
+                    shortcut_id,
+                } = &binding.dispatch
+                else {
+                    return None;
+                };
+                Some(knave_desktop_api::GlobalShortcutSummary {
+                    app_id: app_id.clone(),
+                    session_handle: session_handle.clone(),
+                    shortcut_id: shortcut_id.clone(),
+                    raw_keys: binding.raw_keys.clone(),
+                    keys: binding.resolved_keys.clone(),
+                })
+            })
+            .collect()
     }
 
     pub(crate) fn find(
@@ -584,6 +620,35 @@ fn parse_portal_trigger(value: &str, modkey: Modkey) -> Result<KeyCombination, S
         Ok(combination)
     } else {
         Err("global shortcuts require one keyboard key".into())
+    }
+}
+
+fn reserved_vt_conflict(key: KeyCombination, modkey: Modkey) -> Option<String> {
+    (1..=12).find_map(|number| {
+        parse_portal_trigger(&format!("CTRL+ALT+F{number}"), modkey)
+            .ok()
+            .filter(|reserved| key == *reserved)
+            .map(|_| {
+                format!(
+                    "global shortcut trigger conflicts with reserved VT binding CTRL+ALT+F{number}"
+                )
+            })
+    })
+}
+
+fn format_binding_conflict(binding: &Keybind) -> String {
+    match &binding.dispatch {
+        Dispatch::GlobalShortcutActivated {
+            app_id,
+            session_handle,
+            shortcut_id,
+        } => format!(
+            "global shortcut trigger conflicts with shortcut '{shortcut_id}' owned by '{app_id}' (session '{session_handle}')"
+        ),
+        _ => format!(
+            "global shortcut trigger conflicts with configured binding '{}' ({})",
+            binding.resolved_keys, binding.dispatch_name
+        ),
     }
 }
 
@@ -1080,7 +1145,7 @@ mod tests {
                 "Super",
             )
             .unwrap();
-        assert!(
+        assert_eq!(
             globals
                 .replace_global(
                     &configured,
@@ -1090,7 +1155,50 @@ mod tests {
                     "CTRL+F10",
                     "Super"
                 )
-                .is_err()
+                .unwrap_err(),
+            "global shortcut trigger conflicts with shortcut 'toggle' owned by 'app.two' (session '/session/two')"
+        );
+        assert_eq!(
+            configured
+                .describe_conflict(&globals, "CTRL+F9", "Super")
+                .unwrap()
+                .as_deref(),
+            Some(
+                "global shortcut trigger conflicts with shortcut 'toggle' owned by 'app.one' (session '/session/one')"
+            )
+        );
+        assert_eq!(
+            configured
+                .describe_conflict(&globals, "SUPER+Q", "Super")
+                .unwrap()
+                .as_deref(),
+            Some("global shortcut trigger conflicts with configured binding 'Super+Q' (close)")
+        );
+        assert_eq!(
+            configured
+                .describe_conflict(&globals, "CTRL+ALT+F1", "Super")
+                .unwrap()
+                .as_deref(),
+            Some("global shortcut trigger conflicts with reserved VT binding CTRL+ALT+F1")
+        );
+        assert_eq!(
+            globals.global_summaries(),
+            vec![
+                knave_desktop_api::GlobalShortcutSummary {
+                    app_id: "app.one".into(),
+                    session_handle: "/session/one".into(),
+                    shortcut_id: "toggle".into(),
+                    raw_keys: "CTRL+F9".into(),
+                    keys: "Ctrl+F9".into(),
+                },
+                knave_desktop_api::GlobalShortcutSummary {
+                    app_id: "app.two".into(),
+                    session_handle: "/session/two".into(),
+                    shortcut_id: "toggle".into(),
+                    raw_keys: "CTRL+F10".into(),
+                    keys: "Ctrl+F10".into(),
+                },
+            ]
         );
         assert_eq!(
             globals.replace_global(

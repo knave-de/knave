@@ -101,11 +101,22 @@ pub struct KeybindSummary {
     pub custom: bool,
 }
 
-/// Active primary modifier and effective compositor bindings.
+/// A portal-registered global shortcut currently held by the compositor.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GlobalShortcutSummary {
+    pub app_id: String,
+    pub session_handle: String,
+    pub shortcut_id: String,
+    pub raw_keys: String,
+    pub keys: String,
+}
+
+/// Active primary modifier, effective compositor bindings, and registered global shortcuts.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeybindsInfo {
     pub modkey: String,
     pub bindings: Vec<KeybindSummary>,
+    pub global_shortcuts: Vec<GlobalShortcutSummary>,
 }
 
 /// Maximum accepted CSS-derived logical-pixel corner radius for a pane.
@@ -967,6 +978,13 @@ mod tests {
                 dispatch: "close".into(),
                 args: Vec::new(),
                 custom: false,
+            }],
+            global_shortcuts: vec![GlobalShortcutSummary {
+                app_id: "com.example.Dictation".into(),
+                session_handle: "/org/freedesktop/portal/desktop/session/1".into(),
+                shortcut_id: "dictation-F10".into(),
+                raw_keys: "F10".into(),
+                keys: "F10".into(),
             }],
         });
         let encoded_response = serde_json::to_string(&response).unwrap();
