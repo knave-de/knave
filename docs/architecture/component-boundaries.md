@@ -58,6 +58,10 @@ Shell applications own their scene state and actions. The host keeps input and
 layout in logical coordinates and uses fractional buffer scaling when both
 fractional-scale and viewporter are available.
 
+Villain publishes both the owning output and the currently displaying output
+for each workspace. The status bar and Overview use ownership to show their
+output’s workspace list. Global workspace IDs still identify IPC targets.
+
 Shell owns Overview hit testing and sends pane rectangles, workspace IDs and
 corner radii to Villain. Villain validates geometry, applies it with the
 Overview surface commit, and draws workspace textures below Shell controls.

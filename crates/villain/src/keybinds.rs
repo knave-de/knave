@@ -1047,7 +1047,18 @@ pub(crate) fn handle_keyboard_key_from_source(
     };
     match action {
         Some(KeyboardAction::FinishInteraction(commit)) => state.finish_interaction_key(commit),
-        Some(KeyboardAction::Dispatch(dispatch)) => {
+        Some(KeyboardAction::Dispatch(mut dispatch)) => {
+            if state.outputs_extended() {
+                let local_id =
+                    |number: usize| number.saturating_mul(2) - (1 - state.active_workspace % 2);
+                dispatch = match dispatch {
+                    Dispatch::FocusWorkspace(number) => Dispatch::FocusWorkspace(local_id(number)),
+                    Dispatch::MoveFocusedToWorkspace(number) => {
+                        Dispatch::MoveFocusedToWorkspace(local_id(number))
+                    }
+                    other => other,
+                };
+            }
             if let Err(error) = state.dispatch(dispatch) {
                 tracing::debug!(%error, "keybind dispatch had no effect");
             }

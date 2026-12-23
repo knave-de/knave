@@ -891,10 +891,10 @@ impl Painter<'_> {
                 id: crate::NodeId(10 + u64::from(workspace.workspace.0)),
                 bounds,
                 color: Color::TEXT,
-                text: if workspace.workspace.0 == 10 {
+                text: if workspace.number == 10 {
                     "0".into()
                 } else {
-                    workspace.workspace.0.to_string()
+                    workspace.number.to_string()
                 },
             });
             self.scene
@@ -1063,9 +1063,18 @@ fn visible_workspaces<'a>(
     if capacity == 0 {
         return Vec::new();
     }
+    let owner = match current {
+        CurrentWorkspace::Focused => snapshot
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.active)
+            .and_then(|workspace| workspace.owner.as_deref()),
+        CurrentWorkspace::Output(output, _) => output,
+    };
     let mut workspaces: Vec<_> = snapshot
         .workspaces
         .iter()
+        .filter(|workspace| workspace.owner.is_none() || workspace.owner.as_deref() == owner)
         .filter(|workspace| match show {
             BarWorkspacesShow::All => true,
             BarWorkspacesShow::Occupied => workspace.window_count > 0 || current.matches(workspace),
@@ -1336,10 +1345,18 @@ fn build_toolkit_root(
         let mut element = element_at(element_id, widget, target.bounds, class, class);
         element.button_variant = variant;
         if let crate::UiAction::FocusWorkspace(workspace_id) = target.action {
-            let label = if workspace_id.0 == 10 {
-                "0".to_owned()
+            let number = desktop
+                .and_then(|snapshot| {
+                    snapshot
+                        .workspaces
+                        .iter()
+                        .find(|w| w.workspace == workspace_id)
+                })
+                .map_or(workspace_id.0, |w| w.number);
+            let label = if number == 10 {
+                "0".into()
             } else {
-                workspace_id.0.to_string()
+                number.to_string()
             };
             element.semantics.name = Some(format!("Workspace {label}"));
         }
@@ -1517,6 +1534,8 @@ mod tests {
             workspaces: vec![
                 WorkspaceSummary {
                     workspace: WorkspaceId(0),
+                    number: 0,
+                    owner: None,
                     active: false,
                     output: None,
                     window_count: 0,
@@ -1524,6 +1543,8 @@ mod tests {
                 },
                 WorkspaceSummary {
                     workspace: WorkspaceId(1),
+                    number: 1,
+                    owner: None,
                     active: true,
                     output: None,
                     window_count: 2,
@@ -1531,6 +1552,8 @@ mod tests {
                 },
                 WorkspaceSummary {
                     workspace: WorkspaceId(2),
+                    number: 2,
+                    owner: None,
                     active: false,
                     output: None,
                     window_count: 1,
@@ -1707,6 +1730,41 @@ mod tests {
                 .color,
             Color::rgba(0x11, 0x13, 0x17, 255),
             "the active workspace number should use dark on-accent text"
+        );
+    }
+
+    #[test]
+    fn output_bar_filters_hidden_and_visible_workspaces_by_owner() {
+        let mut snapshot = desktop();
+        snapshot.workspaces[0].owner = Some("left".into());
+        snapshot.workspaces[1].owner = Some("left".into());
+        snapshot.workspaces[1].output = Some("left".into());
+        snapshot.workspaces[2].owner = Some("right".into());
+        snapshot.workspaces[2].output = Some("right".into());
+        snapshot.workspaces[2].number = 1;
+
+        let right = visible_workspaces(
+            Some(&snapshot),
+            CurrentWorkspace::Output(Some("right"), None),
+            10,
+            BarWorkspacesShow::All,
+        );
+        assert_eq!(
+            right
+                .iter()
+                .map(|w| (w.workspace.0, w.number))
+                .collect::<Vec<_>>(),
+            [(2, 1)]
+        );
+        let focused = visible_workspaces(
+            Some(&snapshot),
+            CurrentWorkspace::Focused,
+            10,
+            BarWorkspacesShow::All,
+        );
+        assert_eq!(
+            focused.iter().map(|w| w.workspace.0).collect::<Vec<_>>(),
+            [0, 1]
         );
     }
 

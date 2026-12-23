@@ -220,7 +220,7 @@ impl Overview {
                 card.children.push(badge);
                 let mut label = text(
                     id + 2,
-                    workspace.0.to_string(),
+                    summary.number.to_string(),
                     Rect::new(7.0, (strip_h - 33.0).max(0.0), 24.0, 24.0),
                     14.0,
                     "overview-workspace-number",
@@ -998,7 +998,14 @@ impl Overview {
         title.layout.clip = ClipMode::Bounds;
         ghost.children.push(title);
         let hint = match drag.target {
-            Some(workspace) => format!("Move to workspace {}", workspace.0),
+            Some(workspace) => {
+                let number = self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.workspaces.iter().find(|w| w.workspace == workspace))
+                    .map_or(workspace.0, |w| w.number);
+                format!("Move to workspace {number}")
+            }
             None => "Drop on another workspace".to_owned(),
         };
         ghost.children.push(text(

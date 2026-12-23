@@ -393,7 +393,7 @@ impl Villain {
                 Ok(())
             }
             Dispatch::LastWorkspace => {
-                if let Some(target) = self.last_workspace {
+                if let Some(target) = self.last_workspace_on_focused_output() {
                     self.switch_workspace(target);
                 }
                 Ok(())

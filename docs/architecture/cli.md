@@ -83,6 +83,10 @@ If multiple sessions are live, set `WAYLAND_DISPLAY` or `KNAVE_SOCKET` to select
 | `knave dispatch exec <program> [args...]` | Spawn a compositor-managed process. |
 | `knave dispatch quit` | Ask the compositor to shut down. |
 
+In extended mode, explicit `workspace` and `move-to-workspace` arguments refer
+to global IDs from `knave snapshot`. Workspace keybindings and relative
+navigation use local workspace numbers on the keyboard-focused output.
+
 Run `knave dispatch screenshot region clipboard` to select a region and copy
 it. Use `output` for the focused display or `window` for the focused window.
 

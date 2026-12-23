@@ -1712,10 +1712,7 @@ impl Villain {
             self.release_pointer_buttons();
         }
         let source = self.active_workspace;
-        let switching_output = self.outputs_extended()
-            && self
-                .visible_workspaces()
-                .any(|workspace| workspace == index);
+        let switching_output = self.outputs_extended() && source % 2 != index % 2;
         if switching_output && source != index && self.overview_visible {
             self.set_overview_visible(false);
         }
@@ -1724,7 +1721,7 @@ impl Villain {
             .as_mut()
             .filter(|outputs| !outputs.is_mirrored())
         {
-            outputs.select(source, index);
+            outputs.select(index);
             if source != index {
                 for entry in &self.workspaces[source].windows {
                     Self::set_activated(&entry.window, false);
@@ -1741,7 +1738,7 @@ impl Villain {
                 Self::set_activated(&window, false);
             }
         }
-        if index != source && !switching_output {
+        if index != source && !self.outputs_extended() {
             self.last_workspace = Some(source);
         }
         self.active_workspace = index;
@@ -2273,6 +2270,10 @@ impl Villain {
             .enumerate()
             .map(|(index, workspace)| WorkspaceInfo {
                 workspace: WorkspaceId((index + 1) as u32),
+                number: (index / if self.outputs_extended() { 2 } else { 1 } + 1) as u32,
+                owner: self
+                    .workspace_owner(index)
+                    .map(smithay::output::Output::name),
                 active: index == self.active_workspace,
                 output: self
                     .output_for_workspace(index)

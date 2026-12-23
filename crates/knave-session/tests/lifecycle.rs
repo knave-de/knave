@@ -556,6 +556,8 @@ fn send_workspace_snapshot(listener: &UnixListener) {
     let workspaces = (1..=outputs)
         .map(|number| WorkspaceSummary {
             workspace: WorkspaceId(number),
+            number,
+            owner: None,
             active: number == 1,
             output: Some(format!("output-{number}")),
             window_count: 0,

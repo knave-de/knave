@@ -216,8 +216,15 @@ class Harness:
         auth = self.directory / 'Xauthority'
         auth.touch(mode=0o600)
         run(['xauth', '-f', str(auth), 'add', self.env['DISPLAY'], '.', secrets.token_hex(16)])
-        self.launch('xvfb', ['Xvfb', self.env['DISPLAY'], '-screen', '0',
-                            f'{self.args.size}x24', '-nolisten', 'tcp', '-auth', str(auth)])
+        xvfb = ['Xvfb', self.env['DISPLAY'], '-screen', '0',
+                f'{self.args.size}x24', '-nolisten', 'tcp', '-auth', str(auth)]
+        if self.args.two_outputs:
+            help_text = subprocess.run(['Xvfb', '-help'], capture_output=True, text=True,
+                                       timeout=15).stderr
+            if '-crtcs ' in help_text:
+                # A smaller scanout confines X11 pointer events even on a wide framebuffer.
+                xvfb.extend(['-crtcs', f'1@{self.args.size}'])
+        self.launch('xvfb', xvfb)
 
         def display_ready():
             try:

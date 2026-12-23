@@ -168,6 +168,7 @@ pub fn init_winit(
         let mut pair = crate::output_pair::OutputPair::new(output.clone(), second);
         pair.set_mirror(state.config.output.mirror, state.active_workspace);
         state.output_pair = Some(pair);
+        state.trim_dynamic_workspaces();
     }
     let damage = OutputDamageTracker::from_output(&output);
     let mut winit = Winit {

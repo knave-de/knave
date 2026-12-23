@@ -216,11 +216,16 @@ python3 scripts/desktop-tray-output-smoke.py --run /tmp/knave-tray-output-001
 
 To interact with the same layout through VNC, use the ordinary harness workflow
 with `start --two-outputs --size 2240x800`. The 1280×800 left output and 960×600
-right output begin on workspaces 1 and 2 respectively. Click an output to focus
-it before switching workspaces, or press a workspace's number shortcut to focus
-its output if already visible. Relative workspace shortcuts skip the workspace
-visible on the other output. Press Super by itself to open Overview on the
-focused monitor. Each bar marks the workspace its own output displays.
+right output each begin on their local workspace 1. Click an output or use
+the monitor focus shortcuts to focus it. Numbered shortcuts, relative shortcuts,
+and workspace history operate on the focused output. Each bar and Overview
+show the workspaces for their own output. Press Super by itself to open Overview
+on the focused output.
+
+The desktop snapshot and explicit CLI workspace IDs are global. In extended
+mode odd IDs belong to the first output and even IDs to the second. The
+predefined workspace count applies per output up to the shared limit of 4,096
+workspace IDs. Single-output and mirror modes use one workspace list.
 
 ## Session lock
 

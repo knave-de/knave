@@ -13,6 +13,7 @@ pub(crate) struct OutputPair {
     pub secondary: Output,
     workspaces: [usize; 2],
     mirror: bool,
+    previous: [Option<usize>; 2],
 }
 
 impl OutputPair {
@@ -22,6 +23,7 @@ impl OutputPair {
             secondary,
             workspaces: [0, 1],
             mirror: false,
+            previous: [None; 2],
         }
     }
 
@@ -35,17 +37,13 @@ impl OutputPair {
 
     pub fn set_mirror(&mut self, mirror: bool, active_workspace: usize) {
         self.mirror = mirror;
-        self.workspaces[0] = active_workspace;
-        if !mirror && self.workspaces[1] == active_workspace {
-            self.workspaces[1] = if active_workspace == 0 { 1 } else { 0 };
+        self.previous = [None; 2];
+        if !mirror {
+            self.workspaces[active_workspace % 2] = active_workspace;
         }
     }
 
     fn workspace_for_output(&self, output: &Output) -> Option<usize> {
-        if self.mirror {
-            return (*output == self.primary || *output == self.secondary)
-                .then_some(self.workspaces[0]);
-        }
         if *output == self.primary {
             Some(self.workspaces[0])
         } else if *output == self.secondary {
@@ -55,15 +53,30 @@ impl OutputPair {
         }
     }
 
-    pub fn select(&mut self, source: usize, target: usize) {
-        if self.mirror {
-            self.workspaces[0] = target;
-            return;
+    pub fn trim_history(&mut self, retained: usize) {
+        for previous in &mut self.previous {
+            if previous.is_some_and(|index| index >= retained) {
+                *previous = None;
+            }
         }
-        if !self.workspaces.contains(&target)
-            && let Some(workspace) = self.workspaces.iter_mut().find(|slot| **slot == source)
-        {
+    }
+
+    pub fn select(&mut self, target: usize) {
+        let owner = target % 2;
+        let workspace = &mut self.workspaces[owner];
+        if *workspace != target {
+            self.previous[owner] = Some(*workspace);
             *workspace = target;
+        }
+    }
+
+    // Interleave global workspace IDs so existing windows keep their IDs
+    // when entering or leaving extended mode.
+    fn owner(&self, workspace: usize) -> &Output {
+        if workspace.is_multiple_of(2) {
+            &self.primary
+        } else {
+            &self.secondary
         }
     }
 }
@@ -99,6 +112,26 @@ pub(crate) fn mirror_fit(
 }
 
 impl Villain {
+    pub(crate) fn workspace_owner(&self, workspace: usize) -> Option<&Output> {
+        self.output_pair
+            .as_ref()
+            .filter(|outputs| !outputs.is_mirrored())
+            .map(|outputs| outputs.owner(workspace))
+    }
+
+    pub(crate) fn last_workspace_on_focused_output(&self) -> Option<usize> {
+        if let Some(outputs) = self
+            .output_pair
+            .as_ref()
+            .filter(|outputs| !outputs.is_mirrored())
+        {
+            outputs.previous[self.active_workspace % 2]
+                .filter(|index| *index < self.workspaces.len())
+        } else {
+            self.last_workspace
+        }
+    }
+
     pub(crate) fn outputs_mirrored(&self) -> bool {
         self.output_pair
             .as_ref()
@@ -120,14 +153,10 @@ impl Villain {
         }
         let primary = outputs.primary.clone();
         let active = self.active_workspace;
-        let secondary_workspace = if mirror {
-            None
-        } else {
-            Some(if active == 0 { 1 } else { 0 })
-        };
-        if let Some(index) = secondary_workspace {
-            self.ensure_workspace_exists(index);
+        if self.overview_visible {
+            self.set_overview_visible(false);
         }
+        self.last_workspace = None;
         if let Some(outputs) = self.output_pair.as_mut() {
             outputs.set_mirror(mirror, active);
         }
@@ -136,9 +165,6 @@ impl Villain {
                 .overview_output()
                 .is_some_and(|output| *output != primary)
             {
-                if self.overview_visible {
-                    self.set_overview_visible(false);
-                }
                 self.place_overview_on_output(primary.clone());
             }
             if let Some(geometry) = self.space.output_geometry(&primary) {
@@ -222,8 +248,7 @@ impl Villain {
             if let Some(output) = self.transition_output_for_workspace(workspace) {
                 return Some(output);
             }
-            // Hidden workspaces use primary geometry for their previews.
-            return Some(&outputs.primary);
+            return Some(outputs.owner(workspace));
         }
         self.space.outputs().next()
     }
@@ -623,7 +648,7 @@ mod tests {
         assert!(state.outputs_extended());
         assert_eq!(
             displayed(&state),
-            vec![(1, "right".into()), (2, "left".into())]
+            vec![(1, "left".into()), (2, "right".into())]
         );
         assert_eq!(state.pointer_layout_size(), (2240, 800).into());
     }

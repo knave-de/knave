@@ -637,6 +637,8 @@ mod tests {
             overview_layout: None,
             workspaces: vec![knave_desktop_api::WorkspaceSummary {
                 workspace: knave_desktop_api::WorkspaceId(2),
+                number: 2,
+                owner: None,
                 active: true,
                 output: None,
                 window_count: 3,
@@ -707,6 +709,8 @@ mod tests {
             overview_layout: None,
             workspaces: vec![knave_desktop_api::WorkspaceSummary {
                 workspace: WorkspaceId(1),
+                number: 1,
+                owner: None,
                 active: true,
                 output: None,
                 window_count: 0,
@@ -747,6 +751,8 @@ mod tests {
             overview_layout: None,
             workspaces: vec![knave_desktop_api::WorkspaceSummary {
                 workspace: WorkspaceId(1),
+                number: 1,
+                owner: None,
                 active: true,
                 output: None,
                 window_count: 1,

@@ -611,6 +611,7 @@ pub fn init(
             crate::output_pair::OutputPair::new(first.output.clone(), second.output.clone());
         pair.set_mirror(state.config.output.mirror, state.active_workspace);
         state.output_pair = Some(pair);
+        state.trim_dynamic_workspaces();
     }
     let size = primary_mode.size;
     let output_count = outputs.len();
