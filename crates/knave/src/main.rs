@@ -32,6 +32,13 @@ fn internal(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Load the canonical configuration and validate the compositor's use of it.
+fn checked_config() -> Result<ConfigDocument, String> {
+    let load = || ConfigDocument::at_default_path().map_err(|e| e.to_string());
+    villain::check_config(load()?)?;
+    load()
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let Some((command, rest)) = args.split_first() else {
         return Err(usage().into());
@@ -44,7 +51,7 @@ fn run(args: &[String]) -> Result<(), String> {
             "start" => knave_session::run_default(villain::direct_device_for_backend)
                 .map_err(|error| error.to_string())?,
             "check" => {
-                let document = ConfigDocument::at_default_path().map_err(|e| e.to_string())?;
+                let document = checked_config()?;
                 println!(
                     "valid {} (backend {:?}, executable {})",
                     document.path().display(),
@@ -76,7 +83,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 println!("created {}", path.display());
             }
             "check" => {
-                let document = ConfigDocument::at_default_path().map_err(|e| e.to_string())?;
+                let document = checked_config()?;
                 println!("valid {}", document.path().display());
             }
             "print" => print!(

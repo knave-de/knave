@@ -50,6 +50,11 @@ mod xwayland;
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 use state::Villain;
 
+/// Validate a configuration as strictly as a compositor start or reload does.
+pub fn check_config(document: knave_config::ConfigDocument) -> Result<(), String> {
+    config::RuntimeConfig::check(document).map_err(|error| error.to_string())
+}
+
 /// Report the DRM device a supervised compositor would open for this backend.
 pub fn direct_device_for_backend(
     backend: &knave_config::SessionBackend,
