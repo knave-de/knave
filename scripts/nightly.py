@@ -21,12 +21,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import re
 import subprocess
 import sys
 import tarfile
 import tomllib
+import urllib.error
 import urllib.request
 
 ORG = "knave-de"
@@ -57,6 +59,7 @@ STABLE_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 DATE_RE = re.compile(r"^[0-9]{8}$")
 TIME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 BODY_LINE_RE = re.compile(r"^- ([A-Za-z0-9._-]+): ([0-9a-f]{40})$", re.MULTILINE)
+MAX_COMMITS_PER_REPO = 100
 
 
 class NightlyError(Exception):
@@ -156,6 +159,21 @@ def build_plan(
         "run_number": run_number,
         "knave_core": f"v{components[CORE_REPO]['version']}",
         "skippable": skippable,
+        "previous_commits": {
+            name: previous_commits[name]
+            for name in (CORE_REPO, *CONSUMERS)
+            if name in previous_commits
+        },
+        "stable_commits": {
+            name: stable_commits[name]
+            for name in (CORE_REPO, *CONSUMERS)
+            if name in stable_commits
+        },
+        "stable_versions": {
+            name: stable_versions[name]
+            for name in (CORE_REPO, *CONSUMERS)
+            if name in stable_versions
+        },
         "components": components,
         # Consumer build matrix; knave itself has its own per-distro matrix.
         "consumers": [components[name] for name in CONSUMERS],
@@ -239,7 +257,115 @@ def parse_body(body: str) -> dict[str, str]:
     return dict(BODY_LINE_RE.findall(body))
 
 
-def render_body(plan: dict) -> str:
+def commit_range_for_component(plan: dict, name: str) -> tuple[str | None, str]:
+    """Return (base_commit, human_label) for comparing a component's history."""
+    previous = plan.get("previous_commits", {})
+    if name in previous:
+        return previous[name], "previous nightly"
+    stable = plan.get("stable_commits", {})
+    if name in stable:
+        stable_version = plan.get("stable_versions", {}).get(name)
+        label = f"v{stable_version}" if stable_version else "latest stable"
+        return stable[name], label
+    return None, ""
+
+
+def fetch_compare_commits(
+    repo: str,
+    base: str,
+    head: str,
+    token: str | None = None,
+    limit: int = MAX_COMMITS_PER_REPO,
+) -> dict:
+    """Fetch commit subjects between base and head via the GitHub compare API."""
+    if base == head:
+        return {"base": base, "head": head, "status": "identical", "total_commits": 0, "commits": []}
+    url = f"https://api.github.com/repos/{ORG}/{repo}/compare/{base}...{head}"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "knave-nightly-release",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 (https)
+            data = json.loads(response.read().decode())
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        return {"base": base, "head": head, "error": str(exc)}
+    raw_commits = list(reversed(data.get("commits", [])))
+    commits = []
+    for item in raw_commits[:limit]:
+        sha = str(item.get("sha", ""))[:7]
+        message = str(item.get("commit", {}).get("message", "")).splitlines()
+        subject = message[0].strip() if message else ""
+        if sha:
+            commits.append((sha, subject))
+    return {
+        "base": base,
+        "head": head,
+        "status": str(data.get("status", "")),
+        "total_commits": int(data.get("total_commits", len(raw_commits))),
+        "commits": commits,
+    }
+
+
+def collect_commit_history(plan: dict, token: str | None = None) -> dict[str, dict]:
+    history = {}
+    for name in (CORE_REPO, *CONSUMERS):
+        base, label = commit_range_for_component(plan, name)
+        head = plan["components"][name]["commit"]
+        if base is None:
+            history[name] = {"base": None, "head": head, "label": label}
+            continue
+        entry = fetch_compare_commits(name, base, head, token=token)
+        entry["label"] = label
+        history[name] = entry
+    return history
+
+
+def render_commit_history(plan: dict, history: dict[str, dict]) -> list[str]:
+    lines = ["", "## Commit history"]
+    for name in (CORE_REPO, *CONSUMERS):
+        entry = history.get(name)
+        if not entry:
+            continue
+        lines.extend(["", f"### {name}"])
+        base = entry.get("base")
+        head = entry.get("head") or plan["components"][name]["commit"]
+        label = entry.get("label") or "previous release"
+        if not base:
+            lines.append("No previous release to compare.")
+            continue
+        compare_url = f"https://github.com/{ORG}/{name}/compare/{base}...{head}"
+        if "error" in entry:
+            lines.append(
+                f"Commit history unavailable ({entry['error']}) — [compare]({compare_url})"
+            )
+            continue
+        commits = entry.get("commits", [])
+        total = int(entry.get("total_commits", len(commits)))
+        if base == head or (total == 0 and not commits):
+            lines.append(f"No new commits since {label}.")
+            continue
+        noun = "commit" if total == 1 else "commits"
+        status = entry.get("status", "")
+        note = f", {status}" if status in {"diverged", "behind"} else ""
+        lines.append(
+            f"`{base[:7]}...{head[:7]}` ({total} {noun} since {label}{note}) — "
+            f"[compare]({compare_url})"
+        )
+        if commits:
+            lines.append("")
+            for sha, subject in commits:
+                lines.append(f"- `{sha}` {subject}")
+        remaining = total - len(commits)
+        if remaining > 0:
+            lines.append(f"- …and {remaining} more commit(s) — see [compare]({compare_url})")
+    return lines
+
+
+def render_body(plan: dict, history: dict[str, dict] | None = None) -> str:
     lines = [
         f"Coordinated Knave nightly `{plan['release_version']}`.",
         "",
@@ -252,6 +378,8 @@ def render_body(plan: dict) -> str:
     ]
     for name in (CORE_REPO, *CONSUMERS):
         lines.append(f"- {name}: {plan['components'][name]['commit']}")
+    if history is not None:
+        lines.extend(render_commit_history(plan, history))
     return "\n".join(lines) + "\n"
 
 
@@ -293,7 +421,12 @@ def cmd_plan(args: argparse.Namespace) -> None:
 
 
 def cmd_body(args: argparse.Namespace) -> None:
-    sys.stdout.write(render_body(json.loads(pathlib.Path(args.plan).read_text())))
+    plan = json.loads(pathlib.Path(args.plan).read_text())
+    history = None
+    if args.fetch_commits:
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or None
+        history = collect_commit_history(plan, token=token)
+    sys.stdout.write(render_body(plan, history=history))
 
 
 # ---------------------------------------------------------------- pin / lock
@@ -499,6 +632,11 @@ def main(argv: list[str]) -> int:
 
     body = sub.add_parser("body")
     body.add_argument("plan")
+    body.add_argument(
+        "--fetch-commits",
+        action="store_true",
+        help="append repo-wise commit history fetched from GitHub compare API",
+    )
     body.set_defaults(func=cmd_body)
 
     pin = sub.add_parser("pin")

@@ -327,9 +327,10 @@ jobs:
           printf '%s' "$PLAN" > set/plan.json
           python3 scripts/nightly.py assemble \
             --plan set/plan.json --dir set --time "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          python3 scripts/nightly.py body set/plan.json > set/body.md
+          python3 scripts/nightly.py body set/plan.json --fetch-commits > set/body.md
           (cd set && sha256sum -c SHA256SUMS.txt)
           cat set/nightly.toml
+          cat set/body.md
 
       - uses: actions/upload-artifact@v4
         with:
