@@ -20,17 +20,21 @@ switch_to_new_window_workspace = true
 
 # Mirror the primary output onto the secondary output, set the default
 # multi-monitor arrangement ("horizontal" or "vertical"), and optionally apply
-# per-monitor transform, scale, and logical position overrides.
+# per-monitor overrides under [[compositor.output.display]].
 # Live-reloadable via `knave reload`.
 [compositor.output]
 mirror = false
 layout = "horizontal"
 
+# Matched case-insensitively against the DRM/Wayland output name (e.g. "eDP-1",
+# "DP-1", "HDMI-A-1"). `mode` and `vrr` also support `*` and `?` wildcards.
 # [[compositor.output.display]]
 # name = "DP-1"
-# transform = "90"      # normal, 90, 180, 270, flipped, flipped-90, flipped-180, flipped-270
-# scale = 1.5           # finite, 1.0..=4.0 (rounded to 1/120)
-# position = [1920, 0]  # explicit logical [x, y] origin
+# mode = "2560x1440@144" # DRM/TTY backend; omit to keep preferred mode
+# vrr = "fullscreen"     # DRM/TTY backend: "off" (default), "on", or "fullscreen"
+# transform = "90"       # normal, 90, 180, 270, flipped, flipped-90, flipped-180, flipped-270
+# scale = 1.5            # finite, 1.0..=4.0 (rounded to 1/120)
+# position = [1920, 0]   # explicit logical [x, y] origin
 
 # MOD+SHIFT+1..9 sends the focused window (and its dialogs) to that workspace.
 # MOD+SHIFT+0 sends it to workspace 10; focus stays on the source workspace.

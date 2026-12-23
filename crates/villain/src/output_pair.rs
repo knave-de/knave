@@ -624,12 +624,16 @@ mod tests {
             display: vec![
                 DisplayConfig {
                     name: "dp-1".into(),
+                    mode: None,
+                    vrr: None,
                     transform: Some(OutputTransform::Normal),
                     scale: Some(1.5),
                     position: None,
                 },
                 DisplayConfig {
                     name: "HDMI-A-1".into(),
+                    mode: None,
+                    vrr: None,
                     transform: Some(OutputTransform::Rotate90),
                     scale: Some(1.0),
                     position: None,
@@ -650,6 +654,8 @@ mod tests {
             layout: OutputLayout::Horizontal,
             display: vec![DisplayConfig {
                 name: "DP-1".into(),
+                mode: None,
+                vrr: None,
                 transform: None,
                 scale: None,
                 position: Some([-1920, -200]),

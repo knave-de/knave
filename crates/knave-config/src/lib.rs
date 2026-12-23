@@ -289,6 +289,80 @@ impl DeviceClickMethod {
     }
 }
 
+/// Variable Refresh Rate policy for a matched output.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VrrMode {
+    #[default]
+    Off,
+    On,
+    Fullscreen,
+}
+
+impl VrrMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+            Self::Fullscreen => "fullscreen",
+        }
+    }
+}
+
+/// Parsed `WIDTHxHEIGHT` or `WIDTHxHEIGHT@HZ` display mode selector.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ParsedOutputMode {
+    pub width: u16,
+    pub height: u16,
+    pub refresh_mhz: Option<u32>,
+}
+
+/// Parse an output mode selector such as `"1920x1080"` or `"2560x1440@144"`.
+pub fn parse_output_mode(value: &str) -> Result<ParsedOutputMode, String> {
+    if value.trim() != value || value.is_empty() {
+        return Err("must be formatted as WIDTHxHEIGHT or WIDTHxHEIGHT@HZ".into());
+    }
+    let (resolution, refresh) = match value.split_once('@') {
+        Some((res, hz)) => (res, Some(hz)),
+        None => (value, None),
+    };
+    let Some((width, height)) = resolution.split_once('x') else {
+        return Err(format!(
+            "{value:?} must be formatted as WIDTHxHEIGHT or WIDTHxHEIGHT@HZ"
+        ));
+    };
+    let parse_dim = |raw: &str, axis: &str| -> Result<u16, String> {
+        let dim = raw
+            .parse::<u16>()
+            .map_err(|_| format!("{value:?} has invalid {axis}"))?;
+        if dim == 0 {
+            return Err(format!("{value:?} {axis} must be greater than 0"));
+        }
+        Ok(dim)
+    };
+    let width = parse_dim(width, "width")?;
+    let height = parse_dim(height, "height")?;
+    let refresh_mhz = match refresh {
+        None => None,
+        Some(raw) => {
+            let hz = raw
+                .parse::<f64>()
+                .map_err(|_| format!("{value:?} has invalid refresh rate"))?;
+            if !hz.is_finite() || !(1.0..=1000.0).contains(&hz) {
+                return Err(format!(
+                    "{value:?} refresh rate must be between 1 and 1000 Hz"
+                ));
+            }
+            Some((hz * 1000.0).round() as u32)
+        }
+    };
+    Ok(ParsedOutputMode {
+        width,
+        height,
+        refresh_mhz,
+    })
+}
+
 /// One `[[compositor.device]]` rule for a libinput device.
 ///
 /// `name` is matched case-insensitively against the runtime device name and
@@ -500,13 +574,21 @@ impl OutputTransform {
     }
 }
 
-/// Optional per-monitor overrides, matched case-insensitively by output name.
-/// When several entries match the same output they apply in file order, so a
-/// later entry overrides only the fields it specifies.
+/// Optional per-monitor overrides under `[[compositor.output.display]]`,
+/// matched case-insensitively against the connector name (e.g. `eDP-1`, `DP-1`,
+/// `HDMI-A-1`). Mode and VRR rules support `*` and `?` wildcards. When several
+/// entries match the same output they apply in file order, so a later entry
+/// overrides only the fields it specifies.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct DisplayConfig {
     pub name: String,
+    /// Optional mode selector (`WIDTHxHEIGHT` or `WIDTHxHEIGHT@HZ`); omitted
+    /// keeps the connector's preferred mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrr: Option<VrrMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<OutputTransform>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -515,7 +597,7 @@ pub struct DisplayConfig {
     pub position: Option<[i32; 2]>,
 }
 
-/// Effective per-monitor overrides after merging matching `[[compositor.output.display]]` entries.
+/// Effective layout overrides after merging matching `[[compositor.output.display]]` entries.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ResolvedDisplay {
     pub transform: Option<OutputTransform>,
@@ -530,7 +612,7 @@ pub struct OutputConfig {
     pub mirror: bool,
     /// Multi-monitor arrangement when explicit per-monitor positions are unset.
     pub layout: OutputLayout,
-    /// Optional per-monitor overrides matched by Wayland output name.
+    /// Optional per-monitor overrides matched by Wayland/DRM output name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub display: Vec<DisplayConfig>,
 }
@@ -958,6 +1040,11 @@ impl Config {
                 return Err(ConfigError::Invalid(format!(
                     "compositor.output.display[{index}].name must not be empty"
                 )));
+            }
+            if let Some(mode) = &display.mode {
+                parse_output_mode(mode).map_err(|error| {
+                    ConfigError::Invalid(format!("compositor.output.display[{index}].mode {error}"))
+                })?;
             }
             if let Some(scale) = display.scale
                 && (!scale.is_finite() || !(1.0..=4.0).contains(&scale))
@@ -1556,6 +1643,12 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
             for display in &config.compositor.output.display {
                 let mut table = Table::new();
                 table["name"] = value(display.name.clone());
+                if let Some(mode) = &display.mode {
+                    table["mode"] = value(mode.clone());
+                }
+                if let Some(vrr) = display.vrr {
+                    table["vrr"] = value(vrr.as_str());
+                }
                 if let Some(transform) = display.transform {
                     table["transform"] = value(transform.as_str());
                 }
@@ -2404,6 +2497,144 @@ mod tests {
     }
 
     #[test]
+    fn output_rules_round_trip_validate_and_preserve_unknown_options() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(
+            &path,
+            r#"[compositor]
+future_option = 9
+
+[[compositor.output.display]]
+name = "eDP-1"
+mode = "1920x1080@120"
+vrr = "on"
+
+[[compositor.output.display]]
+name = "DP-*"
+mode = "2560x1440"
+vrr = "fullscreen"
+"#,
+        )
+        .unwrap();
+
+        let mut document = ConfigDocument::load(&path).unwrap();
+        assert_eq!(document.config().compositor.output.display.len(), 2);
+        assert_eq!(document.config().compositor.output.display[0].name, "eDP-1");
+        assert_eq!(
+            document.config().compositor.output.display[0]
+                .mode
+                .as_deref(),
+            Some("1920x1080@120")
+        );
+        assert_eq!(
+            document.config().compositor.output.display[0].vrr,
+            Some(VrrMode::On)
+        );
+        assert_eq!(document.config().compositor.output.display[1].name, "DP-*");
+        assert_eq!(
+            document.config().compositor.output.display[1]
+                .mode
+                .as_deref(),
+            Some("2560x1440")
+        );
+        assert_eq!(
+            document.config().compositor.output.display[1].vrr,
+            Some(VrrMode::Fullscreen)
+        );
+
+        assert_eq!(
+            parse_output_mode("1920x1080").unwrap(),
+            ParsedOutputMode {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: None,
+            }
+        );
+        assert_eq!(
+            parse_output_mode("1920x1080@59.94").unwrap(),
+            ParsedOutputMode {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: Some(59_940),
+            }
+        );
+        for bad_mode in [
+            "",
+            "1920",
+            "0x1080",
+            "1920x0",
+            "1920x1080@",
+            "1920x1080@0",
+            "1920x1080@NaN",
+            "1920x1080@1001",
+            " 1920x1080",
+        ] {
+            let mut bad = document.config().clone();
+            bad.compositor.output.display[0].mode = Some(bad_mode.into());
+            assert!(bad.validate().is_err(), "expected {bad_mode:?} to fail");
+        }
+
+        let mut invalid = document.config().clone();
+        invalid.compositor.output.display[0].name = "   ".into();
+        assert!(invalid.validate().is_err());
+
+        assert!(
+            toml::from_str::<Config>(
+                "[[compositor.output.display]]\nname = \"DP-1\"\nvrr = \"auto\"\n"
+            )
+            .is_err()
+        );
+
+        let mut edited = document.config().clone();
+        edited.compositor.output.display[0] = DisplayConfig {
+            name: "HDMI-A-1".into(),
+            mode: Some("3840x2160@60".into()),
+            vrr: Some(VrrMode::Off),
+            transform: None,
+            scale: None,
+            position: None,
+        };
+        document.write(edited).unwrap();
+
+        let reloaded = ConfigDocument::load(&path).unwrap();
+        assert_eq!(
+            reloaded.config().compositor.output.display[0].name,
+            "HDMI-A-1"
+        );
+        assert_eq!(
+            reloaded.config().compositor.output.display[0]
+                .mode
+                .as_deref(),
+            Some("3840x2160@60")
+        );
+        assert_eq!(
+            reloaded.config().compositor.output.display[0].vrr,
+            Some(VrrMode::Off)
+        );
+        assert_eq!(
+            reloaded.config().compositor.output.display[1]
+                .mode
+                .as_deref(),
+            Some("2560x1440")
+        );
+        assert_eq!(
+            reloaded.config().compositor.output.display[1].vrr,
+            Some(VrrMode::Fullscreen)
+        );
+        assert!(reloaded.source().contains("future_option = 9"));
+    }
+
+    #[test]
+    fn absent_output_rules_write_no_table() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        let mut document = ConfigDocument::load(&path).unwrap();
+        document.write(Config::default()).unwrap();
+        assert!(!document.source().contains("output"));
+    }
+
+    #[test]
     fn device_rules_round_trip_validate_and_preserve_unknown_options() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
@@ -2677,6 +2908,8 @@ stay_on_top = true
         updated.compositor.output.layout = OutputLayout::Horizontal;
         updated.compositor.output.display = vec![DisplayConfig {
             name: "HDMI-A-1".into(),
+            mode: None,
+            vrr: None,
             transform: Some(OutputTransform::Flipped270),
             scale: Some(1.25),
             position: Some([1920, 0]),

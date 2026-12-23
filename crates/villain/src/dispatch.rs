@@ -317,6 +317,7 @@ impl Villain {
                     crate::session::activate(self, false);
                 }
                 self.apply_input_config();
+                self.reset_vrr_state();
                 self.publish_reload_event();
                 tracing::info!("configuration reloaded");
                 Ok(())

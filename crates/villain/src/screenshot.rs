@@ -4,7 +4,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
     os::fd::{AsRawFd, OwnedFd},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -693,17 +693,18 @@ fn save_png(bytes: &[u8]) -> Result<PathBuf, String> {
         })
         .ok_or_else(|| "could not locate the Pictures directory".to_owned())?;
     let directory = base.join("Screenshots");
-    fs::create_dir_all(&directory)
+    let timestamp = local_timestamp(SystemTime::now())?;
+    save_png_in(&directory, &timestamp, bytes)
+}
+
+fn save_png_in(directory: &Path, timestamp: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    fs::create_dir_all(directory)
         .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
     for suffix in 0..1000 {
         let name = if suffix == 0 {
-            format!("Screenshot-{timestamp}.png")
+            format!("Screenshot_{timestamp}.png")
         } else {
-            format!("Screenshot-{timestamp}-{suffix}.png")
+            format!("Screenshot_{timestamp}-{suffix}.png")
         };
         let path = directory.join(name);
         match OpenOptions::new().write(true).create_new(true).open(&path) {
@@ -719,6 +720,40 @@ fn save_png(bytes: &[u8]) -> Result<PathBuf, String> {
         }
     }
     Err("could not allocate a unique screenshot filename".into())
+}
+
+fn local_timestamp(now: SystemTime) -> Result<String, String> {
+    unsafe extern "C" {
+        fn tzset();
+    }
+    let seconds: libc::time_t = now
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .try_into()
+        .map_err(|_| "screenshot timestamp is out of range".to_owned())?;
+    let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // SAFETY: `tzset` refreshes timezone data before `localtime_r` fills caller-owned storage.
+    let local = unsafe {
+        tzset();
+        if libc::localtime_r(&seconds, local.as_mut_ptr()).is_null() {
+            return Err("could not determine the local time for the screenshot filename".into());
+        }
+        local.assume_init()
+    };
+    Ok(format_timestamp(&local))
+}
+
+fn format_timestamp(local: &libc::tm) -> String {
+    format!(
+        "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
+        local.tm_year + 1900,
+        local.tm_mon + 1,
+        local.tm_mday,
+        local.tm_hour,
+        local.tm_min,
+        local.tm_sec,
+    )
 }
 
 pub(crate) fn send_selection(
@@ -1022,5 +1057,136 @@ mod tests {
         assert!(screenshot.has_forwarded_gesture());
         assert!(screenshot.end_hold_gesture());
         assert!(!screenshot.has_forwarded_gesture());
+    }
+
+    #[test]
+    fn screenshot_timestamp_uses_conventional_format() {
+        // SAFETY: all fields used by `format_timestamp` are explicitly initialized.
+        let mut local: libc::tm = unsafe { std::mem::zeroed() };
+        local.tm_year = 2026 - 1900;
+        local.tm_mon = 12 - 1;
+        local.tm_mday = 23;
+        local.tm_hour = 22;
+        local.tm_min = 42;
+        local.tm_sec = 5;
+        assert_eq!(format_timestamp(&local), "2026-12-23_22-42-05");
+
+        local.tm_year = 2026 - 1900;
+        local.tm_mon = 0;
+        local.tm_mday = 3;
+        local.tm_hour = 4;
+        local.tm_min = 5;
+        local.tm_sec = 6;
+        assert_eq!(format_timestamp(&local), "2026-01-03_04-05-06");
+    }
+
+    #[test]
+    fn save_png_appends_incrementing_suffix_on_collision() {
+        let directory = std::env::temp_dir().join(format!(
+            "villain-screenshot-test-{}-{:?}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+
+        let first = save_png_in(&directory, "2026-12-23_22-42-05", b"first").unwrap();
+        let second = save_png_in(&directory, "2026-12-23_22-42-05", b"second").unwrap();
+        let third = save_png_in(&directory, "2026-12-23_22-42-05", b"third").unwrap();
+
+        assert_eq!(
+            first.file_name().and_then(|name| name.to_str()),
+            Some("Screenshot_2026-12-23_22-42-05.png")
+        );
+        assert_eq!(
+            second.file_name().and_then(|name| name.to_str()),
+            Some("Screenshot_2026-12-23_22-42-05-1.png")
+        );
+        assert_eq!(
+            third.file_name().and_then(|name| name.to_str()),
+            Some("Screenshot_2026-12-23_22-42-05-2.png")
+        );
+        assert_eq!(fs::read(&first).unwrap(), b"first");
+        assert_eq!(fs::read(&second).unwrap(), b"second");
+        assert_eq!(fs::read(&third).unwrap(), b"third");
+
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn local_timestamp_matches_expected_shape() {
+        let timestamp = local_timestamp(SystemTime::now()).unwrap();
+        assert_eq!(timestamp.len(), 19, "timestamp was {timestamp}");
+        let bytes = timestamp.as_bytes();
+        assert_eq!(bytes[4], b'-');
+        assert_eq!(bytes[7], b'-');
+        assert_eq!(bytes[10], b'_');
+        assert_eq!(bytes[13], b'-');
+        assert_eq!(bytes[16], b'-');
+        for (index, byte) in bytes.iter().enumerate() {
+            if !matches!(index, 4 | 7 | 10 | 13 | 16) {
+                assert!(byte.is_ascii_digit(), "non-digit at {index} in {timestamp}");
+            }
+        }
+    }
+
+    #[test]
+    fn local_timestamp_picks_up_runtime_timezone_changes_and_collides_safely() {
+        const CHILD_ENV: &str = "VILLAIN_SCREENSHOT_TZ_TEST_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "screenshot::tests::local_timestamp_picks_up_runtime_timezone_changes_and_collides_safely",
+                    "--test-threads=1",
+                ])
+                .env(CHILD_ENV, "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "timezone child test failed: {status}");
+            return;
+        }
+
+        // 2026-12-23T16:57:05Z (22:42:05 in UTC+05:45) and 2026-12-23T22:42:05Z.
+        let npt_instant = UNIX_EPOCH + Duration::from_secs(1_798_045_025);
+        let utc_instant = UNIX_EPOCH + Duration::from_secs(1_798_065_725);
+        let directory = std::env::temp_dir().join(format!(
+            "villain-screenshot-tz-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+
+        // SAFETY: this child process runs with `--test-threads=1` and no worker threads exist.
+        unsafe { std::env::set_var("TZ", "UTC0") };
+        assert_eq!(local_timestamp(npt_instant).unwrap(), "2026-12-23_16-57-05");
+        let utc_stamp = local_timestamp(utc_instant).unwrap();
+        assert_eq!(utc_stamp, "2026-12-23_22-42-05");
+        let first = save_png_in(&directory, &utc_stamp, b"utc").unwrap();
+
+        // Switch timezone in-process and confirm `tzset` refreshes `localtime_r`.
+        // SAFETY: this child process runs with `--test-threads=1` and no worker threads exist.
+        unsafe { std::env::set_var("TZ", "NPT-5:45") };
+        let after = local_timestamp(npt_instant).unwrap();
+        assert_eq!(after, "2026-12-23_22-42-05");
+        let second = save_png_in(&directory, &after, b"npt").unwrap();
+
+        assert_eq!(
+            first.file_name().and_then(|name| name.to_str()),
+            Some("Screenshot_2026-12-23_22-42-05.png")
+        );
+        assert_eq!(
+            second.file_name().and_then(|name| name.to_str()),
+            Some("Screenshot_2026-12-23_22-42-05-1.png")
+        );
+        assert_eq!(fs::read(&first).unwrap(), b"utc");
+        assert_eq!(fs::read(&second).unwrap(), b"npt");
+
+        let _ = fs::remove_dir_all(&directory);
     }
 }
