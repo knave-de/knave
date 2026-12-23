@@ -248,12 +248,13 @@ workspaces = { count = 1, dynamic = false }
 
 [[compositor.output.display]]
 name = "DP-2"
-workspaces = { count = 3, dynamic = false }
+workspaces = { count = 3, dynamic = false, ids = [2, 4, 6] }
 ```
 
 Unmatched outputs in per-monitor mode start with the predefined count and
-grow dynamically. Initial IDs are assigned in output order, one workspace per
-output per round. New workspaces get the next available ID. The desktop
+grow dynamically. Optional `ids` reserve initial global IDs. Remaining IDs
+are assigned in output order, one workspace per output per round. Dynamic
+workspaces append after the largest initial ID. The desktop
 snapshot and explicit CLI workspace targets use global IDs in all modes.
 Single-output and mirror modes use one workspace list.
 
@@ -290,3 +291,11 @@ editing `[updates] check` is applied by the automatic reload. It records an MP4
 and screenshots and writes `update-smoke-result.json`. `pkexec` (system
 installs) cannot run in the private desktop; the system command line is covered
 by unit tests only.
+
+Run the three-mode smoke check with Kitty and ImageMagick installed. It
+records a clip for each policy and verifies monitor shortcuts, workspace
+ownership, and the output on which Overview renders.
+
+```sh
+python3 scripts/desktop-workspace-modes-smoke.py --run /tmp/knave-modes-001
+```
