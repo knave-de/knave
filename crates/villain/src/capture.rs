@@ -596,10 +596,69 @@ fn render_with(
     };
     let elements = match source {
         CaptureSource::Output(_)
+            if state.outputs_mirrored()
+                && state
+                    .output_pair
+                    .as_ref()
+                    .is_some_and(|outputs| outputs.secondary == *output) =>
+        {
+            use crate::overview_render::OverviewRenderElement;
+            use smithay::{
+                backend::renderer::element::{
+                    Kind,
+                    texture::{TextureBuffer, TextureRenderElement},
+                },
+                utils::{Rectangle, Transform},
+            };
+            let scale = state.config.output_scale;
+            let primary_size = state.output_size;
+            let primary_phys = primary_size.to_physical_precise_round(scale);
+            let target_size = state
+                .space
+                .output_geometry(output)
+                .map(|geometry| geometry.size)
+                .unwrap_or(primary_size);
+            let primary_cursors = if cursor {
+                state.cursor.render_elements(
+                    renderer,
+                    state.pointer_location,
+                    state.start_time.elapsed(),
+                    scale,
+                )
+            } else {
+                Vec::new()
+            };
+            let primary_elements =
+                crate::overview_render::elements(state, renderer, primary_cursors)
+                    .map_err(|error| error.to_string())?;
+            let texture = crate::appearance::render::render_night_texture(
+                renderer,
+                primary_phys,
+                scale,
+                &primary_elements,
+            )
+            .map_err(|error| error.to_string())?;
+            let buffer = TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None);
+            let fit =
+                crate::output_pair::mirror_fit(primary_size, Rectangle::from_size(target_size));
+            let src =
+                Rectangle::from_size((f64::from(primary_phys.w), f64::from(primary_phys.h)).into());
+            vec![OverviewRenderElement::Mirror(
+                TextureRenderElement::from_texture_buffer(
+                    (f64::from(fit.loc.x), f64::from(fit.loc.y)),
+                    &buffer,
+                    Some(1.0),
+                    Some(src),
+                    Some(fit.size),
+                    Kind::Unspecified,
+                ),
+            )]
+        }
+        CaptureSource::Output(_)
             if state
                 .output_pair
                 .as_ref()
-                .is_some_and(|outputs| outputs.secondary == *output) =>
+                .is_some_and(|outputs| !outputs.is_mirrored() && outputs.secondary == *output) =>
         {
             use crate::overview_render::OverviewRenderElement;
             let mut elements: Vec<_> = cursors

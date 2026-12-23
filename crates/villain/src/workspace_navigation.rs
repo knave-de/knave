@@ -57,12 +57,15 @@ impl Villain {
             source,
             direction,
             self.config.workspace.skip_empty,
-            self.output_pair.as_ref().and_then(|outputs| {
-                outputs
-                    .workspaces()
-                    .into_iter()
-                    .find(|index| *index != source)
-            }),
+            self.output_pair
+                .as_ref()
+                .filter(|outputs| !outputs.is_mirrored())
+                .and_then(|outputs| {
+                    outputs
+                        .workspaces()
+                        .into_iter()
+                        .find(|index| *index != source)
+                }),
         )
     }
     pub(crate) fn workspace_occupied(&self, index: usize) -> bool {

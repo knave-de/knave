@@ -62,6 +62,7 @@ fn log_slow_total(path: &'static str, started: Option<Instant>, elements: usize)
 smithay::backend::renderer::element::render_elements! {
     pub OverviewRenderElement<=GlesRenderer>;
     Night=smithay::backend::renderer::gles::element::TextureShaderElement,
+    Mirror=smithay::backend::renderer::element::texture::TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>,
     Cursor=CursorRenderElement,
     Overlay=smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<GlesRenderer>,
     ClippedOverlay=CropRenderElement<smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<GlesRenderer>>,
@@ -203,7 +204,7 @@ pub fn elements(
             renderer,
             &output,
             Point::from((0, 0)),
-            state.output_pair.is_some(),
+            state.outputs_extended(),
         )?);
     } else {
         let mut effects = std::mem::take(&mut state.appearance_renderer);

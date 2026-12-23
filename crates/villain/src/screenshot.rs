@@ -316,6 +316,13 @@ fn freeze_outputs(
     let outputs: Vec<_> = state
         .space
         .outputs()
+        .filter(|output| {
+            !state.outputs_mirrored()
+                || state
+                    .output_pair
+                    .as_ref()
+                    .is_some_and(|pair| **output == pair.primary)
+        })
         .filter_map(|output| {
             let geometry = state.space.output_geometry(output)?;
             area.is_none_or(|area| area.overlaps(geometry))

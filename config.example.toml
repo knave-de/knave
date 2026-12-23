@@ -60,6 +60,11 @@ skip_empty = false
 [compositor.titlebar]
 enabled = true
 
+# Mirror the primary output onto the secondary output.
+# Live-reloadable via `knave reload`.
+[compositor.output]
+mirror = false
+
 [compositor.keyboard]
 # Example: layout = "us,de", variant = ",nodeadkeys", options = "grp:alt_shift_toggle"
 layout = ""

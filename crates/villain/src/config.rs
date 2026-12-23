@@ -46,6 +46,7 @@ pub struct RuntimeConfig {
     pub workspace: knave_config::CompositorWorkspaceConfig,
     pub appearance: knave_config::WindowAppearance,
     pub titlebar: knave_config::TitlebarConfig,
+    pub output: knave_config::OutputConfig,
     pub(crate) theme_focused_shadows: Vec<knave_config::appearance::Shadow>,
     pub(crate) theme_focused_outline: Option<knave_config::appearance::EdgeColors>,
     pub(crate) decoration_palette: crate::appearance::palette::DecorationPalette,
@@ -253,6 +254,7 @@ impl RuntimeConfig {
             workspace: compositor.workspace,
             appearance,
             titlebar: compositor.titlebar,
+            output: compositor.output,
             theme_focused_shadows,
             theme_focused_outline,
             decoration_palette: crate::appearance::palette::DecorationPalette::load(
@@ -697,6 +699,29 @@ scroll_method = "two_finger"
         fs::write(&path, "[compositor.titlebar]\nenabled = true\n").unwrap();
         let enabled = disabled.reload().unwrap();
         assert!(enabled.titlebar.enabled);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn output_mirror_policy_is_projected_and_reloaded() {
+        let directory =
+            std::env::temp_dir().join(format!("villain-output-mirror-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.toml");
+        fs::write(&path, "[compositor]\nmodkey = \"Super\"\n").unwrap();
+
+        let default_config = RuntimeConfig::load_from(path.clone()).unwrap();
+        assert!(!default_config.output.mirror);
+
+        fs::write(&path, "[compositor.output]\nmirror = true\n").unwrap();
+        let enabled = default_config.reload().unwrap();
+        assert!(enabled.output.mirror);
+
+        fs::write(&path, "[compositor.output]\nmirror = false\n").unwrap();
+        let disabled = enabled.reload().unwrap();
+        assert!(!disabled.output.mirror);
 
         fs::remove_dir_all(directory).unwrap();
     }

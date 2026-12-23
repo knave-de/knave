@@ -280,7 +280,7 @@ impl Villain {
     }
 
     pub(crate) fn overview_geometry(&self) -> Rectangle<i32, Logical> {
-        if self.output_pair.is_some()
+        if self.outputs_extended()
             && let Some(geometry) = self
                 .overview_output()
                 .and_then(|output| self.space.output_geometry(output))
@@ -298,12 +298,16 @@ impl Villain {
     }
 
     pub(crate) fn place_overview_on_focused_output(&mut self) {
-        if self.output_pair.is_none() {
+        if !self.outputs_extended() {
             return;
         }
         let Some(output) = self.output_for_workspace(self.active_workspace).cloned() else {
             return;
         };
+        self.place_overview_on_output(output);
+    }
+
+    pub(crate) fn place_overview_on_output(&mut self, output: Output) {
         let Some(entry) = self
             .shell_surfaces
             .iter_mut()
@@ -371,6 +375,11 @@ impl Villain {
         for kind in [Layer::Overlay, Layer::Top] {
             if let Some(entry) = self.shell_surfaces.iter().rev().find(|e| {
                 e.mapped
+                    && (!self.outputs_mirrored()
+                        || self
+                            .output_pair
+                            .as_ref()
+                            .is_some_and(|pair| e.output == pair.primary))
                     && self.layer_surface_visible(e.layer.wl_surface())
                     && e.layer.layer() == kind
                     && e.layer.cached_state().keyboard_interactivity
@@ -404,7 +413,15 @@ impl Villain {
                 let Some(output_geometry) = self.space.output_geometry(output) else {
                     continue;
                 };
-                if self.output_pair.is_some() && !output_geometry.to_f64().contains(location) {
+                if self.outputs_mirrored()
+                    && self
+                        .output_pair
+                        .as_ref()
+                        .is_some_and(|pair| *output != pair.primary)
+                {
+                    continue;
+                }
+                if self.outputs_extended() && !output_geometry.to_f64().contains(location) {
                     continue;
                 }
                 let map = layer_map_for_output(output);

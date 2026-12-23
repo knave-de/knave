@@ -587,17 +587,18 @@ impl Villain {
         self.release_pointer_buttons();
 
         if self.has_external_output() {
-            if let Some((external_output, external_workspace)) =
-                self.output_pair.as_ref().and_then(|pair| {
-                    let workspaces = pair.workspaces();
-                    [
-                        (&pair.primary, workspaces[0]),
-                        (&pair.secondary, workspaces[1]),
-                    ]
-                    .into_iter()
-                    .find(|(output, _)| !self.is_internal_output(output))
-                    .map(|(output, workspace)| (output.clone(), workspace))
-                })
+            if self.outputs_extended()
+                && let Some((external_output, external_workspace)) =
+                    self.output_pair.as_ref().and_then(|pair| {
+                        let workspaces = pair.workspaces();
+                        [
+                            (&pair.primary, workspaces[0]),
+                            (&pair.secondary, workspaces[1]),
+                        ]
+                        .into_iter()
+                        .find(|(output, _)| !self.is_internal_output(output))
+                        .map(|(output, workspace)| (output.clone(), workspace))
+                    })
             {
                 if self
                     .output_for_workspace(self.active_workspace)
