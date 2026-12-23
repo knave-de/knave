@@ -45,6 +45,57 @@ fn internal_dispatch_rejects_malformed_modes_without_starting_a_desktop() {
 }
 
 #[test]
+fn checks_reject_configuration_the_compositor_cannot_load() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    let check = |command: &str| {
+        knave()
+            .args([command, "check"])
+            .env("KNAVE_CONFIG", &path)
+            .output()
+            .unwrap()
+    };
+    let bind = |keys: &str, dispatch: &str, args: &str| {
+        format!("[[compositor.bind]]\nkeys = '{keys}'\ndispatch = '{dispatch}'\nargs = {args}\n")
+    };
+    for (source, expected) in [
+        (bind("MOD+\\", "close", "[]"), "unknown key name"),
+        (bind("MOD+B", "workspace", "['']"), "must be a number"),
+        (bind("MOD+B", "missing", "[]"), "unknown dispatch"),
+        ("[compositor]\nmodkey = 'Hyper'\n".into(), "modkey"),
+        (
+            "[compositor]\nenvironment_file = 'missing'\n".into(),
+            "could not read",
+        ),
+        (
+            "[compositor.keyboard]\nlayout = 'no-such-layout'\n".into(),
+            "invalid keyboard map",
+        ),
+        ("[shell.bar]\nheight = 9000\n".into(), "shell.bar.height"),
+    ] {
+        std::fs::write(&path, &source).unwrap();
+        for command in ["config", "session"] {
+            let output = check(command);
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{command} accepted {source}");
+            assert!(error.contains(expected), "{source}: {error}");
+        }
+    }
+
+    std::fs::write(&path, bind("MOD+backslash", "workspace", "['2']")).unwrap();
+    for command in ["config", "session"] {
+        let output = check(command);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    std::fs::write(directory.path().join("environment"), "NOT VALID=1\n").unwrap();
+    assert!(!check("config").status.success());
+}
+
+#[test]
 fn public_control_commands_adapt_to_private_transport() {
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("desktop.sock");

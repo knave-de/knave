@@ -167,6 +167,13 @@ impl RuntimeConfig {
         )
     }
 
+    /// Validate everything a compositor start or reload needs, without the
+    /// last-good recovery that startup applies to an invalid document.
+    pub(crate) fn check(document: ConfigDocument) -> Result<(), ConfigError> {
+        let config = Self::from_document(document)?;
+        check_keymap(&config.keyboard)
+    }
+
     pub fn reload(&self) -> Result<Self, ConfigError> {
         Self::load_from(self.path.clone())
     }
@@ -269,6 +276,30 @@ impl RuntimeConfig {
             path,
         })
     }
+}
+
+fn check_keymap(keyboard: &knave_config::KeyboardConfig) -> Result<(), ConfigError> {
+    use smithay::input::keyboard::xkb;
+
+    let mut context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    // The returned error replaces libxkbcommon's multi-line stderr report.
+    context.set_log_level(xkb::LogLevel::Critical);
+    xkb::Keymap::new_from_names(
+        &context,
+        "",
+        "",
+        &keyboard.layout,
+        &keyboard.variant,
+        (!keyboard.options.is_empty()).then(|| keyboard.options.clone()),
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )
+    .map(|_| ())
+    .ok_or_else(|| {
+        ConfigError(format!(
+            "invalid keyboard map: layout {:?}, variant {:?}, options {:?}",
+            keyboard.layout, keyboard.variant, keyboard.options
+        ))
+    })
 }
 
 fn has_appearance_override(source: &toml::Value, profile: &str, field: &str) -> bool {

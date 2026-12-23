@@ -11,10 +11,10 @@ The `knave` binary owns configuration and session operations:
 | --- | --- |
 | `knave version` | Print the Knave package version. |
 | `knave session start` | Load the canonical configuration and supervise Villain and configured Shell roles. |
-| `knave session check` | Validate the canonical configuration and report its backend and component binaries. |
+| `knave session check` | Run the same validation as `knave config check` and report its backend and component binaries. |
 | `knave config path` | Print the resolved configuration path. |
 | `knave config init` | Create a user override file, or a default configuration when `KNAVE_CONFIG` is set. Fail if the target already exists. |
-| `knave config check` | Parse and validate the configuration without writing it. |
+| `knave config check` | Validate the configuration without writing it, including everything a compositor start or reload needs: shortcuts, theme, keyboard map and environment file. |
 | `knave config print` | Print the preserved editable TOML document. |
 | `knave update --check` | Print the installed and the newest published release of the installed channel. Exits 0 whether or not an update exists, non-zero only if it cannot find out. |
 | `knave update` | Check, and if a newer release exists run the installer in the terminal, showing its output. A system install asks for authorization through `pkexec`. |
