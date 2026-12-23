@@ -11,9 +11,11 @@ if ! [[ $tag =~ ^v[0-9A-Za-z][0-9A-Za-z._-]*$ ]]; then
     printf 'invalid release tag: %s\n' "$tag" >&2
     exit 2
 fi
-# The coordinated nightly (.github/workflows/nightly.yml) names the archive
-# after its own version but records tag=nightly in BUILDINFO. Unset means an
-# ordinary release, where BUILDINFO mirrors <tag> and the package version.
+# The coordinated nightly (.github/workflows/nightly.yml) passes the dated
+# prerelease version and tag explicitly so BUILDINFO matches the published
+# release even when Cargo.toml still holds the previous stable version. Unset
+# means an ordinary release, where BUILDINFO mirrors <tag> and the package
+# version.
 for var in KNAVE_RELEASE_VERSION KNAVE_RELEASE_TAG; do
     if [[ -v $var && ! ${!var} =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
         printf '%s is not a valid BUILDINFO value: %q\n' "$var" "${!var}" >&2

@@ -1,9 +1,11 @@
 name: Nightly
 
 # One coordinated nightly for the whole desktop: knave and every component
-# built against the same knave commit, published as the rolling `nightly`
-# prerelease that the website installer consumes. Only runs on master publish;
-# other refs build and assemble the set but never touch the release.
+# built against the same knave commit, published as a permanent dated
+# prerelease (`vX.Y.Z-nightly.YYYYMMDD.N`) with no pruning. The floating
+# `nightly` release keeps only `nightly.toml` as a pointer so the installer and
+# installed binaries can discover the latest dated prerelease. Only runs on
+# master publish; other refs build and assemble the set without publishing.
 on:
   schedule:
     - cron: "0 */6 * * *"
@@ -39,7 +41,9 @@ jobs:
       plan: ${{ steps.plan.outputs.plan }}
       consumers: ${{ steps.plan.outputs.consumers }}
       knave_sha: ${{ steps.plan.outputs.knave_sha }}
+      knave_cargo_version: ${{ steps.plan.outputs.knave_cargo_version }}
       knave_version: ${{ steps.plan.outputs.knave_version }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
       knave_core: ${{ steps.plan.outputs.knave_core }}
     steps:
       - uses: actions/checkout@v4
@@ -76,7 +80,9 @@ jobs:
             echo "plan=$(jq -c . plan.json)"
             echo "consumers=$(jq -c .consumers plan.json)"
             echo "knave_sha=$(jq -r .components.knave.commit plan.json)"
+            echo "knave_cargo_version=$(jq -r .components.knave.cargo_version plan.json)"
             echo "knave_version=$(jq -r .components.knave.version plan.json)"
+            echo "release_tag=$(jq -r .release_tag plan.json)"
             echo "knave_core=$(jq -r .knave_core plan.json)"
           } >> "$GITHUB_OUTPUT"
 
@@ -100,6 +106,8 @@ jobs:
             image: debian:13
     env:
       KNAVE_VERSION: ${{ needs.plan.outputs.knave_version }}
+      KNAVE_CARGO_VERSION: ${{ needs.plan.outputs.knave_cargo_version }}
+      RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
     steps:
       - name: Install build dependencies (arch)
         if: matrix.distro == 'arch'
@@ -155,8 +163,8 @@ jobs:
       - name: Verify embedded version string
         run: |
           set -euo pipefail
-          # The binary reports the crate version; only BUILDINFO is nightly.
-          expected="knave ${KNAVE_VERSION%%-nightly.*}"
+          # The binary reports the crate version; BUILDINFO carries the nightly version.
+          expected="knave ${KNAVE_CARGO_VERSION}"
           actual="$(./target/dist/knave version)"
           if [ "$actual" != "$expected" ]; then
             echo "Expected version '$expected', got '$actual'" >&2
@@ -166,14 +174,14 @@ jobs:
       - name: Package release archive
         env:
           KNAVE_RELEASE_VERSION: ${{ needs.plan.outputs.knave_version }}
-          KNAVE_RELEASE_TAG: nightly
-        run: bash scripts/package-release.sh "v${KNAVE_VERSION}" "${{ matrix.distro }}"
+          KNAVE_RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
+        run: bash scripts/package-release.sh "$RELEASE_TAG" "${{ matrix.distro }}"
 
       - name: Smoke-test the archive in this container
         env:
           KNAVE_RELEASE_VERSION: ${{ needs.plan.outputs.knave_version }}
-          KNAVE_RELEASE_TAG: nightly
-        run: bash scripts/test-release-package.sh "v${KNAVE_VERSION}"
+          KNAVE_RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
+        run: bash scripts/test-release-package.sh "$RELEASE_TAG"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -273,7 +281,7 @@ jobs:
         working-directory: src
         env:
           KNAVE_RELEASE_VERSION: ${{ matrix.version }}
-          KNAVE_RELEASE_TAG: nightly
+          KNAVE_RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
           KNAVE_CORE: ${{ steps.pin.outputs.core }}
         run: bash scripts/package-release.sh "v${{ matrix.version }}"
 
@@ -297,6 +305,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       KNAVE_SHA: ${{ needs.plan.outputs.knave_sha }}
       KNAVE_VERSION: ${{ needs.plan.outputs.knave_version }}
+      RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
       # Never publish from other refs, pull requests or dry runs.
       PUBLISH: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && !inputs.dry_run }}
     steps:
@@ -332,13 +341,28 @@ jobs:
             set/body.md
           retention-days: 7
 
-      - name: Publish the nightly release
+      - name: Publish the dated nightly release and update pointer
         if: env.PUBLISH == 'true'
         run: |
           set -euo pipefail
           cd set
-          # The tag moves first; the previous assets stay valid until the
-          # manifest is replaced.
+          tarballs=(*.tar.gz)
+
+          # Publish the permanent dated prerelease first so the pointer never
+          # references missing assets. Previous dated prereleases are kept.
+          gh release create "$RELEASE_TAG" \
+            --prerelease \
+            --latest=false \
+            --target "$KNAVE_SHA" \
+            --title "Knave nightly ${KNAVE_VERSION}" \
+            --notes-file body.md \
+            "${tarballs[@]}" \
+            SHA256SUMS.txt \
+            nightly.toml
+
+          # Move the floating `nightly` pointer tag and store only nightly.toml
+          # so the installer and installed binaries keep a stable lookup URL
+          # without duplicating tarballs.
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" >/dev/null 2>&1; then
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" \
               -f sha="$KNAVE_SHA" -F force=true >/dev/null
@@ -346,27 +370,26 @@ jobs:
             gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
               -f ref=refs/tags/nightly -f sha="$KNAVE_SHA" >/dev/null
           fi
-          # A first release stays a draft until complete so the installer
-          # never sees a half-uploaded set.
           if ! gh release view nightly >/dev/null 2>&1; then
             gh release create nightly --verify-tag --draft --prerelease \
-              --title "Knave nightly" --notes "Publishing."
+              --title "Knave nightly pointer" --notes "Publishing."
           fi
 
-          tarballs=(*.tar.gz)
-          gh release upload nightly "${tarballs[@]}" --clobber
-          gh release upload nightly SHA256SUMS.txt --clobber
           gh release upload nightly nightly.toml --clobber
-
-          keep="$(printf '%s\n' "${tarballs[@]}" SHA256SUMS.txt nightly.toml)"
           gh release view nightly --json assets --jq '.assets[].name' |
             while read -r asset; do
-              if ! grep -qxF -- "$asset" <<<"$keep"; then
+              if [ "$asset" != "nightly.toml" ]; then
                 gh release delete-asset nightly "$asset" --yes
               fi
             done
 
-          # The notes record the commits the skip check compares against, so
-          # they are written last: a failed publish is retried by the next run.
+          # Keep the commit list in the pointer body so scheduled runs can skip
+          # when nothing moved; write it last so a failed publish is retried.
+          {
+            printf 'Pointer to the latest dated nightly prerelease: [%s](https://github.com/%s/releases/tag/%s).\n\n' \
+              "$RELEASE_TAG" "$GITHUB_REPOSITORY" "$RELEASE_TAG"
+            cat body.md
+          } > pointer-body.md
           gh release edit nightly --draft=false --prerelease --latest=false \
-            --title "Knave nightly ${KNAVE_VERSION}" --notes-file body.md
+            --title "Knave nightly pointer (${KNAVE_VERSION})" \
+            --notes-file pointer-body.md
