@@ -57,6 +57,10 @@ If multiple sessions are live, set `WAYLAND_DISPLAY` or `KNAVE_SOCKET` to select
 | `knave dispatch restore-minimized` | Restore the most recently minimized window. |
 | `knave dispatch screenshot <region\|output\|window> <save\|clipboard>` | Capture a region, focused output or focused window. |
 | `knave dispatch move-to-workspace <1-10>` | Move the focused window to a workspace. |
+| `knave dispatch move-to-next-monitor` | Move the focused window to the next enabled monitor and follow focus. |
+| `knave dispatch move-to-previous-monitor` | Move the focused window to the previous enabled monitor and follow focus. |
+| `knave dispatch focus-next-monitor` | Focus the next enabled monitor and move the cursor onto it. |
+| `knave dispatch focus-previous-monitor` | Focus the previous enabled monitor and move the cursor onto it. |
 | `knave dispatch resize-master <delta>` | Adjust the master width by -80 to -1 or 1 to 80 percentage points. |
 | `knave dispatch toggle-overview` | Toggle Overview. |
 | `knave dispatch previous-workspace` | Visit the previous workspace. |

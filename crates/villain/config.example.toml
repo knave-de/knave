@@ -21,6 +21,20 @@ switch_to_new_window_workspace = true
 # MOD+SHIFT+1..9 sends the focused window (and its dialogs) to that workspace.
 # MOD+SHIFT+0 sends it to workspace 10; focus stays on the source workspace.
 # Override with dispatch = "move-to-workspace" and args = ["2"].
+#
+# Monitor focus/move dispatches are unbound by default:
+# [[compositor.bind]]
+# keys = "MOD+BACKSLASH"
+# dispatch = "focus-next-monitor"
+# [[compositor.bind]]
+# keys = "MOD+SLASH"
+# dispatch = "focus-previous-monitor"
+# [[compositor.bind]]
+# keys = "MOD+SHIFT+BACKSLASH"
+# dispatch = "move-to-next-monitor"
+# [[compositor.bind]]
+# keys = "MOD+SHIFT+SLASH"
+# dispatch = "move-to-previous-monitor"
 
 # Workspace switches slide windows and wallpaper for 160 ms with cubic ease-out
 # unless [portal] reduced_motion = true is set, in which case switches and swipes

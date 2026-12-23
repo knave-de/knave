@@ -653,6 +653,12 @@ fn parse_dispatch(spec: &BindSpec) -> Result<Dispatch, String> {
         "previous-workspace" if spec.args.is_empty() => Ok(Dispatch::PreviousWorkspace),
         "last-workspace" if spec.args.is_empty() => Ok(Dispatch::LastWorkspace),
         "next-workspace" if spec.args.is_empty() => Ok(Dispatch::NextWorkspace),
+        "move-to-next-monitor" if spec.args.is_empty() => Ok(Dispatch::MoveFocusedToNextMonitor),
+        "move-to-previous-monitor" if spec.args.is_empty() => {
+            Ok(Dispatch::MoveFocusedToPreviousMonitor)
+        }
+        "focus-next-monitor" if spec.args.is_empty() => Ok(Dispatch::FocusNextMonitor),
+        "focus-previous-monitor" if spec.args.is_empty() => Ok(Dispatch::FocusPreviousMonitor),
         "focus-next" | "focus-previous" if spec.args.is_empty() => {
             Ok(Dispatch::FocusCycle(match spec.dispatch.as_str() {
                 "focus-next" => FocusCycleStep::Next,
@@ -695,13 +701,33 @@ fn parse_dispatch(spec: &BindSpec) -> Result<Dispatch, String> {
                 Dispatch::FocusWorkspace(workspace)
             })
         }
-        "toggle-floating" | "maximize" | "unmaximize" | "toggle-maximize" | "close"
-        | "minimize" | "restore-minimized" | "previous-workspace" | "last-workspace"
-        | "next-workspace" | "lock" | "quit" | "toggle-overview" | "focus-next"
-        | "focus-previous" | "focus-left" | "focus-right" | "focus-up" | "focus-down"
-        | "move-left" | "move-right" | "move-up" | "move-down" => {
-            Err("dispatch does not accept arguments".into())
-        }
+        "toggle-floating"
+        | "maximize"
+        | "unmaximize"
+        | "toggle-maximize"
+        | "close"
+        | "minimize"
+        | "restore-minimized"
+        | "previous-workspace"
+        | "last-workspace"
+        | "next-workspace"
+        | "move-to-next-monitor"
+        | "move-to-previous-monitor"
+        | "focus-next-monitor"
+        | "focus-previous-monitor"
+        | "lock"
+        | "quit"
+        | "toggle-overview"
+        | "focus-next"
+        | "focus-previous"
+        | "focus-left"
+        | "focus-right"
+        | "focus-up"
+        | "focus-down"
+        | "move-left"
+        | "move-right"
+        | "move-up"
+        | "move-down" => Err("dispatch does not accept arguments".into()),
         "exec" => Err("exec requires a program in args".into()),
         "workspace" | "move-to-workspace" => {
             Err(format!("{} requires exactly one argument", spec.dispatch))
@@ -1522,6 +1548,71 @@ mod tests {
             Some(Dispatch::Spawn(argv.map(str::to_owned).to_vec()))
         );
     }
+    #[test]
+    fn monitor_move_bindings_parse_without_defaults() {
+        let defaults = KeybindRegistry::defaults("Super").unwrap();
+        assert!(defaults.bindings.iter().all(|binding| !matches!(
+            binding.dispatch,
+            Dispatch::MoveFocusedToNextMonitor
+                | Dispatch::MoveFocusedToPreviousMonitor
+                | Dispatch::FocusNextMonitor
+                | Dispatch::FocusPreviousMonitor
+        )));
+
+        let registry = KeybindRegistry::with_overrides(
+            "Super",
+            &[
+                spec("MOD+SHIFT+BACKSLASH", "move-to-next-monitor", &[]),
+                spec("MOD+SHIFT+SLASH", "move-to-previous-monitor", &[]),
+                spec("MOD+BACKSLASH", "focus-next-monitor", &[]),
+                spec("MOD+SLASH", "focus-previous-monitor", &[]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            registry.find(
+                &[Keysym::new(keysyms::KEY_backslash)],
+                false,
+                false,
+                true,
+                true
+            ),
+            Some(Dispatch::MoveFocusedToNextMonitor)
+        );
+        assert_eq!(
+            registry.find(&[Keysym::new(keysyms::KEY_slash)], false, false, true, true),
+            Some(Dispatch::MoveFocusedToPreviousMonitor)
+        );
+        assert_eq!(
+            registry.find(
+                &[Keysym::new(keysyms::KEY_backslash)],
+                false,
+                false,
+                false,
+                true
+            ),
+            Some(Dispatch::FocusNextMonitor)
+        );
+        assert_eq!(
+            registry.find(
+                &[Keysym::new(keysyms::KEY_slash)],
+                false,
+                false,
+                false,
+                true
+            ),
+            Some(Dispatch::FocusPreviousMonitor)
+        );
+        assert!(
+            parse_dispatch(&spec("MOD+SHIFT+BACKSLASH", "move-to-next-monitor", &["1"])).is_err()
+        );
+        assert!(
+            parse_dispatch(&spec("MOD+SHIFT+SLASH", "move-to-previous-monitor", &["1"])).is_err()
+        );
+        assert!(parse_dispatch(&spec("MOD+BACKSLASH", "focus-next-monitor", &["1"])).is_err());
+        assert!(parse_dispatch(&spec("MOD+SLASH", "focus-previous-monitor", &["1"])).is_err());
+    }
+
     #[test]
     fn reload_binding_parses_and_rejects_arguments() {
         assert_eq!(

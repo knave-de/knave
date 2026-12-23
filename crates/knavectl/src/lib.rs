@@ -22,6 +22,10 @@ fn usage() -> &'static str {
   knave dispatch restore-minimized
   knave dispatch screenshot <region|output|window> <save|clipboard>
   knave dispatch move-to-workspace <1-10>
+  knave dispatch move-to-next-monitor
+  knave dispatch move-to-previous-monitor
+  knave dispatch focus-next-monitor
+  knave dispatch focus-previous-monitor
   knave dispatch resize-master <delta>
   knave dispatch toggle-overview
   knave dispatch previous-workspace
@@ -162,6 +166,28 @@ fn parse_request(mut args: impl Iterator<Item = String>) -> Result<DesktopReques
             Some("next-workspace") => {
                 ensure_no_args(&mut args, "dispatch next-workspace")?;
                 Ok(DesktopRequest::Dispatch(DesktopCommand::NextWorkspace))
+            }
+            Some("move-to-next-monitor") => {
+                ensure_no_args(&mut args, "dispatch move-to-next-monitor")?;
+                Ok(DesktopRequest::Dispatch(
+                    DesktopCommand::MoveFocusedToNextMonitor,
+                ))
+            }
+            Some("move-to-previous-monitor") => {
+                ensure_no_args(&mut args, "dispatch move-to-previous-monitor")?;
+                Ok(DesktopRequest::Dispatch(
+                    DesktopCommand::MoveFocusedToPreviousMonitor,
+                ))
+            }
+            Some("focus-next-monitor") => {
+                ensure_no_args(&mut args, "dispatch focus-next-monitor")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::FocusNextMonitor))
+            }
+            Some("focus-previous-monitor") => {
+                ensure_no_args(&mut args, "dispatch focus-previous-monitor")?;
+                Ok(DesktopRequest::Dispatch(
+                    DesktopCommand::FocusPreviousMonitor,
+                ))
             }
             Some("last-workspace") => {
                 ensure_no_args(&mut args, "dispatch last-workspace")?;
@@ -558,6 +584,19 @@ mod tests {
             ("toggle-overview", DesktopCommand::ToggleOverview),
             ("previous-workspace", DesktopCommand::PreviousWorkspace),
             ("next-workspace", DesktopCommand::NextWorkspace),
+            (
+                "move-to-next-monitor",
+                DesktopCommand::MoveFocusedToNextMonitor,
+            ),
+            (
+                "move-to-previous-monitor",
+                DesktopCommand::MoveFocusedToPreviousMonitor,
+            ),
+            ("focus-next-monitor", DesktopCommand::FocusNextMonitor),
+            (
+                "focus-previous-monitor",
+                DesktopCommand::FocusPreviousMonitor,
+            ),
             ("last-workspace", DesktopCommand::LastWorkspace),
             ("reset-master", DesktopCommand::ResetMaster),
             (

@@ -1515,12 +1515,41 @@ impl Villain {
         self.move_active_window_to_workspace(id, target)
     }
 
+    pub(crate) fn move_focused_to_monitor(
+        &mut self,
+        next: bool,
+    ) -> Result<(), crate::dispatch::DispatchError> {
+        let Some(focused) = self.focused_window() else {
+            return Err(crate::dispatch::DispatchError::NoFocusedWindow);
+        };
+        let Some(id) = self.window_id(&focused) else {
+            return Err(crate::dispatch::DispatchError::NoFocusedWindow);
+        };
+        let Some(target) = self.adjacent_monitor_workspace(next) else {
+            return Ok(());
+        };
+        self.move_active_window_to_workspace_inner(id, target, true)
+            .then_some(())
+            .ok_or(crate::dispatch::DispatchError::Interaction(
+                "window could not be moved",
+            ))
+    }
+
     /// Move an active-workspace window and its transient family together so
     /// parent hints cannot pull dialogs back. Shared by keyboard and Overview.
     pub(crate) fn move_active_window_to_workspace(
         &mut self,
         window: WindowId,
         target: usize,
+    ) -> bool {
+        self.move_active_window_to_workspace_inner(window, target, false)
+    }
+
+    fn move_active_window_to_workspace_inner(
+        &mut self,
+        window: WindowId,
+        target: usize,
+        follow: bool,
     ) -> bool {
         let source = self.active_workspace;
         if !self.workspaces[source]
@@ -1604,9 +1633,38 @@ impl Villain {
         if maximized.is_some() {
             destination.maximized = maximized;
         }
+        if follow {
+            if self.overview_visible {
+                self.set_overview_visible(false);
+            }
+            for entry in &self.workspaces[source].windows {
+                Self::set_activated(&entry.window, false);
+            }
+            self.active_workspace = target;
+            // Clear an existing overlay on the destination output if it hides the moved window.
+            if !self.window_is_visible(target, window) {
+                if self.workspaces[target].fullscreen != Some(window) {
+                    self.workspaces[target].fullscreen = None;
+                }
+                if !self.window_is_visible(target, window)
+                    && self.workspaces[target].maximized != Some(window)
+                {
+                    self.workspaces[target].maximized = None;
+                }
+            }
+        }
         self.trim_dynamic_workspaces();
         self.configure_workspace(target);
         self.relayout_active_workspace();
+        if follow
+            && let Some(moved_window) = self.workspaces[target]
+                .windows
+                .iter()
+                .find(|entry| entry.id == window)
+                .map(|entry| entry.window.clone())
+        {
+            self.focus_managed_window(&moved_window);
+        }
         true
     }
 
