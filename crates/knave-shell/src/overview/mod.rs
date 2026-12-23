@@ -35,7 +35,7 @@ struct PaneGeometry {
     card: ElementId,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Target {
     Workspace(WorkspaceId),
     EnterWorkspace(WorkspaceId),
@@ -46,6 +46,7 @@ enum Target {
     AllApps,
     Page(bool),
     DockWindow(WindowId),
+    DockApp { app_id: String, pin: bool },
     DockPage(bool),
     WorkspaceStripPage(bool),
 }
@@ -84,6 +85,9 @@ pub struct Overview {
     scene: Scene,
     display: DisplayList,
     targets: HashMap<ElementId, Target>,
+    dock_hit_regions: Vec<(knave_ui::Rect, String)>,
+    dock_context: Option<(String, [f32; 2])>,
+    dock_context_menu_bounds: Option<knave_ui::Rect>,
     window_ids: HashMap<WindowId, ElementId>,
     next_id: u64,
     query: TextEdit,
@@ -185,6 +189,9 @@ impl Overview {
             workspace: None,
             scene,
             targets: HashMap::new(),
+            dock_hit_regions: Vec::new(),
+            dock_context: None,
+            dock_context_menu_bounds: None,
             window_ids: HashMap::new(),
             next_id: 100_000,
             query: TextEdit::new("").expect("empty text"),
@@ -327,7 +334,7 @@ impl Overview {
         if self.pending {
             return;
         }
-        match self.targets.get(&id).copied() {
+        match self.targets.get(&id).cloned() {
             Some(Target::Workspace(ws)) => self.browse(ws),
             Some(Target::WorkspaceStripPage(next)) => self.page_workspace_strip(next),
             Some(Target::EnterWorkspace(ws)) => {
@@ -393,6 +400,33 @@ impl Overview {
                         DesktopCommand::FocusWindow { window: id }
                     });
                 }
+            }
+            Some(Target::DockApp { app_id, pin }) => {
+                let mut document = match knave_config::ConfigDocument::at_default_path() {
+                    Ok(document) => document,
+                    Err(error) => {
+                        self.error = Some(error.to_string());
+                        self.dirty = true;
+                        return;
+                    }
+                };
+                let mut config = document.config().clone();
+                let existing = config.shell.pinned_apps.iter().position(|item| {
+                    view::desktop_id_key(item) == view::desktop_id_key(&app_id)
+                        || matches!(&self.apps, Apps::Ready(catalog) if view::catalog_index(catalog, item)
+                            .and_then(|index| catalog.get(index))
+                            .is_some_and(|app| view::desktop_id_key(&app.id) == view::desktop_id_key(&app_id)))
+                });
+                if pin && existing.is_none() {
+                    config.shell.pinned_apps.push(app_id);
+                } else if !pin && let Some(index) = existing {
+                    config.shell.pinned_apps.remove(index);
+                }
+                match document.write(config) {
+                    Ok(()) => self.pinned_apps = document.config().shell.pinned_apps.clone(),
+                    Err(error) => self.error = Some(error.to_string()),
+                }
+                self.dirty = true;
             }
             Some(Target::Page(next)) => {
                 let page = if self.query.text().is_empty() && !self.all_apps {
@@ -611,9 +645,9 @@ impl Overview {
     }
     fn rebuild(&mut self, text: &mut dyn TextMeasurer) {
         let focus = self.scene.focus();
-        let root = self.compose();
         let user_theme_css = self.scene.user_theme_stylesheet().to_owned();
         let policy = self.scene.theme_policy();
+        let root = self.compose_with_context_menu(Some((text, policy, &user_theme_css)));
         match Scene::new(root) {
             Ok(mut scene) => {
                 if let Err(error) = scene.set_theme_policy_stylesheets(
@@ -982,6 +1016,14 @@ impl Application for Overview {
         if self.window_drag_input(&event) {
             return;
         }
+        if let Input::ContextMenu(point) = &event {
+            self.dock_context = self
+                .dock_hit_regions
+                .iter()
+                .find(|(rect, _)| view::contains(*rect, *point))
+                .map(|(_, app)| (app.clone(), *point));
+            self.dirty = true;
+        }
         if let Input::Scroll { position, delta } = &event
             && self.query.text().is_empty()
             && self.scroll_workspace_grid(*position, *delta)
@@ -999,7 +1041,17 @@ impl Application for Overview {
                 self.pointer = None;
                 self.background_pressed = false;
             }
-            Input::PointerDown(p) => self.background_pressed = self.is_background(*p),
+            Input::PointerDown(p) => {
+                if !self
+                    .dock_context_menu_bounds
+                    .is_some_and(|rect| view::contains(rect, *p))
+                {
+                    if self.dock_context.take().is_some() {
+                        self.dirty = true;
+                    }
+                }
+                self.background_pressed = self.is_background(*p);
+            }
             Input::PointerUp(p) => {
                 if self.background_pressed && self.is_background(*p) {
                     if self.query.text().is_empty() {
@@ -1016,6 +1068,9 @@ impl Application for Overview {
                 repeat,
                 modifiers,
             } => {
+                if self.dock_context.take().is_some() {
+                    self.dirty = true;
+                }
                 if *key == Key::Escape && !repeat {
                     self.dispatch(DesktopCommand::SetOverviewVisible { visible: false });
                     return;
@@ -1071,6 +1126,7 @@ impl Application for Overview {
         self.sync_query();
         match result.action {
             Some(Action::Activated(id)) => self.activate(id),
+            Some(Action::Selected(owner, 1)) => self.activate(owner),
             Some(Action::Copy(value) | Action::Cut { copied: value, .. }) => {
                 if !self.pending {
                     self.request = Some(HostRequest::Copy(value));

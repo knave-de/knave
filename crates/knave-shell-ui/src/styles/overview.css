@@ -6,6 +6,25 @@
     border-radius: 12px;
     box-shadow: var(--shadow-overview);
 }
+.overview-dock-context-menu {
+    --overview-dock-menu-alignment: right;
+    background-color: var(--surface-menu);
+    border: 1px solid var(--edge-control);
+    border-radius: 8px;
+    box-shadow: var(--shadow-overview);
+    text-align: var(--overview-dock-menu-alignment);
+}
+button.overview-dock-context-action {
+    background-color: transparent;
+    border: 0px solid transparent;
+    border-radius: 7px;
+    padding: 0px 8px;
+    text-align: var(--overview-dock-menu-alignment);
+}
+button.overview-dock-context-action:hover,
+button.overview-dock-context-action:focus {
+    background-color: var(--surface-selected);
+}
 button.overview-dock-app {
     background-color: transparent;
     border: 1px solid transparent;

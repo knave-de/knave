@@ -2498,7 +2498,7 @@ impl PointerHandler for Runtime {
                     PointerEventKind::Press { button, .. } if *button == BTN_LEFT => {
                         Some(Input::PointerDown(p))
                     }
-                    PointerEventKind::Press { button, .. } if *button == 0x111 => {
+                    PointerEventKind::Press { button, .. } if matches!(*button, 0x111 | 3) => {
                         Some(Input::ContextMenu(p))
                     }
                     PointerEventKind::Release { button, .. } if *button == BTN_LEFT => {

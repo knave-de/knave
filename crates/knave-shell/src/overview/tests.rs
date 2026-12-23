@@ -2218,3 +2218,59 @@ fn window_controls_and_pending_actions_do_not_start_a_drag() {
     app.input(Input::PointerMove([start[0] + 30.0, start[1]]));
     assert!(app.active_drag().is_none());
 }
+
+#[test]
+fn dock_context_menu_fits_the_action_label() {
+    for pinned in [false, true] {
+        let mut app = dock_app();
+        if pinned {
+            app.pinned_apps = vec!["editor.desktop".into()];
+        } else {
+            app.pinned_apps.clear();
+        }
+        app.dirty = true;
+        app.frame([1200.0, 800.0], &mut Metrics);
+        let (rect, _) = *app
+            .dock_hit_regions
+            .iter()
+            .find(|(_, id)| id.eq_ignore_ascii_case("editor.desktop") || id == "Editor")
+            .expect("editor dock hit region");
+        let expected_label = if pinned {
+            "Unpin from the dock"
+        } else {
+            "Pin to the dock"
+        };
+        let point = [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0];
+        app.input(Input::ContextMenu(point));
+        let (text_bounds, style) = {
+            let display = app.frame([1200.0, 800.0], &mut Metrics);
+            display
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    knave_ui::DisplayCommand::Text {
+                        bounds,
+                        text,
+                        style,
+                        ..
+                    } if text == expected_label => Some((*bounds, style.clone())),
+                    _ => None,
+                })
+                .expect("context menu action text command")
+        };
+        let menu_bounds = app
+            .dock_context_menu_bounds
+            .expect("dock context menu bounds");
+        let measured_width = (expected_label.len() as f32 * 7.0).ceil();
+        assert_eq!(text_bounds.width, measured_width);
+        assert_eq!(text_bounds.x - menu_bounds.x, 9.0);
+        assert_eq!(
+            (menu_bounds.x + menu_bounds.width) - (text_bounds.x + text_bounds.width),
+            9.0
+        );
+        assert_eq!(menu_bounds.width, measured_width + 16.0 + 2.0);
+        assert!(text_bounds.height >= style.line_height);
+        assert_eq!(style.align, knave_ui::TextAlign::End);
+        assert!((menu_bounds.x + menu_bounds.width - (rect.x + rect.width)).abs() < 0.01);
+    }
+}
