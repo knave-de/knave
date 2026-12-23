@@ -331,6 +331,25 @@ fn replacement_preserves_pointer_press_and_does_not_activate_a_neighbor() {
     app.input(Input::PointerUp(point));
     assert_eq!(app.scene.capture(), None);
 }
+
+#[test]
+fn archived_notification_card_is_armed_for_default_action() {
+    let mut app = app(1);
+    let n = &mut app.state.notifications[0];
+    n.live = false;
+    n.actions.push(NotificationAction {
+        key: "default".into(),
+        label: "Open".into(),
+    });
+    app.frame([400.0, 800.0], &mut Metrics);
+
+    let bounds = app.scene.bounds(ElementId(view::card_id(1))).unwrap();
+    let point = [bounds.x + 8.0, bounds.y + 8.0];
+    app.input(Input::PointerDown(point));
+
+    assert_eq!(app.pressed_card, Some(1));
+}
+
 #[test]
 fn transient_is_not_in_center_or_badge() {
     let mut app = app(1);
