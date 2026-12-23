@@ -377,9 +377,9 @@ impl Villain {
                 e.mapped
                     && (!self.outputs_mirrored()
                         || self
-                            .output_pair
+                            .output_layout
                             .as_ref()
-                            .is_some_and(|pair| e.output == pair.primary))
+                            .is_some_and(|pair| &e.output == pair.primary()))
                     && self.layer_surface_visible(e.layer.wl_surface())
                     && e.layer.layer() == kind
                     && e.layer.cached_state().keyboard_interactivity
@@ -415,9 +415,9 @@ impl Villain {
                 };
                 if self.outputs_mirrored()
                     && self
-                        .output_pair
+                        .output_layout
                         .as_ref()
-                        .is_some_and(|pair| *output != pair.primary)
+                        .is_some_and(|pair| output != pair.primary())
                 {
                     continue;
                 }

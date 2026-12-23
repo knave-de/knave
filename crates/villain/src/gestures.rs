@@ -736,7 +736,7 @@ mod tests {
         let primary = make_output("left", (1280, 800), (0, 0));
         let secondary = make_output("right", (960, 600), (1280, 0));
         state.output_size = (1280, 800).into();
-        state.output_pair = Some(crate::output_pair::OutputPair::new(
+        state.output_layout = Some(crate::output_layout::OutputLayout::new(
             primary.clone(),
             secondary.clone(),
         ));

@@ -1369,7 +1369,12 @@ impl Villain {
             let Some(successor) = target.checked_add(1) else {
                 return;
             };
-            if !self.ensure_workspace_exists(successor) {
+            let required = if self.configured_output_layout().is_some() {
+                target
+            } else {
+                successor
+            };
+            if !self.ensure_workspace_exists(required) {
                 tracing::warn!(
                     app_id,
                     title,
@@ -1699,7 +1704,7 @@ impl Villain {
         direction: Option<crate::workspace_navigation::Direction>,
     ) {
         self.cancel_swipe(0);
-        if !self.ensure_workspace_exists(index) {
+        if !self.ensure_workspace_exists(self.last_workspace_in_group(index)) {
             return;
         }
         self.remember_current_window_focus();
@@ -1712,12 +1717,12 @@ impl Villain {
             self.release_pointer_buttons();
         }
         let source = self.active_workspace;
-        let switching_output = self.outputs_extended() && source % 2 != index % 2;
+        let switching_output = self.workspace_owner(source) != self.workspace_owner(index);
         if switching_output && source != index && self.overview_visible {
             self.set_overview_visible(false);
         }
         if let Some(outputs) = self
-            .output_pair
+            .output_layout
             .as_mut()
             .filter(|outputs| !outputs.is_mirrored())
         {
@@ -2270,7 +2275,7 @@ impl Villain {
             .enumerate()
             .map(|(index, workspace)| WorkspaceInfo {
                 workspace: WorkspaceId((index + 1) as u32),
-                number: (index / if self.outputs_extended() { 2 } else { 1 } + 1) as u32,
+                number: self.workspace_number(index),
                 owner: self
                     .workspace_owner(index)
                     .map(smithay::output::Output::name),

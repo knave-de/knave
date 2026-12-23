@@ -136,6 +136,7 @@ mod tests {
             name: name.into(),
             mode: None,
             vrr,
+            workspaces: None,
         }
     }
 

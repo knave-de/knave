@@ -46,7 +46,10 @@ fn target(
 
 impl Villain {
     pub(crate) fn workspace_target(&self, source: usize, direction: Direction) -> Option<usize> {
-        let stride = if self.outputs_extended() { 2 } else { 1 };
+        if self.configured_output_layout().is_some() {
+            return self.configured_workspace_target(source, direction);
+        }
+        let stride = self.workspace_stride();
         let offset = source % stride;
         let occupied: Vec<_> = self
             .workspaces
@@ -62,7 +65,7 @@ impl Villain {
             self.config.workspace.skip_empty,
         )
         .map(|index| index * stride + offset)
-        .filter(|index| *index < MAX_WORKSPACES)
+        .filter(|index| self.last_workspace_in_group(*index) < MAX_WORKSPACES)
     }
     pub(crate) fn workspace_occupied(&self, index: usize) -> bool {
         self.workspaces
@@ -77,24 +80,28 @@ impl Villain {
         if count > MAX_WORKSPACES {
             return false;
         }
-        if count <= self.workspaces.len() {
-            return true;
-        }
         if self
             .workspaces
-            .try_reserve(count - self.workspaces.len())
+            .try_reserve(count.saturating_sub(self.workspaces.len()))
             .is_err()
         {
             return false;
         }
-        self.workspaces.resize_with(count, Workspace::default);
+        if let Some(layout) = self.output_layout.as_mut()
+            && !layout.reserve_workspace(index, self.active_workspace)
+        {
+            return false;
+        }
+        if count > self.workspaces.len() {
+            self.workspaces.resize_with(count, Workspace::default);
+        }
         true
     }
 
     /// Dynamic slots are a contiguous tail. Keep every fixed slot, every slot
     /// through the highest used one, and space for one more on each output.
     pub(crate) fn trim_dynamic_workspaces(&mut self) {
-        let stride = if self.outputs_extended() { 2 } else { 1 };
+        let stride = self.workspace_stride();
         let fixed_count = self.config.workspace.predefined as usize * stride;
         let highest_used = self
             .workspaces
@@ -117,19 +124,24 @@ impl Villain {
                     .map(|transition| transition.source.max(transition.target)),
             )
             .max();
-        let retained = fixed_count
-            .saturating_add(stride)
-            .max(2)
-            .max(self.active_workspace.saturating_add(stride + 1))
-            .max(highest_used.map_or(0, |index| index.saturating_add(stride + 1)))
-            .min(MAX_WORKSPACES);
+        if let Some(layout) = self.output_layout.as_mut() {
+            layout.trim_assignments(highest_used);
+        }
+        let retained = self.configured_workspace_count().unwrap_or_else(|| {
+            fixed_count
+                .saturating_add(stride)
+                .max(2)
+                .max(self.active_workspace.saturating_add(stride + 1))
+                .max(highest_used.map_or(0, |index| index.saturating_add(stride + 1)))
+                .min(MAX_WORKSPACES)
+        });
         if retained != self.workspaces.len() {
             self.desktop_state_dirty = true;
         }
         if retained < self.workspaces.len() {
             self.workspaces.truncate(retained);
             if !self.outputs_mirrored()
-                && let Some(outputs) = self.output_pair.as_mut()
+                && let Some(outputs) = self.output_layout.as_mut()
             {
                 outputs.trim_history(retained);
             }

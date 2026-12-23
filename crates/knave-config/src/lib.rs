@@ -363,6 +363,13 @@ pub fn parse_output_mode(value: &str) -> Result<ParsedOutputMode, String> {
     })
 }
 
+/// Workspace count and growth policy for an output in per-monitor mode.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MonitorWorkspaceConfig {
+    pub count: u32,
+    pub dynamic: bool,
+}
+
 /// One `[[compositor.output.display]]` rule for a display output.
 ///
 /// `name` is matched case-insensitively against the output connector name
@@ -377,6 +384,8 @@ pub struct CompositorOutputConfig {
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vrr: Option<VrrMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspaces: Option<MonitorWorkspaceConfig>,
 }
 
 /// One `[[compositor.device]]` rule for a libinput device.
@@ -427,9 +436,21 @@ pub struct CompositorBinding {
     pub args: Vec<String>,
 }
 
+/// Workspace switching policy for extended displays.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMode {
+    #[default]
+    Independent,
+    Global,
+    PerMonitor,
+}
+
 /// Policy for next/previous navigation; explicit workspace selection is unaffected.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CompositorWorkspaceConfig {
+    #[serde(default)]
+    pub mode: WorkspaceMode,
     /// Number of fixed workspaces at the start of the workspace list.
     #[serde(default = "default_predefined_workspaces")]
     pub predefined: u32,
@@ -510,6 +531,7 @@ fn default_predefined_workspaces() -> u32 {
 impl Default for CompositorWorkspaceConfig {
     fn default() -> Self {
         Self {
+            mode: WorkspaceMode::Independent,
             predefined: default_predefined_workspaces(),
             skip_empty: false,
         }
@@ -1031,6 +1053,13 @@ impl Config {
                     "compositor.output.display.name must not be empty".into(),
                 ));
             }
+            if output.workspaces.is_some_and(|workspace| {
+                !(1..=MAX_PREDEFINED_WORKSPACES).contains(&workspace.count)
+            }) {
+                return Err(ConfigError::Invalid(
+                    "compositor.output.display.workspaces.count must be between 1 and 4095".into(),
+                ));
+            }
             if let Some(mode) = &output.mode {
                 parse_output_mode(mode).map_err(|error| {
                     ConfigError::Invalid(format!("compositor.output.display.mode {error}"))
@@ -1529,6 +1558,12 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
                 if let Some(vrr) = entry.vrr {
                     table["vrr"] = value(vrr.as_str());
                 }
+                if let Some(workspaces) = entry.workspaces {
+                    let mut policy = Table::new();
+                    policy["count"] = value(i64::from(workspaces.count));
+                    policy["dynamic"] = value(workspaces.dynamic);
+                    table["workspaces"] = Item::Table(policy);
+                }
                 displays.push(table);
             }
             output["display"] = Item::ArrayOfTables(displays);
@@ -1536,6 +1571,11 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
         merge_known_table(&mut document["compositor"], "output", &output);
     }
     let mut workspace = Table::new();
+    workspace["mode"] = value(match config.compositor.workspace.mode {
+        WorkspaceMode::Independent => "independent",
+        WorkspaceMode::Global => "global",
+        WorkspaceMode::PerMonitor => "per_monitor",
+    });
     workspace["skip_empty"] = value(config.compositor.workspace.skip_empty);
     workspace["predefined"] = value(i64::from(config.compositor.workspace.predefined));
     merge_known_table(&mut document["compositor"], "workspace", &workspace);
@@ -2459,6 +2499,7 @@ vrr = "fullscreen"
             name: "HDMI-A-1".into(),
             mode: Some("3840x2160@60".into()),
             vrr: Some(VrrMode::Off),
+            workspaces: None,
         };
         document.write(edited).unwrap();
 

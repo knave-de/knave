@@ -53,7 +53,7 @@ impl Winit {
     pub(crate) fn set_scale(
         &mut self,
         scale: f64,
-        outputs: Option<&crate::output_pair::OutputPair>,
+        outputs: Option<&crate::output_layout::OutputLayout>,
         space: &mut Space<Window>,
     ) -> Size<i32, Logical> {
         self.resize(self.backend.window_size(), scale, outputs, space)
@@ -63,7 +63,7 @@ impl Winit {
         &mut self,
         size: Size<i32, Physical>,
         scale: f64,
-        outputs: Option<&crate::output_pair::OutputPair>,
+        outputs: Option<&crate::output_layout::OutputLayout>,
         space: &mut Space<Window>,
     ) -> Size<i32, Logical> {
         let transform = if outputs.is_some() {
@@ -73,11 +73,19 @@ impl Winit {
         };
         let mut primary = size;
         if let Some(outputs) = outputs {
-            primary.w = ((i64::from(size.w) * 4 / 7) as i32).max(1);
-            let secondary = ((size.w - primary.w).max(1), (size.h * 3 / 4).max(1)).into();
-            let location = (output_logical_size(primary, scale).w, 0);
-            update_nested_output(&outputs.secondary, secondary, scale, transform, location);
-            space.map_output(&outputs.secondary, location);
+            let total_weight = 4 + (outputs.outputs().len() as i64 - 1) * 3;
+            primary.w = ((i64::from(size.w) * 4 / total_weight) as i32).max(1);
+            let remaining = size.w - primary.w;
+            let additional = outputs.outputs().len() - 1;
+            let mut x = output_logical_size(primary, scale).w;
+            for (index, output) in outputs.outputs().iter().skip(1).enumerate() {
+                let start = remaining * index as i32 / additional as i32;
+                let end = remaining * (index + 1) as i32 / additional as i32;
+                let size = ((end - start).max(1), (size.h * 3 / 4).max(1)).into();
+                update_nested_output(output, size, scale, transform, (x, 0));
+                space.map_output(output, (x, 0));
+                x += output_logical_size(size, scale).w;
+            }
             self.damage = OutputDamageTracker::new(size, scale, Transform::Flipped180);
         }
         update_nested_output(&self.output, primary, scale, transform, (0, 0));
@@ -163,11 +171,25 @@ pub fn init_winit(
     backend.window().set_cursor_visible(false);
     let output = nested_output(state, "villain-output");
     state.space.map_output(&output, (0, 0));
-    if std::env::var_os("VILLAIN_TEST_TWO_OUTPUTS").is_some_and(|flag| flag == "1") {
-        let second = nested_output(state, "villain-output-2");
-        let mut pair = crate::output_pair::OutputPair::new(output.clone(), second);
-        pair.set_mirror(state.config.output.mirror, state.active_workspace);
-        state.output_pair = Some(pair);
+    let nested_count =
+        if std::env::var_os("VILLAIN_TEST_THREE_OUTPUTS").is_some_and(|flag| flag == "1") {
+            3
+        } else if std::env::var_os("VILLAIN_TEST_TWO_OUTPUTS").is_some_and(|flag| flag == "1") {
+            2
+        } else {
+            1
+        };
+    if nested_count > 1 {
+        let outputs = std::iter::once(output.clone())
+            .chain(
+                (2..=nested_count)
+                    .map(|index| nested_output(state, &format!("villain-output-{index}"))),
+            )
+            .collect();
+        let mut layout = crate::output_layout::OutputLayout::from_outputs(outputs)
+            .with_workspace_config(&state.config)?;
+        layout.set_mirror(state.config.output.mirror, state.active_workspace);
+        state.output_layout = Some(layout);
         state.trim_dynamic_workspaces();
     }
     let damage = OutputDamageTracker::from_output(&output);
@@ -178,7 +200,8 @@ pub fn init_winit(
         mirror_cache: None,
         redraw_requested: false,
     };
-    state.output_size = winit.set_scale(output_scale, state.output_pair.as_ref(), &mut state.space);
+    state.output_size =
+        winit.set_scale(output_scale, state.output_layout.as_ref(), &mut state.space);
     state.winit = Some(winit);
     state.ensure_touch();
     event_loop
@@ -192,7 +215,7 @@ pub fn init_winit(
                 state.output_size = state.winit.as_mut().unwrap().resize(
                     size,
                     state.config.output_scale,
-                    state.output_pair.as_ref(),
+                    state.output_layout.as_ref(),
                     &mut state.space,
                 );
                 state.relayout_active_workspace();
@@ -376,10 +399,6 @@ fn render_frame(state: &mut Villain) {
             let scale = state.config.output_scale;
             let primary_size = state.output_size;
             let primary_phys = primary_size.to_physical_precise_round(scale);
-            let secondary = state
-                .output_pair
-                .as_ref()
-                .map(|pair| pair.secondary.clone());
             let texture = if state.session_lock.active {
                 let elements = state
                     .session_lock
@@ -426,8 +445,13 @@ fn render_frame(state: &mut Villain) {
                 Some(primary_size),
                 smithay::backend::renderer::element::Kind::Unspecified,
             )];
-            if let Some(geometry) = secondary.and_then(|o| state.space.output_geometry(&o)) {
-                let fit = crate::output_pair::mirror_fit(primary_size, geometry);
+            let geometries = state
+                .output_layout
+                .iter()
+                .flat_map(|layout| layout.outputs().iter().skip(1))
+                .filter_map(|output| state.space.output_geometry(output));
+            for geometry in geometries {
+                let fit = crate::output_layout::mirror_fit(primary_size, geometry);
                 mirror_elements.push(TextureRenderElement::from_texture_buffer(
                     (f64::from(fit.loc.x), f64::from(fit.loc.y)),
                     buffer,
@@ -518,18 +542,20 @@ fn render_frame(state: &mut Villain) {
             state.request_repaint();
         }
         // A region selection already draws every output's frozen frame.
-        if let Some(outputs) = &state.output_pair
+        if let Some(outputs) = &state.output_layout
             && !outputs.is_mirrored()
             && !state.screenshot.selecting()
         {
-            let secondary = outputs.secondary.clone();
-            elements.extend(crate::overview_render::output_scene_elements(
-                state,
-                renderer,
-                &secondary,
-                smithay::utils::Point::from((0, 0)),
-                true,
-            )?);
+            let remaining = outputs.outputs()[1..].to_vec();
+            for output in &remaining {
+                elements.extend(crate::overview_render::output_scene_elements(
+                    state,
+                    renderer,
+                    output,
+                    smithay::utils::Point::from((0, 0)),
+                    true,
+                )?);
+            }
         }
         if let Some(started) = stage_started {
             overview_us = started.elapsed().as_micros();

@@ -55,13 +55,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let has_overview = roles.contains(&HostRole::Overview);
         let _overview_lock = has_overview.then(overview_lock).transpose()?;
         let mut wallpapers = Vec::new();
-        for (role, output) in [
-            (HostRole::Wallpaper, OutputTarget::Compositor),
-            (HostRole::WallpaperSecondary, OutputTarget::Secondary),
-        ] {
-            if roles.contains(&role) {
-                wallpapers.push(crate::wallpaper::spawn(&settings, output)?);
-            }
+        for role in &roles {
+            let output = match role {
+                HostRole::Wallpaper => OutputTarget::Compositor,
+                HostRole::WallpaperSecondary => OutputTarget::Secondary,
+                HostRole::WallpaperOn(index) => OutputTarget::Index(*index),
+                _ => continue,
+            };
+            wallpapers.push(crate::wallpaper::spawn(&settings, output)?);
         }
         let surfaces: Vec<_> = roles
             .into_iter()
@@ -71,13 +72,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     HostRole::BarSecondary => {
                         HostSurface::role(ShellRole::Bar, OutputTarget::Secondary)
                     }
+                    HostRole::BarOn(index) => {
+                        HostSurface::role(ShellRole::Bar, OutputTarget::Index(index))
+                    }
                     HostRole::Overview => {
                         crate::overview::host_surface(theme, settings.shell.pinned_apps.clone())
                     }
                     HostRole::QuickSettings => crate::quick_settings::host_surface(theme),
                     HostRole::Notifications => crate::notifications::host_surface(theme),
                     HostRole::PolkitAgent => crate::polkit::host_surface(theme),
-                    HostRole::Wallpaper | HostRole::WallpaperSecondary => return None,
+                    HostRole::Wallpaper
+                    | HostRole::WallpaperSecondary
+                    | HostRole::WallpaperOn(_) => return None,
                 })
             })
             .collect();
@@ -217,12 +223,14 @@ fn overview_lock() -> Result<File, String> {
 enum HostRole {
     Bar,
     BarSecondary,
+    BarOn(usize),
     Overview,
     QuickSettings,
     Notifications,
     PolkitAgent,
     Wallpaper,
     WallpaperSecondary,
+    WallpaperOn(usize),
 }
 
 fn parse_host_roles(args: &[String]) -> Result<Vec<HostRole>, String> {
@@ -243,7 +251,21 @@ fn parse_host_roles(args: &[String]) -> Result<Vec<HostRole>, String> {
             "polkit-agent" => HostRole::PolkitAgent,
             "wallpaper" => HostRole::Wallpaper,
             "wallpaper-secondary" => HostRole::WallpaperSecondary,
-            other => return Err(format!("unknown shell host role: {other}")),
+            other => match other.split_once('@') {
+                Some((role, index)) => {
+                    let index = index
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|index| *index >= 2)
+                        .ok_or_else(|| format!("invalid shell host output: {other}"))?;
+                    match role {
+                        "bar" => HostRole::BarOn(index),
+                        "wallpaper" => HostRole::WallpaperOn(index),
+                        _ => return Err(format!("unknown shell host role: {other}")),
+                    }
+                }
+                None => return Err(format!("unknown shell host role: {other}")),
+            },
         };
         if roles.contains(&role) {
             return Err(format!("duplicate shell host role: {arg}"));

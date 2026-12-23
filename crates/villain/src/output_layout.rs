@@ -1,5 +1,6 @@
-//! Output and workspace routing for two side-by-side outputs: the private
-//! two-output Winit test mode and the first two connected DRM connectors.
+//! Output and workspace routing for the extended and mirrored layouts.
+
+use std::sync::Arc;
 
 use smithay::{
     output::Output,
@@ -8,27 +9,130 @@ use smithay::{
 
 use crate::state::Villain;
 
-pub(crate) struct OutputPair {
-    pub primary: Output,
-    pub secondary: Output,
-    workspaces: [usize; 2],
+pub(crate) struct OutputLayout {
+    outputs: Vec<Output>,
+    workspaces: Arc<[usize]>,
+    previous: Vec<Option<usize>>,
     mirror: bool,
-    previous: [Option<usize>; 2],
+    mode: knave_config::WorkspaceMode,
+    assignments: Vec<usize>,
+    permanent_count: usize,
+    dynamic: Vec<bool>,
 }
 
-impl OutputPair {
+impl OutputLayout {
+    #[cfg(test)]
     pub fn new(primary: Output, secondary: Output) -> Self {
+        Self::from_outputs(vec![primary, secondary])
+    }
+
+    pub fn from_outputs(outputs: Vec<Output>) -> Self {
+        assert!(!outputs.is_empty());
+        let count = outputs.len();
         Self {
-            primary,
-            secondary,
-            workspaces: [0, 1],
+            outputs,
+            workspaces: (0..count).collect(),
+            previous: vec![None; count],
             mirror: false,
-            previous: [None; 2],
+            mode: knave_config::WorkspaceMode::Independent,
+            assignments: Vec::new(),
+            permanent_count: 0,
+            dynamic: Vec::new(),
         }
     }
 
-    pub fn workspaces(&self) -> [usize; 2] {
-        self.workspaces
+    pub fn with_workspace_config(
+        mut self,
+        config: &crate::config::RuntimeConfig,
+    ) -> Result<Self, std::io::Error> {
+        self.mode = config.workspace.mode;
+        if self.per_monitor() {
+            let policies: Vec<_> = self
+                .outputs
+                .iter()
+                .map(|output| {
+                    let name = output.name();
+                    config
+                        .outputs
+                        .iter()
+                        .rev()
+                        .filter(|rule| crate::input_devices::matches(&rule.name, &name))
+                        .find_map(|rule| rule.workspaces)
+                        .unwrap_or(knave_config::MonitorWorkspaceConfig {
+                            count: config.workspace.predefined,
+                            dynamic: true,
+                        })
+                })
+                .collect();
+            let total: usize = policies.iter().map(|p| p.count as usize).sum();
+            if total > crate::workspace_navigation::MAX_WORKSPACES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "configured monitors exceed the workspace limit",
+                ));
+            }
+            self.permanent_count = total;
+            self.dynamic = policies.iter().map(|policy| policy.dynamic).collect();
+            for slot in 0..policies.iter().map(|p| p.count).max().unwrap_or(0) {
+                self.assignments.extend(
+                    policies
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, policy)| (slot < policy.count).then_some(index)),
+                );
+            }
+        }
+        Ok(self)
+    }
+
+    fn per_monitor(&self) -> bool {
+        self.mode == knave_config::WorkspaceMode::PerMonitor
+    }
+
+    fn owner_index(&self, workspace: usize) -> usize {
+        self.assignments
+            .get(workspace)
+            .copied()
+            .unwrap_or(workspace % self.outputs.len())
+    }
+
+    pub(crate) fn reserve_workspace(&mut self, workspace: usize, focused: usize) -> bool {
+        if self.mirror || !self.per_monitor() || workspace < self.assignments.len() {
+            return true;
+        }
+        let owner = self.owner_index(focused);
+        if workspace == self.assignments.len() && self.dynamic[owner] {
+            self.assignments.push(owner);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn trim_assignments(&mut self, highest_used: Option<usize>) {
+        if !self.mirror && self.per_monitor() {
+            // Only retire a suffix so the IDs of other workspaces never change.
+            let retained = self
+                .permanent_count
+                .max(highest_used.map_or(0, |index| index + 2));
+            self.assignments.truncate(retained);
+        }
+    }
+
+    fn synchronized(&self) -> bool {
+        self.mode == knave_config::WorkspaceMode::Global
+    }
+
+    pub fn primary(&self) -> &Output {
+        &self.outputs[0]
+    }
+
+    pub fn outputs(&self) -> &[Output] {
+        &self.outputs
+    }
+
+    pub fn displayed(&self) -> impl Iterator<Item = (&Output, usize)> + Clone {
+        self.outputs.iter().zip(self.workspaces.iter().copied())
     }
 
     pub fn is_mirrored(&self) -> bool {
@@ -37,20 +141,22 @@ impl OutputPair {
 
     pub fn set_mirror(&mut self, mirror: bool, active_workspace: usize) {
         self.mirror = mirror;
-        self.previous = [None; 2];
+        self.previous.fill(None);
         if !mirror {
-            self.workspaces[active_workspace % 2] = active_workspace;
+            if self.per_monitor() && active_workspace >= self.assignments.len() {
+                while self.assignments.len() <= active_workspace {
+                    self.assignments
+                        .push(self.assignments.len() % self.outputs.len());
+                }
+            }
+            self.select(active_workspace);
+            self.previous.fill(None);
         }
     }
 
     fn workspace_for_output(&self, output: &Output) -> Option<usize> {
-        if *output == self.primary {
-            Some(self.workspaces[0])
-        } else if *output == self.secondary {
-            Some(self.workspaces[1])
-        } else {
-            None
-        }
+        self.displayed()
+            .find_map(|(candidate, workspace)| (candidate == output).then_some(workspace))
     }
 
     pub fn trim_history(&mut self, retained: usize) {
@@ -62,22 +168,31 @@ impl OutputPair {
     }
 
     pub fn select(&mut self, target: usize) {
-        let owner = target % 2;
-        let workspace = &mut self.workspaces[owner];
-        if *workspace != target {
-            self.previous[owner] = Some(*workspace);
-            *workspace = target;
+        let count = self.outputs.len();
+        let owner = self.owner_index(target);
+        let synchronized = self.synchronized();
+        let workspaces = Arc::make_mut(&mut self.workspaces);
+        if synchronized {
+            let first = target / count * count;
+            for (offset, workspace) in workspaces.iter_mut().enumerate() {
+                let index = first + offset;
+                if *workspace != index {
+                    self.previous[offset] = Some(*workspace);
+                    *workspace = index;
+                }
+            }
+        } else {
+            let workspace = &mut workspaces[owner];
+            if *workspace != target {
+                self.previous[owner] = Some(*workspace);
+                *workspace = target;
+            }
         }
     }
 
-    // Interleave global workspace IDs so existing windows keep their IDs
-    // when entering or leaving extended mode.
+    // Interleave IDs so windows keep their IDs when entering or leaving mirror mode.
     fn owner(&self, workspace: usize) -> &Output {
-        if workspace.is_multiple_of(2) {
-            &self.primary
-        } else {
-            &self.secondary
-        }
+        &self.outputs[self.owner_index(workspace)]
     }
 }
 
@@ -113,7 +228,7 @@ pub(crate) fn mirror_fit(
 
 impl Villain {
     pub(crate) fn workspace_owner(&self, workspace: usize) -> Option<&Output> {
-        self.output_pair
+        self.output_layout
             .as_ref()
             .filter(|outputs| !outputs.is_mirrored())
             .map(|outputs| outputs.owner(workspace))
@@ -121,11 +236,11 @@ impl Villain {
 
     pub(crate) fn last_workspace_on_focused_output(&self) -> Option<usize> {
         if let Some(outputs) = self
-            .output_pair
+            .output_layout
             .as_ref()
             .filter(|outputs| !outputs.is_mirrored())
         {
-            outputs.previous[self.active_workspace % 2]
+            outputs.previous[outputs.owner_index(self.active_workspace)]
                 .filter(|index| *index < self.workspaces.len())
         } else {
             self.last_workspace
@@ -133,31 +248,31 @@ impl Villain {
     }
 
     pub(crate) fn outputs_mirrored(&self) -> bool {
-        self.output_pair
+        self.output_layout
             .as_ref()
-            .is_some_and(OutputPair::is_mirrored)
+            .is_some_and(OutputLayout::is_mirrored)
     }
 
     pub(crate) fn outputs_extended(&self) -> bool {
-        self.output_pair
+        self.output_layout
             .as_ref()
             .is_some_and(|outputs| !outputs.is_mirrored())
     }
 
     pub(crate) fn apply_output_mirror(&mut self, mirror: bool) {
-        let Some(outputs) = self.output_pair.as_mut() else {
+        let Some(outputs) = self.output_layout.as_mut() else {
             return;
         };
         if outputs.is_mirrored() == mirror {
             return;
         }
-        let primary = outputs.primary.clone();
+        let primary = outputs.primary().clone();
         let active = self.active_workspace;
         if self.overview_visible {
             self.set_overview_visible(false);
         }
         self.last_workspace = None;
-        if let Some(outputs) = self.output_pair.as_mut() {
+        if let Some(outputs) = self.output_layout.as_mut() {
             outputs.set_mirror(mirror, active);
         }
         if mirror {
@@ -182,18 +297,94 @@ impl Villain {
         self.request_repaint();
     }
 
-    pub(crate) fn visible_workspaces(&self) -> impl Iterator<Item = usize> + Clone + use<> {
-        let (first, second) = match &self.output_pair {
-            Some(outputs) if !outputs.is_mirrored() => {
-                (outputs.workspaces[0], Some(outputs.workspaces[1]))
-            }
-            _ => (self.active_workspace, None),
+    pub(crate) fn last_workspace_in_group(&self, workspace: usize) -> usize {
+        let stride = self.workspace_stride();
+        if self
+            .output_layout
+            .as_ref()
+            .is_some_and(|layout| !layout.is_mirrored() && layout.synchronized())
+        {
+            workspace / stride * stride + stride - 1
+        } else {
+            workspace
+        }
+    }
+
+    pub(crate) fn configured_output_layout(&self) -> Option<&OutputLayout> {
+        self.output_layout
+            .as_ref()
+            .filter(|layout| !layout.mirror && layout.per_monitor())
+    }
+
+    pub(crate) fn workspace_number(&self, index: usize) -> u32 {
+        let stride = if self.configured_output_layout().is_some() {
+            1
+        } else {
+            self.workspace_stride()
         };
-        std::iter::once(first).chain(second)
+        (index / stride + 1) as u32
+    }
+
+    pub(crate) fn configured_workspace_count(&self) -> Option<usize> {
+        self.configured_output_layout()
+            .map(|layout| layout.assignments.len())
+    }
+
+    pub(crate) fn configured_workspace_target(
+        &self,
+        source: usize,
+        direction: crate::workspace_navigation::Direction,
+    ) -> Option<usize> {
+        use crate::workspace_navigation::{Direction, MAX_WORKSPACES};
+        let layout = self.configured_output_layout()?;
+        let owner = layout.owner_index(source);
+        let candidates = layout
+            .assignments
+            .iter()
+            .enumerate()
+            .filter_map(|(index, assignment)| (*assignment == owner).then_some(index));
+        let preferred = |index| !self.config.workspace.skip_empty || self.workspace_occupied(index);
+        match direction {
+            Direction::Next => {
+                let mut forward = candidates.filter(|index| *index > source);
+                forward
+                    .clone()
+                    .find(|index| preferred(*index))
+                    .or_else(|| forward.next())
+                    .or_else(|| {
+                        (layout.dynamic[owner] && layout.assignments.len() < MAX_WORKSPACES)
+                            .then_some(layout.assignments.len())
+                    })
+            }
+            Direction::Previous => candidates
+                .rev()
+                .find(|index| *index < source && preferred(*index)),
+        }
+    }
+
+    pub(crate) fn workspace_stride(&self) -> usize {
+        self.output_layout
+            .as_ref()
+            .filter(|layout| !layout.is_mirrored())
+            .map_or(1, |layout| layout.outputs.len())
+    }
+
+    pub(crate) fn visible_workspaces(&self) -> impl Iterator<Item = usize> + Clone + use<> {
+        let extended = self
+            .output_layout
+            .as_ref()
+            .filter(|layout| !layout.is_mirrored());
+        let workspaces = extended.map(|layout| Arc::clone(&layout.workspaces));
+        let active = self.active_workspace;
+        (0..workspaces.as_ref().map_or(1, |workspaces| workspaces.len())).map(move |position| {
+            workspaces
+                .as_ref()
+                .map_or(active, |workspaces| workspaces[position])
+        })
     }
 
     pub(crate) fn workspace_on_output(&self, output: &Output) -> usize {
-        self.output_pair
+        self.output_layout
             .as_ref()
             .filter(|outputs| !outputs.is_mirrored())
             .and_then(|outputs| outputs.workspace_for_output(output))
@@ -203,15 +394,12 @@ impl Villain {
     /// Workspace displayed on the next or previous enabled output relative to
     /// the active output, wrapping across outputs.
     pub(crate) fn adjacent_monitor_workspace(&self, next: bool) -> Option<usize> {
-        let outputs = self.output_pair.as_ref().filter(|p| !p.is_mirrored())?;
-        let enabled: Vec<_> = [
-            (&outputs.primary, outputs.workspaces[0]),
-            (&outputs.secondary, outputs.workspaces[1]),
-        ]
-        .into_iter()
-        .filter(|(output, _)| !self.is_output_disabled_by_lid(output))
-        .map(|(_, workspace)| workspace)
-        .collect();
+        let outputs = self.output_layout.as_ref().filter(|p| !p.is_mirrored())?;
+        let enabled: Vec<_> = outputs
+            .displayed()
+            .filter(|(output, _)| !self.is_output_disabled_by_lid(output))
+            .map(|(_, workspace)| workspace)
+            .collect();
         if enabled.len() < 2 {
             return None;
         }
@@ -235,15 +423,9 @@ impl Villain {
     }
 
     pub(crate) fn output_for_workspace(&self, workspace: usize) -> Option<&Output> {
-        if let Some(outputs) = &self.output_pair {
+        if let Some(outputs) = &self.output_layout {
             if outputs.is_mirrored() {
-                return Some(&outputs.primary);
-            }
-            if workspace == outputs.workspaces[0] {
-                return Some(&outputs.primary);
-            }
-            if workspace == outputs.workspaces[1] {
-                return Some(&outputs.secondary);
+                return Some(outputs.primary());
             }
             if let Some(output) = self.transition_output_for_workspace(workspace) {
                 return Some(output);
@@ -261,7 +443,7 @@ impl Villain {
     }
 
     pub(crate) fn workspace_output_geometry(&self, workspace: usize) -> Rectangle<i32, Logical> {
-        if self.output_pair.is_some()
+        if self.output_layout.is_some()
             && let Some(geometry) = self
                 .output_for_workspace(workspace)
                 .and_then(|output| self.space.output_geometry(output))
@@ -272,16 +454,17 @@ impl Villain {
     }
 
     pub(crate) fn workspace_at(&self, location: Point<f64, Logical>) -> Option<usize> {
-        let outputs = self.output_pair.as_ref()?;
+        let outputs = self.output_layout.as_ref()?;
         if outputs.is_mirrored() {
             return self
                 .space
-                .output_geometry(&outputs.primary)
+                .output_geometry(outputs.primary())
                 .is_some_and(|geometry| geometry.to_f64().contains(location))
                 .then_some(self.active_workspace);
         }
-        [&outputs.primary, &outputs.secondary]
-            .into_iter()
+        outputs
+            .outputs()
+            .iter()
             .find(|output| {
                 self.space
                     .output_geometry(output)
@@ -292,17 +475,18 @@ impl Villain {
 
     /// Bounding box of the output layout, used to map absolute pointer devices.
     pub(crate) fn pointer_layout_size(&self) -> Size<i32, Logical> {
-        let Some(outputs) = &self.output_pair else {
+        let Some(outputs) = &self.output_layout else {
             return self.output_size;
         };
         if outputs.is_mirrored() {
             return self
                 .space
-                .output_geometry(&outputs.primary)
+                .output_geometry(outputs.primary())
                 .map_or(self.output_size, |geometry| geometry.size);
         }
-        [&outputs.primary, &outputs.secondary]
-            .into_iter()
+        outputs
+            .outputs()
+            .iter()
             .filter_map(|output| self.space.output_geometry(output))
             .reduce(|bounds, geometry| bounds.merge(geometry))
             .map_or(self.output_size, |bounds| bounds.size)
@@ -316,9 +500,9 @@ impl Villain {
     ) -> Point<f64, Logical> {
         if self.outputs_mirrored() {
             let area = self
-                .output_pair
+                .output_layout
                 .as_ref()
-                .and_then(|outputs| self.space.output_geometry(&outputs.primary))
+                .and_then(|outputs| self.space.output_geometry(outputs.primary()))
                 .unwrap_or_else(|| Rectangle::from_size(self.output_size));
             return map_absolute(area, x, y);
         }
@@ -333,15 +517,16 @@ impl Villain {
     /// uncovered layout space that must not trap the cursor.
     pub(crate) fn clamp_to_outputs(&self, location: Point<f64, Logical>) -> Point<f64, Logical> {
         let single = Rectangle::from_size(self.output_size);
-        let clamped = match &self.output_pair {
+        let clamped = match &self.output_layout {
             Some(outputs) if outputs.is_mirrored() => self
                 .space
-                .output_geometry(&outputs.primary)
+                .output_geometry(outputs.primary())
                 .map(|geometry| clamp_into(location, geometry)),
             Some(outputs) => clamp_to_nearest(
                 location,
-                [&outputs.primary, &outputs.secondary]
-                    .into_iter()
+                outputs
+                    .outputs()
+                    .iter()
                     .filter(|output| !self.is_output_disabled_by_lid(output))
                     .filter_map(|output| self.space.output_geometry(output)),
             ),
@@ -526,7 +711,7 @@ mod tests {
             Display::new().unwrap(),
             crate::config::RuntimeConfig::load().unwrap(),
         );
-        state.output_pair = Some(OutputPair::new(output("left"), output("right")));
+        state.output_layout = Some(OutputLayout::new(output("left"), output("right")));
         let expected = |pairs: &[(u32, &str)]| -> Vec<(u32, String)> {
             pairs
                 .iter()
@@ -614,7 +799,7 @@ mod tests {
             None,
             Some((1280, 0).into()),
         );
-        state.output_pair = Some(OutputPair::new(left.clone(), right.clone()));
+        state.output_layout = Some(OutputLayout::new(left.clone(), right.clone()));
 
         state.apply_output_mirror(true);
         assert!(state.outputs_mirrored());

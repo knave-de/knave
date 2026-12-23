@@ -146,7 +146,7 @@ pub struct Villain {
     pub workspaces: Vec<Workspace>,
     pub unmanaged_x11_windows: Vec<crate::xwayland::UnmanagedWindow>,
     pub active_workspace: usize,
-    pub(crate) output_pair: Option<crate::output_pair::OutputPair>,
+    pub(crate) output_layout: Option<crate::output_layout::OutputLayout>,
     pub(crate) last_workspace: Option<usize>,
     pub next_window_id: u64,
     pub output_size: smithay::utils::Size<i32, smithay::utils::Logical>,
@@ -329,7 +329,7 @@ impl Villain {
                 .collect(),
             unmanaged_x11_windows: Vec::new(),
             active_workspace: 0,
-            output_pair: None,
+            output_layout: None,
             last_workspace: None,
             next_window_id: 1,
             output_size: (800, 600).into(),
@@ -358,7 +358,7 @@ impl Villain {
 
     pub fn apply_output_scale(&mut self, scale: f64) {
         let logical_size = if let Some(winit) = self.winit.as_mut() {
-            Some(winit.set_scale(scale, self.output_pair.as_ref(), &mut self.space))
+            Some(winit.set_scale(scale, self.output_layout.as_ref(), &mut self.space))
         } else if let Some(tty) = self.tty.as_mut() {
             tty.set_scale(scale, &mut self.space)
         } else {

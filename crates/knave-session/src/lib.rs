@@ -333,7 +333,7 @@ impl ManagedChild {
 #[derive(Clone, Default)]
 struct SessionDisplay {
     name: String,
-    has_secondary: bool,
+    output_count: usize,
 }
 
 impl SessionDisplay {
@@ -351,11 +351,11 @@ impl SessionDisplay {
         };
         Ok(Self {
             name,
-            has_secondary: workspaces
+            output_count: workspaces
                 .iter()
                 .filter(|workspace| workspace.output.is_some())
                 .count()
-                > 1,
+                .max(1),
         })
     }
 }
@@ -598,35 +598,37 @@ fn spawn_shells(
     gtk_config_dirs: Option<&OsStr>,
     graphics: Option<&graphics::Route>,
 ) -> Result<Vec<ManagedChild>, SessionError> {
-    let has_secondary = display.has_secondary;
+    let output_count = display.output_count.max(1);
     let display = &display.name;
     let start_polkit = polkit_session(&config.session.backend, inherited_display());
     let mut shells = Vec::new();
     let panel = config.shell.start_bar || config.shell.start_overview_service;
     let mut host_roles = Vec::new();
     if panel {
-        host_roles.push("quick-settings");
+        host_roles.push("quick-settings".to_owned());
     }
     if config.notifications.enabled {
-        host_roles.push("notifications");
+        host_roles.push("notifications".to_owned());
     }
     if config.shell.start_bar {
-        host_roles.push("bar");
-        if has_secondary {
-            host_roles.push("bar-secondary");
+        host_roles.push("bar".to_owned());
+        if output_count > 1 {
+            host_roles.push("bar-secondary".to_owned());
+            host_roles.extend((2..output_count).map(|index| format!("bar@{index}")));
         }
     }
     if config.shell.start_overview_service {
-        host_roles.push("overview");
+        host_roles.push("overview".to_owned());
     }
     // Each wallpaper runs on its own host thread and follows config reloads.
-    host_roles.push("wallpaper");
-    if has_secondary {
-        host_roles.push("wallpaper-secondary");
+    host_roles.push("wallpaper".to_owned());
+    if output_count > 1 {
+        host_roles.push("wallpaper-secondary".to_owned());
+        host_roles.extend((2..output_count).map(|index| format!("wallpaper@{index}")));
     }
     // The agent shares the host's process and GPU context; it restarts with it.
     if start_polkit {
-        host_roles.push("polkit-agent");
+        host_roles.push("polkit-agent".to_owned());
     }
     if !host_roles.is_empty() {
         match spawn_shell_host(
@@ -692,7 +694,7 @@ fn cleanup_shell_startup(mut shells: Vec<ManagedChild>, error: SessionError) -> 
 
 fn spawn_shell_host(
     config: &Config,
-    host_roles: &[&'static str],
+    host_roles: &[String],
     display: &str,
     executable: &Path,
     profile: Option<&Path>,
@@ -711,7 +713,7 @@ fn spawn_shell_host(
     if let Some(graphics) = graphics {
         graphics.shell(&mut command);
     }
-    if host_roles.contains(&"overview") {
+    if host_roles.iter().any(|role| role == "overview") {
         command.env("KNAVE_OVERVIEW_SERVICE", "1");
     }
     let child = spawn_with_brief_retry(&mut command).map_err(|source| SessionError::Spawn {

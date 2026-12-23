@@ -1050,9 +1050,13 @@ pub(crate) fn handle_keyboard_key_from_source(
     match action {
         Some(KeyboardAction::FinishInteraction(commit)) => state.finish_interaction_key(commit),
         Some(KeyboardAction::Dispatch(mut dispatch)) => {
-            if state.outputs_extended() {
-                let local_id =
-                    |number: usize| number.saturating_mul(2) - (1 - state.active_workspace % 2);
+            if state.outputs_extended() && state.configured_output_layout().is_none() {
+                let stride = state.workspace_stride();
+                let local_id = |number: usize| {
+                    (number - 1)
+                        .saturating_mul(stride)
+                        .saturating_add(state.active_workspace % stride + 1)
+                };
                 dispatch = match dispatch {
                     Dispatch::FocusWorkspace(number) => Dispatch::FocusWorkspace(local_id(number)),
                     Dispatch::MoveFocusedToWorkspace(number) => {
