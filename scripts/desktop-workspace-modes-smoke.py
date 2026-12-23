@@ -18,11 +18,15 @@ COLORS = ('#21496d', '#744052', '#356345')
 def run_mode(root, mode, display):
     directory = root / mode
     config_path = root / f'{mode}.toml'
-    config = f'[compositor.workspace]\nmode = "{mode}"\npredefined = 2\n'
-    if mode == 'per_monitor':
+    config = f'[compositor.workspace]\nmode = "{mode.removesuffix("_configured")}"\npredefined = 2\n'
+    if mode == 'globally_unique':
         for output, (ids, dynamic) in zip(OUTPUTS, (([1], False), ([2, 4, 6], False), ([3, 8], True))):
             config += (f'\n[[compositor.output.display]]\nname = "{output}"\n'
                        f'workspaces = {{ count = {len(ids)}, dynamic = {str(dynamic).lower()}, ids = {ids} }}\n')
+    if mode == 'independent_configured':
+        for output, count, dynamic in zip(OUTPUTS, (1, 3, 2), (False, False, True)):
+            config += (f'\n[[compositor.output.display]]\nname = "{output}"\n'
+                       f'workspaces = {{ count = {count}, dynamic = {str(dynamic).lower()} }}\n')
     config_path.write_text(config)
     command = [sys.executable, str(HARNESS), '--run', str(directory)]
 
@@ -120,7 +124,27 @@ def run_mode(root, mode, display):
                 w['title'] == 'independent | Monitor 3' and w['workspace'] == 4 for w in s['windows']),
                  'move shortcut wraps from third to first output and follows the window')
             shot('window-moved')
-        elif mode == 'global':
+        elif mode == 'independent_configured':
+            key('Super_L+2')
+            key('Super_L+Right')
+            wait(lambda s: visible(s) == initial and focused(s) == OUTPUTS[0],
+                 'first monitor stays on its single fixed workspace')
+            select_monitor(1)
+            key('Super_L+3')
+            wait(lambda s: visible(s) == dict(zip(OUTPUTS, (1, 6, 3)))
+                 and visible(s, 'number')[OUTPUTS[1]] == 3,
+                 'second monitor selects local workspace 3 using its own count')
+            shot('second-output-local-three')
+            select_monitor(2)
+            key('Super_L+2')
+            wait(lambda s: visible(s) == dict(zip(OUTPUTS, (1, 6, 5))),
+                 'third monitor selects its local workspace 2')
+            key('Super_L+Right')
+            wait(lambda s: visible(s) == dict(zip(OUTPUTS, (1, 6, 7)))
+                 and visible(s, 'number')[OUTPUTS[2]] == 3,
+                 'third monitor grows locally while the fixed monitors remain unchanged')
+            shot('third-output-grows')
+        elif mode == 'synchronized':
             key('Super_L+2')
             wait(lambda s: visible(s) == dict(zip(OUTPUTS, (4, 5, 6))),
                  'one numbered shortcut switches all three outputs')
@@ -177,12 +201,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', type=Path, required=True)
     parser.add_argument('--display', type=int, default=184)
-    parser.add_argument('--mode', choices=('independent', 'global', 'per_monitor'))
+    parser.add_argument('--mode', choices=('independent', 'independent_configured', 'synchronized', 'globally_unique'))
     args = parser.parse_args()
     root = args.run.resolve()
     root.mkdir(parents=True)
     results = {}
-    modes = (args.mode,) if args.mode else ('independent', 'global', 'per_monitor')
+    modes = (args.mode,) if args.mode else ('independent', 'independent_configured', 'synchronized', 'globally_unique')
     for mode in modes:
         results[mode] = run_mode(root, mode, args.display)
         (root / 'result.json').write_text(json.dumps(results, indent=2) + '\n')

@@ -46,7 +46,7 @@ impl OutputLayout {
         config: &crate::config::RuntimeConfig,
     ) -> Result<Self, std::io::Error> {
         self.mode = config.workspace.mode;
-        if self.per_monitor() {
+        if !self.synchronized() {
             let policies: Vec<_> = self
                 .outputs
                 .iter()
@@ -58,11 +58,19 @@ impl OutputLayout {
                         .rev()
                         .filter(|rule| crate::input_devices::matches(&rule.name, &name))
                         .find_map(|rule| rule.workspaces.clone())
-                        .unwrap_or(knave_config::MonitorWorkspaceConfig {
-                            count: config.workspace.predefined,
-                            dynamic: true,
-                            ids: Vec::new(),
-                        })
+                })
+                .collect();
+            if !self.globally_unique() && policies.iter().all(Option::is_none) {
+                return Ok(self);
+            }
+            let policies: Vec<_> = policies
+                .into_iter()
+                .map(|policy| {
+                    policy.unwrap_or(knave_config::MonitorWorkspaceConfig {
+                        count: config.workspace.predefined,
+                        dynamic: true,
+                        ids: Vec::new(),
+                    })
                 })
                 .collect();
             let total: usize = policies.iter().map(|p| p.count as usize).sum();
@@ -117,8 +125,12 @@ impl OutputLayout {
         Ok(self)
     }
 
-    fn per_monitor(&self) -> bool {
-        self.mode == knave_config::WorkspaceMode::PerMonitor
+    fn globally_unique(&self) -> bool {
+        self.mode == knave_config::WorkspaceMode::GloballyUnique
+    }
+
+    fn has_assignments(&self) -> bool {
+        !self.assignments.is_empty()
     }
 
     fn owner_index(&self, workspace: usize) -> usize {
@@ -130,7 +142,7 @@ impl OutputLayout {
     }
 
     pub(crate) fn reserve_workspace(&mut self, workspace: usize, focused: usize) -> bool {
-        if self.mirror || !self.per_monitor() {
+        if self.mirror || !self.has_assignments() {
             return true;
         }
         if let Some(assignment) = self.assignments.get(workspace) {
@@ -146,7 +158,7 @@ impl OutputLayout {
     }
 
     pub(crate) fn trim_assignments(&mut self, highest_used: Option<usize>) {
-        if !self.mirror && self.per_monitor() {
+        if !self.mirror && self.has_assignments() {
             // Only retire a suffix so the IDs of other workspaces never change.
             let retained = self
                 .permanent_count
@@ -156,7 +168,7 @@ impl OutputLayout {
     }
 
     fn restore_workspace_assignment(&mut self, workspace: usize) {
-        if self.mirror || !self.per_monitor() {
+        if self.mirror || !self.has_assignments() {
             return;
         }
         if workspace >= self.assignments.len() {
@@ -171,7 +183,7 @@ impl OutputLayout {
     }
 
     fn synchronized(&self) -> bool {
-        self.mode == knave_config::WorkspaceMode::Global
+        self.mode == knave_config::WorkspaceMode::Synchronized
     }
 
     pub fn primary(&self) -> &Output {
@@ -377,16 +389,40 @@ impl Villain {
     pub(crate) fn configured_output_layout(&self) -> Option<&OutputLayout> {
         self.output_layout
             .as_ref()
-            .filter(|layout| !layout.mirror && layout.per_monitor())
+            .filter(|layout| !layout.mirror && layout.has_assignments())
     }
 
     pub(crate) fn workspace_number(&self, index: usize) -> u32 {
-        let stride = if self.configured_output_layout().is_some() {
-            1
-        } else {
-            self.workspace_stride()
-        };
-        (index / stride + 1) as u32
+        if let Some(layout) = self.configured_output_layout() {
+            if layout.globally_unique() {
+                return (index + 1) as u32;
+            }
+            let owner = Some(layout.owner_index(index));
+            return layout.assignments[..=index]
+                .iter()
+                .filter(|assignment| **assignment == owner)
+                .count() as u32;
+        }
+        (index / self.workspace_stride() + 1) as u32
+    }
+
+    pub(crate) fn numbered_workspace_id(&self, number: usize) -> Option<usize> {
+        let slot = number.checked_sub(1)?;
+        if let Some(layout) = self.configured_output_layout() {
+            if layout.globally_unique() {
+                return Some(number);
+            }
+            let owner = Some(layout.owner_index(self.active_workspace));
+            return layout
+                .assignments
+                .iter()
+                .enumerate()
+                .filter_map(|(index, assignment)| (*assignment == owner).then_some(index + 1))
+                .nth(slot);
+        }
+        let stride = self.workspace_stride();
+        slot.checked_mul(stride)?
+            .checked_add(self.active_workspace % stride + 1)
     }
 
     pub(crate) fn workspace_is_assigned(&self, index: usize) -> bool {

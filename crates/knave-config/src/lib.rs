@@ -444,8 +444,8 @@ pub struct CompositorBinding {
 pub enum WorkspaceMode {
     #[default]
     Independent,
-    Global,
-    PerMonitor,
+    Synchronized,
+    GloballyUnique,
 }
 
 /// Policy for next/previous navigation; explicit workspace selection is unaffected.
@@ -963,7 +963,7 @@ impl Config {
         self.compositor.gesture.validate()?;
         let numbered_rule_limit = match self.compositor.workspace.mode {
             WorkspaceMode::Independent => self.compositor.workspace.predefined,
-            WorkspaceMode::Global | WorkspaceMode::PerMonitor => 10,
+            WorkspaceMode::Synchronized | WorkspaceMode::GloballyUnique => 10,
         };
         for (index, rule) in self.compositor.window_rules.rule.iter().enumerate() {
             let matcher = &rule.matcher;
@@ -1064,6 +1064,13 @@ impl Config {
                     return Err(ConfigError::Invalid(
                         "compositor.output.display.workspaces.count must be between 1 and 4095"
                             .into(),
+                    ));
+                }
+                if !workspaces.ids.is_empty()
+                    && self.compositor.workspace.mode != WorkspaceMode::GloballyUnique
+                {
+                    return Err(ConfigError::Invalid(
+                        "explicit workspace IDs require globally_unique workspace mode".into(),
                     ));
                 }
                 if workspaces.ids.len() > workspaces.count as usize
@@ -1598,8 +1605,8 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
     let mut workspace = Table::new();
     workspace["mode"] = value(match config.compositor.workspace.mode {
         WorkspaceMode::Independent => "independent",
-        WorkspaceMode::Global => "global",
-        WorkspaceMode::PerMonitor => "per_monitor",
+        WorkspaceMode::Synchronized => "synchronized",
+        WorkspaceMode::GloballyUnique => "globally_unique",
     });
     workspace["skip_empty"] = value(config.compositor.workspace.skip_empty);
     workspace["predefined"] = value(i64::from(config.compositor.workspace.predefined));

@@ -1049,22 +1049,22 @@ pub(crate) fn handle_keyboard_key_from_source(
     };
     match action {
         Some(KeyboardAction::FinishInteraction(commit)) => state.finish_interaction_key(commit),
-        Some(KeyboardAction::Dispatch(mut dispatch)) => {
-            if state.outputs_extended() && state.configured_output_layout().is_none() {
-                let stride = state.workspace_stride();
-                let local_id = |number: usize| {
-                    (number - 1)
-                        .saturating_mul(stride)
-                        .saturating_add(state.active_workspace % stride + 1)
-                };
-                dispatch = match dispatch {
-                    Dispatch::FocusWorkspace(number) => Dispatch::FocusWorkspace(local_id(number)),
-                    Dispatch::MoveFocusedToWorkspace(number) => {
-                        Dispatch::MoveFocusedToWorkspace(local_id(number))
-                    }
-                    other => other,
-                };
-            }
+        Some(KeyboardAction::Dispatch(dispatch)) => {
+            let dispatch = match dispatch {
+                Dispatch::FocusWorkspace(number) => {
+                    let Some(id) = state.numbered_workspace_id(number) else {
+                        return;
+                    };
+                    Dispatch::FocusWorkspace(id)
+                }
+                Dispatch::MoveFocusedToWorkspace(number) => {
+                    let Some(id) = state.numbered_workspace_id(number) else {
+                        return;
+                    };
+                    Dispatch::MoveFocusedToWorkspace(id)
+                }
+                other => other,
+            };
             if let Err(error) = state.dispatch(dispatch) {
                 tracing::debug!(%error, "keybind dispatch had no effect");
             }

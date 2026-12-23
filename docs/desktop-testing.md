@@ -229,17 +229,18 @@ The monitor shortcuts are `MOD+Backslash` to focus the next output and
 Extended workspace policy is set at session startup through
 `compositor.workspace.mode`:
 
-- `independent` gives each output its own workspace list, with local numbers.
-- `global` changes every output to the same workspace number together. Each
+- `independent` is the default. Each output has its own workspace list and local
+  numbers. Display rules can override its starting count and whether it grows.
+- `synchronized` changes every output to the same workspace number together. Each
   output still has its own windows and tiling area.
-- `per_monitor` assigns globally numbered workspaces to outputs. A numbered
+- `globally_unique` assigns globally numbered workspaces to outputs. A numbered
   binding focuses the output that owns the requested workspace. Relative
   navigation stays on the current output. Each monitor can have a fixed count
   or grow dynamically. Set its policy on a display rule.
 
 ```toml
 [compositor.workspace]
-mode = "per_monitor"
+mode = "globally_unique"
 predefined = 2
 
 [[compositor.output.display]]
@@ -251,14 +252,16 @@ name = "DP-2"
 workspaces = { count = 3, dynamic = false, ids = [2, 4, 6] }
 ```
 
-Unmatched outputs in per-monitor mode start with the predefined count and
-grow dynamically. Optional `ids` reserve initial global IDs. Remaining IDs
+Unmatched outputs start with the predefined count and grow dynamically. To use
+the same per-output counts with local numbering, set `mode = "independent"`
+and omit `ids`. Globally Unique mode accepts optional `ids` to reserve initial
+global IDs. Remaining IDs
 are assigned in output order, one workspace per output per round. Dynamic
 workspaces append after the largest initial ID. The desktop
 snapshot and explicit CLI workspace targets use global IDs in all modes.
 Single-output and mirror modes use one workspace list.
 
-Run the three-mode smoke check with Kitty and ImageMagick installed. It
+Run the workspace mode smoke check with Kitty and ImageMagick installed. It
 records a clip for each policy and verifies monitor shortcuts, workspace
 ownership, and the output on which Overview renders.
 
