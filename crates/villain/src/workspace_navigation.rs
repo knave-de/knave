@@ -51,13 +51,19 @@ impl Villain {
         }
         let stride = self.workspace_stride();
         let offset = source % stride;
-        let occupied: Vec<_> = self
-            .workspaces
-            .iter()
-            .skip(offset)
-            .step_by(stride)
-            .map(|workspace| !workspace.is_empty())
-            .collect();
+        let occupied: Vec<_> = if self.synchronized_workspaces() {
+            self.workspaces
+                .chunks(stride)
+                .map(|group| group.iter().any(|workspace| !workspace.is_empty()))
+                .collect()
+        } else {
+            self.workspaces
+                .iter()
+                .skip(offset)
+                .step_by(stride)
+                .map(|workspace| !workspace.is_empty())
+                .collect()
+        };
         target(
             &occupied,
             source / stride,

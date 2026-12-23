@@ -359,13 +359,15 @@ impl Villain {
         self.request_repaint();
     }
 
-    pub(crate) fn last_workspace_in_group(&self, workspace: usize) -> usize {
-        let stride = self.workspace_stride();
-        if self
-            .output_layout
+    pub(crate) fn synchronized_workspaces(&self) -> bool {
+        self.output_layout
             .as_ref()
             .is_some_and(|layout| !layout.is_mirrored() && layout.synchronized())
-        {
+    }
+
+    pub(crate) fn last_workspace_in_group(&self, workspace: usize) -> usize {
+        let stride = self.workspace_stride();
+        if self.synchronized_workspaces() {
             workspace / stride * stride + stride - 1
         } else {
             workspace
