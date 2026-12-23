@@ -16,7 +16,15 @@ use smithay::{
             TabletToolEvent, TabletToolTipState, TouchEvent,
         },
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{Bind, damage::OutputDamageTracker, gles::GlesRenderer},
+        renderer::{
+            Bind,
+            damage::OutputDamageTracker,
+            element::{
+                Kind,
+                texture::{TextureBuffer, TextureRenderElement},
+            },
+            gles::{GlesRenderer, GlesTexture},
+        },
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{all_gpus, primary_gpu},
     },
@@ -64,6 +72,12 @@ impl DrmOutput {
     }
 }
 
+struct MirrorFrame {
+    logical_size: smithay::utils::Size<i32, smithay::utils::Logical>,
+    physical_size: smithay::utils::Size<i32, smithay::utils::Physical>,
+    buffer: TextureBuffer<GlesTexture>,
+}
+
 pub struct Tty {
     // Display resources drop before the event loop's libseat notifier.
     // Index 0 sits at the layout origin.
@@ -73,10 +87,15 @@ pub struct Tty {
     active: bool,
     powered_down: bool,
     pub session: LibSeatSession,
+    mirror_cache: Option<MirrorFrame>,
     input_devices: Vec<smithay::reexports::input::Device>,
 }
 
 impl Tty {
+    pub(crate) fn clear_mirror_cache(&mut self) {
+        self.mirror_cache = None;
+    }
+
     pub(crate) fn update_keyboard_leds(&mut self, leds: smithay::reexports::input::Led) {
         for device in &mut self.input_devices {
             if device.has_capability(smithay::reexports::input::DeviceCapability::Keyboard) {
@@ -92,6 +111,7 @@ impl Tty {
         scale: f64,
         space: &mut smithay::desktop::Space<smithay::desktop::Window>,
     ) -> Option<smithay::utils::Size<i32, smithay::utils::Logical>> {
+        self.mirror_cache = None;
         let mut x = 0;
         let mut primary = None;
         for output in self.outputs.iter().map(|drm| &drm.output) {
@@ -316,10 +336,10 @@ pub fn init(
         .into();
     if let [first, second] = outputs.as_slice() {
         // Workspace 1 starts on the left output and workspace 2 on the right.
-        state.output_pair = Some(crate::output_pair::OutputPair::new(
-            first.output.clone(),
-            second.output.clone(),
-        ));
+        let mut pair =
+            crate::output_pair::OutputPair::new(first.output.clone(), second.output.clone());
+        pair.set_mirror(state.config.output.mirror, state.active_workspace);
+        state.output_pair = Some(pair);
     }
     let size = primary_mode.size;
     let output_count = outputs.len();
@@ -330,6 +350,7 @@ pub fn init(
         active: true,
         powered_down: false,
         session: session.clone(),
+        mirror_cache: None,
         input_devices: Vec::new(),
     });
 
@@ -406,6 +427,7 @@ pub fn init(
                 state.refresh_pointer(0);
                 if let Some(tty) = state.tty.as_mut() {
                     tty.active = false;
+                    tty.clear_mirror_cache();
                     tty.drm.pause();
                     for output in &mut tty.outputs {
                         // A VT switch can prevent delivery of the last flip event.
@@ -459,12 +481,15 @@ impl Tty {
 
     /// Render output `index` into its next buffer and queue a flip if damaged.
     fn render(&mut self, index: usize, state: &mut Villain) -> Result<(), Box<dyn Error>> {
+        if state.outputs_mirrored() {
+            return self.render_mirrored(index, state);
+        }
         let drm = &mut self.outputs[index];
         let (mut buffer, age) = drm.surface.next_buffer()?;
         let mut framebuffer = self.renderer.bind(&mut buffer)?;
         let now = state.start_time.elapsed();
         let scale = state.config.output_scale;
-        let paired = state.output_pair.is_some();
+        let paired = state.outputs_extended();
         let (origin, size) = match state.space.output_geometry(&drm.output) {
             Some(geometry) if paired => (geometry.loc.to_f64(), geometry.size),
             _ => (Default::default(), state.output_size),
@@ -516,6 +541,118 @@ impl Tty {
             drm.lock_flip = state.session_lock.active;
         }
         state.schedule_frame_callbacks(&drm.output);
+        Ok(())
+    }
+
+    fn render_mirrored(&mut self, index: usize, state: &mut Villain) -> Result<(), Box<dyn Error>> {
+        let scale = state.config.output_scale;
+        let primary_size = state.output_size;
+        let primary_phys = primary_size.to_physical_precise_round(scale);
+        let primary_output = self.outputs[0].output.clone();
+        if index == 0 || self.mirror_cache.is_none() {
+            let now = state.start_time.elapsed();
+            let texture = if state.session_lock.active {
+                let elements =
+                    state
+                        .session_lock
+                        .elements(&mut self.renderer, &primary_output, (0, 0), scale);
+                crate::appearance::render::render_night_texture(
+                    &mut self.renderer,
+                    primary_phys,
+                    scale,
+                    &elements,
+                )?
+            } else {
+                let cursor_elements = state.cursor.render_elements(
+                    &mut self.renderer,
+                    state.pointer_location,
+                    now,
+                    scale,
+                );
+                let elements =
+                    crate::overview_render::elements(state, &mut self.renderer, cursor_elements)?;
+                if state.appearance_renderer.retired_pending() {
+                    state.request_repaint();
+                }
+                let elements = state.night_light.apply(
+                    0,
+                    &mut self.renderer,
+                    primary_size,
+                    scale,
+                    elements,
+                )?;
+                crate::appearance::render::render_night_texture(
+                    &mut self.renderer,
+                    primary_phys,
+                    scale,
+                    &elements,
+                )?
+            };
+            let tex_buffer =
+                TextureBuffer::from_texture(&self.renderer, texture, 1, Transform::Normal, None);
+            self.mirror_cache = Some(MirrorFrame {
+                logical_size: primary_size,
+                physical_size: primary_phys,
+                buffer: tex_buffer,
+            });
+            if index == 0
+                && let Some(secondary) = self.outputs.get_mut(1)
+            {
+                secondary.dirty = true;
+            }
+        }
+        let cached = self.mirror_cache.as_ref().unwrap();
+        let src = smithay::utils::Rectangle::from_size(
+            (
+                f64::from(cached.physical_size.w),
+                f64::from(cached.physical_size.h),
+            )
+                .into(),
+        );
+        let drm = &mut self.outputs[index];
+        let target_size = drm
+            .output
+            .current_mode()
+            .map(|mode| crate::render::output_logical_size(mode.size, scale))
+            .unwrap_or(cached.logical_size);
+        let fit = if index == 0 {
+            smithay::utils::Rectangle::from_size(cached.logical_size)
+        } else {
+            crate::output_pair::mirror_fit(
+                cached.logical_size,
+                smithay::utils::Rectangle::from_size(target_size),
+            )
+        };
+        let element = TextureRenderElement::from_texture_buffer(
+            (f64::from(fit.loc.x), f64::from(fit.loc.y)),
+            &cached.buffer,
+            Some(1.0),
+            Some(src),
+            Some(fit.size),
+            Kind::Unspecified,
+        );
+        let (mut buffer, _age) = drm.surface.next_buffer()?;
+        let mut framebuffer = self.renderer.bind(&mut buffer)?;
+        let result = drm.damage.render_output(
+            &mut self.renderer,
+            &mut framebuffer,
+            0,
+            &[element],
+            [0.0, 0.0, 0.0, 1.0],
+        )?;
+        let sync = result.sync.clone();
+        let damage = result.damage.cloned();
+        drop(framebuffer);
+        if let Some(damage) = damage {
+            drm.surface.queue_buffer(Some(sync), Some(damage), ())?;
+            drm.pending = true;
+            drm.lock_flip = state.session_lock.active;
+        }
+        if index == 0 {
+            state.schedule_frame_callbacks(&primary_output);
+        } else {
+            state.schedule_frame_callbacks(&drm.output);
+        }
         Ok(())
     }
 }

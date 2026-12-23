@@ -6,7 +6,11 @@ use smithay::{
             AbsolutePositionEvent, Axis, AxisSource, Event, InputEvent, KeyState, PointerAxisEvent,
             PointerButtonEvent, TouchEvent,
         },
-        renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
+        renderer::{
+            damage::OutputDamageTracker,
+            element::texture::{TextureBuffer, TextureRenderElement},
+            gles::{GlesRenderer, GlesTexture},
+        },
         winit::{self, WinitEvent},
     },
     desktop::{Space, Window},
@@ -26,10 +30,15 @@ pub struct Winit {
     backend: winit::WinitGraphicsBackend<GlesRenderer>,
     output: Output,
     damage: OutputDamageTracker,
+    mirror_cache: Option<TextureBuffer<GlesTexture>>,
     redraw_requested: bool,
 }
 
 impl Winit {
+    pub(crate) fn clear_mirror_cache(&mut self) {
+        self.mirror_cache = None;
+    }
+
     pub fn request_redraw(&mut self) {
         if !self.redraw_requested {
             self.backend.window().request_redraw();
@@ -156,13 +165,16 @@ pub fn init_winit(
     state.space.map_output(&output, (0, 0));
     if std::env::var_os("VILLAIN_TEST_TWO_OUTPUTS").is_some_and(|flag| flag == "1") {
         let second = nested_output(state, "villain-output-2");
-        state.output_pair = Some(crate::output_pair::OutputPair::new(output.clone(), second));
+        let mut pair = crate::output_pair::OutputPair::new(output.clone(), second);
+        pair.set_mirror(state.config.output.mirror, state.active_workspace);
+        state.output_pair = Some(pair);
     }
     let damage = OutputDamageTracker::from_output(&output);
     let mut winit = Winit {
         backend,
         output,
         damage,
+        mirror_cache: None,
         redraw_requested: false,
     };
     state.output_size = winit.set_scale(output_scale, state.output_pair.as_ref(), &mut state.space);
@@ -193,14 +205,15 @@ pub fn init_winit(
             WinitEvent::Input(_) if state.session_lock.active => {}
             WinitEvent::Input(InputEvent::PointerMotionAbsolute { event }) => {
                 state.activity();
-                state.handle_absolute_pointer_motion(
-                    (
-                        event.x() / state.config.output_scale,
-                        event.y() / state.config.output_scale,
-                    )
-                        .into(),
-                    event.time(),
-                );
+                let mut location = (
+                    event.x() / state.config.output_scale,
+                    event.y() / state.config.output_scale,
+                )
+                    .into();
+                if state.outputs_mirrored() {
+                    location = state.clamp_to_outputs(location);
+                }
+                state.handle_absolute_pointer_motion(location, event.time());
             }
             WinitEvent::Input(InputEvent::PointerButton { event }) => {
                 state.activity();
@@ -358,6 +371,98 @@ fn render_frame(state: &mut Villain) {
         let age = winit.backend.buffer_age().unwrap_or(0);
         let host_size = output_logical_size(winit.backend.window_size(), state.config.output_scale);
         let (renderer, mut framebuffer) = winit.backend.bind()?;
+        if state.outputs_mirrored() {
+            let scale = state.config.output_scale;
+            let primary_size = state.output_size;
+            let primary_phys = primary_size.to_physical_precise_round(scale);
+            let secondary = state
+                .output_pair
+                .as_ref()
+                .map(|pair| pair.secondary.clone());
+            let texture = if state.session_lock.active {
+                let elements = state
+                    .session_lock
+                    .elements(renderer, &winit.output, (0, 0), scale);
+                crate::appearance::render::render_night_texture(
+                    renderer,
+                    primary_phys,
+                    scale,
+                    &elements,
+                )?
+            } else {
+                let now = state.start_time.elapsed();
+                let cursor_elements =
+                    state
+                        .cursor
+                        .render_elements(renderer, state.pointer_location, now, scale);
+                let primary_elements =
+                    crate::overview_render::elements(state, renderer, cursor_elements)?;
+                if state.appearance_renderer.retired_pending() {
+                    state.request_repaint();
+                }
+                let primary_elements =
+                    state
+                        .night_light
+                        .apply(0, renderer, primary_size, scale, primary_elements)?;
+                crate::appearance::render::render_night_texture(
+                    renderer,
+                    primary_phys,
+                    scale,
+                    &primary_elements,
+                )?
+            };
+            let buffer = TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None);
+            winit.mirror_cache = Some(buffer);
+            let buffer = winit.mirror_cache.as_ref().unwrap();
+            let src = smithay::utils::Rectangle::from_size(
+                (f64::from(primary_phys.w), f64::from(primary_phys.h)).into(),
+            );
+            let mut mirror_elements = vec![TextureRenderElement::from_texture_buffer(
+                (0.0, 0.0),
+                buffer,
+                Some(1.0),
+                Some(src),
+                Some(primary_size),
+                smithay::backend::renderer::element::Kind::Unspecified,
+            )];
+            if let Some(geometry) = secondary.and_then(|o| state.space.output_geometry(&o)) {
+                let fit = crate::output_pair::mirror_fit(primary_size, geometry);
+                mirror_elements.push(TextureRenderElement::from_texture_buffer(
+                    (f64::from(fit.loc.x), f64::from(fit.loc.y)),
+                    buffer,
+                    Some(1.0),
+                    Some(src),
+                    Some(fit.size),
+                    smithay::backend::renderer::element::Kind::Unspecified,
+                ));
+            }
+            let result = winit.damage.render_output(
+                renderer,
+                &mut framebuffer,
+                0,
+                &mirror_elements,
+                [0.0, 0.0, 0.0, 1.0],
+            )?;
+            let damage = result.damage.cloned();
+            drop(framebuffer);
+            if let Some(damage) = damage {
+                winit.backend.submit(Some(&damage))?;
+                if state.session_lock.active {
+                    for output in state.space.outputs() {
+                        state.session_lock.presented(output);
+                    }
+                    state.ipc_server.poll_lock_waiters();
+                }
+            }
+            state.schedule_frame_callbacks(&winit.output);
+            if !state.session_lock.active {
+                let delay = state
+                    .cursor
+                    .next_animation_delay(state.start_time.elapsed());
+                state.schedule_cursor_frame(delay);
+            }
+            return Ok(());
+        }
         if state.session_lock.active {
             let scale = state.config.output_scale;
             let mut elements = Vec::new();
@@ -413,6 +518,7 @@ fn render_frame(state: &mut Villain) {
         }
         // A region selection already draws every output's frozen frame.
         if let Some(outputs) = &state.output_pair
+            && !outputs.is_mirrored()
             && !state.screenshot.selecting()
         {
             let secondary = outputs.secondary.clone();

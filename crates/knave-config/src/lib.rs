@@ -438,6 +438,13 @@ impl Default for TitlebarConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct OutputConfig {
+    /// Mirror the primary output's workspace onto the secondary output.
+    pub mirror: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct CompositorConfig {
     /// Logical-to-buffer output scale. Villain rounds to the nearest 1/120.
@@ -453,6 +460,8 @@ pub struct CompositorConfig {
     pub appearance: WindowAppearance,
     #[serde(default)]
     pub titlebar: TitlebarConfig,
+    #[serde(default)]
+    pub output: OutputConfig,
     #[serde(default = "default_locked_power_off_seconds")]
     pub locked_power_off_seconds: u32,
     #[serde(default = "default_idle_lock_seconds")]
@@ -515,6 +524,7 @@ impl Default for CompositorConfig {
             gesture: gesture::GestureConfig::default(),
             appearance: WindowAppearance::default(),
             titlebar: TitlebarConfig::default(),
+            output: OutputConfig::default(),
             idle_lock_seconds: default_idle_lock_seconds(),
             locked_power_off_seconds: default_locked_power_off_seconds(),
             master_percent: default_master_percent(),
@@ -1398,6 +1408,11 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
     let mut titlebar = Table::new();
     titlebar["enabled"] = value(config.compositor.titlebar.enabled);
     merge_known_table(&mut document["compositor"], "titlebar", &titlebar);
+    if config.compositor.output != previous.compositor.output {
+        let mut output = Table::new();
+        output["mirror"] = value(config.compositor.output.mirror);
+        merge_known_table(&mut document["compositor"], "output", &output);
+    }
     let mut workspace = Table::new();
     workspace["skip_empty"] = value(config.compositor.workspace.skip_empty);
     workspace["predefined"] = value(i64::from(config.compositor.workspace.predefined));
@@ -2466,6 +2481,37 @@ stay_on_top = true
 
         assert!(toml::from_str::<Config>("[session]\nwindow_controls = \"invalid\"\n").is_err());
         assert!(toml::from_str::<Config>("[compositor.titlebar]\nenabled = \"no\"\n").is_err());
+    }
+
+    #[test]
+    fn output_mirror_defaults_round_trip_and_preserve_unknown_keys() {
+        let defaults = Config::default();
+        assert!(!defaults.compositor.output.mirror);
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("knave-config-output-mirror-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+        let path = temp_dir.join("config.toml");
+
+        fs::write(
+            &path,
+            "[compositor.output]\nmirror = true\nfuture_option = 7\n",
+        )
+        .unwrap();
+        let mut document = ConfigDocument::load(&path).unwrap();
+        assert!(document.config().compositor.output.mirror);
+        let mut updated = document.config().clone();
+        updated.compositor.output.mirror = false;
+        document.write(updated).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("future_option = 7"), "{saved}");
+        assert!(saved.contains("mirror = false"), "{saved}");
+        let reloaded = ConfigDocument::load(&path).unwrap();
+        assert!(!reloaded.config().compositor.output.mirror);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+        assert!(toml::from_str::<Config>("[compositor.output]\nmirror = \"yes\"\n").is_err());
     }
 }
 

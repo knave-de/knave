@@ -258,8 +258,9 @@ class Harness:
         run([str(self.binaries['knave']), 'snapshot'], env=self.env)
         effective = tomllib.loads((self.directory / 'config.toml').read_text())
         shell_config = effective.get('shell', {})
+        mirrored = effective.get('compositor', {}).get('output', {}).get('mirror', False)
         roles = {'bar'} if shell_config.get('start_bar', True) else set()
-        if self.args.two_outputs and 'bar' in roles:
+        if self.args.two_outputs and not mirrored and 'bar' in roles:
             roles.add('bar-secondary')
         if effective.get('notifications', {}).get('enabled', True):
             roles.add('notifications')
@@ -268,7 +269,7 @@ class Harness:
 
         if shell_config.get('wallpaper', {}).get('image'):
             roles.add('wallpaper')
-            if self.args.two_outputs:
+            if self.args.two_outputs and not mirrored:
                 roles.add('wallpaper-secondary')
         self.wait_for(lambda: shell_services_ready(self.ready_directory, roles),
                       'configured shell services')

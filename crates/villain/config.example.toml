@@ -18,6 +18,11 @@ switch_to_new_window_workspace = true
 # file next to config.toml is ignored.
 # environment_file = "environment"
 
+# Mirror the primary output onto the secondary output.
+# Live-reloadable via `knave reload`.
+[compositor.output]
+mirror = false
+
 # MOD+SHIFT+1..9 sends the focused window (and its dialogs) to that workspace.
 # MOD+SHIFT+0 sends it to workspace 10; focus stays on the source workspace.
 # Override with dispatch = "move-to-workspace" and args = ["2"].
