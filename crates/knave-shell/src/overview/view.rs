@@ -57,16 +57,17 @@ const DRAG_ELEMENT_ID_BASE: u64 = 0x230_0000_0000;
 
 struct DockItem {
     name: String,
+    app_id: String,
     icon: String,
     catalog_index: Option<usize>,
     windows: Vec<WindowSummary>,
 }
 
-fn desktop_id_key(id: &str) -> String {
+pub(super) fn desktop_id_key(id: &str) -> String {
     id.strip_suffix(".desktop").unwrap_or(id).to_lowercase()
 }
 
-fn catalog_index(catalog: &Catalog, app_id: &str) -> Option<usize> {
+pub(super) fn catalog_index(catalog: &Catalog, app_id: &str) -> Option<usize> {
     let key = desktop_id_key(app_id);
     let mut named = None;
     for index in 0..catalog.len() {
@@ -82,7 +83,21 @@ fn catalog_index(catalog: &Catalog, app_id: &str) -> Option<usize> {
 }
 
 impl Overview {
+    fn dock_item_at(&self, point: [f32; 2]) -> Option<(String, Rect)> {
+        self.dock_hit_regions
+            .iter()
+            .find(|(rect, _)| contains(*rect, point))
+            .map(|(rect, app)| (app.clone(), *rect))
+    }
+
     pub(super) fn compose(&mut self) -> Element {
+        self.compose_with_context_menu(None)
+    }
+
+    pub(super) fn compose_with_context_menu(
+        &mut self,
+        menu_measure: Option<(&mut dyn TextMeasurer, ThemePolicy, &str)>,
+    ) -> Element {
         self.targets.clear();
         self.panes.clear();
         self.pane_cards.clear();
@@ -336,6 +351,11 @@ impl Overview {
             root.children.push(self.search_results(results_rect));
         }
         root.children.push(self.dock(width, height));
+        if let Some((text, policy, user_theme_css)) = menu_measure
+            && let Some(menu) = self.dock_context_menu(width, height, text, policy, user_theme_css)
+        {
+            root.children.push(menu);
+        }
         let footer = if self.pending && self.hide_after_action {
             Some("Opening…".to_owned())
         } else {
@@ -370,6 +390,8 @@ impl Overview {
     }
 
     fn dock(&mut self, width: f32, height: f32) -> Element {
+        self.dock_hit_regions.clear();
+        self.dock_context_menu_bounds = None;
         let Some(workspace) = self.workspace else {
             return panel(DOCK_ELEMENT_ID_BASE, Rect::new(0.0, height, 0.0, 0.0));
         };
@@ -433,6 +455,14 @@ impl Overview {
                     indexes.insert(key.clone(), item_index);
                     items.push(DockItem {
                         name,
+                        app_id: matched
+                            .and_then(|index| match &self.apps {
+                                Apps::Ready(catalog) => {
+                                    catalog.get(index).map(|app| app.id.clone())
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| window.app_id.clone()),
                         icon,
                         catalog_index: matched,
                         windows: Vec::new(),
@@ -476,6 +506,7 @@ impl Overview {
             indexes.insert(key, items.len());
             items.push(DockItem {
                 name,
+                app_id: app.map_or_else(|| pinned.clone(), |(_, app)| app.id.clone()),
                 icon,
                 catalog_index,
                 windows,
@@ -567,26 +598,30 @@ impl Overview {
                 .or_else(|| item.windows.first())
                 .map(|window| Target::DockWindow(window.id))
                 .or_else(|| item.catalog_index.map(Target::App));
+            let item_rect = Rect::new(
+                x + item_offset
+                    + slot as f32 * (item_width + gap)
+                    + if divider_on_page && first + slot >= running_count {
+                        divider_space
+                    } else {
+                        0.0
+                    },
+                y + 4.0,
+                item_width,
+                58.0,
+            );
+            self.dock_hit_regions.push((item_rect, item.app_id.clone()));
             let mut button = placed(
                 Element::new(id.0, Widget::Button(String::new())),
-                Rect::new(
-                    item_offset
-                        + slot as f32 * (item_width + gap)
-                        + if divider_on_page && first + slot >= running_count {
-                            divider_space
-                        } else {
-                            0.0
-                        },
-                    4.0,
-                    item_width,
-                    58.0,
-                ),
+                Rect::new(item_rect.x - x, 4.0, item_width, 58.0),
             );
             button.classes.push("overview-dock-app".into());
             if item.windows.is_empty() {
                 button.classes.push("overview-dock-app-idle".into());
             }
-            button.enabled = target.is_some() && !self.pending;
+            // Keep a pinned row hit-testable so its context menu remains usable
+            // even when the application catalog cannot currently launch it.
+            button.enabled = !self.pending;
             button.tooltip = Some(if item.windows.len() > 1 {
                 format!(
                     "{} · {} windows",
@@ -650,6 +685,144 @@ impl Overview {
         }
         dock
     }
+
+    fn dock_context_menu_elements(
+        label: &str,
+        menu_bounds: Rect,
+        action_size: [f32; 2],
+    ) -> (Element, Element) {
+        let mut menu = panel(DOCK_ELEMENT_ID_BASE + 0x6000, menu_bounds);
+        menu.classes.push("overview-dock-context-menu".into());
+        let button_id = ElementId(DOCK_ELEMENT_ID_BASE + 0x6001);
+        let mut action = placed(
+            Element::new(button_id.0, Widget::Button(label.into()))
+                .class("overview-control")
+                .class("overview-dock-context-action"),
+            Rect::new(0.0, 0.0, action_size[0], action_size[1]),
+        );
+        action.layout = action.layout.with_padding(Insets::symmetric(0.0, 8.0));
+        action.style.text.wrap = TextWrap::None;
+        (menu, action)
+    }
+
+    fn dock_context_menu(
+        &mut self,
+        width: f32,
+        height: f32,
+        text: &mut dyn TextMeasurer,
+        policy: ThemePolicy,
+        user_theme_css: &str,
+    ) -> Option<Element> {
+        let (app_id, point) = self.dock_context.clone()?;
+        let (_, item_rect) = self.dock_item_at(point)?;
+        let pinned = self.pinned_apps.iter().any(|pin| {
+            desktop_id_key(pin) == desktop_id_key(&app_id)
+                || matches!(&self.apps, Apps::Ready(catalog) if catalog_index(catalog, pin)
+                    .and_then(|index| catalog.get(index))
+                    .is_some_and(|app| desktop_id_key(&app.id) == desktop_id_key(&app_id)))
+        });
+        let label = if pinned {
+            "Unpin from the dock"
+        } else {
+            "Pin to the dock"
+        };
+        let (mut probe_menu, probe_action) =
+            Self::dock_context_menu_elements(label, Rect::new(0.0, 0.0, 1.0, 1.0), [1.0, 1.0]);
+        let menu_id = probe_menu.id;
+        let action_id = probe_action.id;
+        probe_menu.children.push(probe_action);
+        let mut probe_root =
+            knave_shell_ui::styles::root(panel(1, Rect::new(0.0, 0.0, 1.0, 1.0)), self.theme)
+                .class("shell-overlay");
+        probe_root.children.push(probe_menu);
+        let (
+            menu_border_h,
+            menu_border_v,
+            action_border_h,
+            action_border_v,
+            action_pad,
+            text_style,
+        ) = match Scene::new(probe_root).ok().and_then(|mut probe| {
+            probe
+                .set_theme_policy_stylesheets(
+                    policy,
+                    knave_shell_ui::styles::STYLESHEET,
+                    user_theme_css,
+                )
+                .ok()?;
+            Some(probe)
+        }) {
+            Some(probe) => {
+                let menu_style = probe.computed_style(menu_id);
+                let action_style = probe.computed_style(action_id);
+                let (mb_h, mb_v) = menu_style.map_or((0.0, 0.0), |s| {
+                    (
+                        s.borders.left.width + s.borders.right.width,
+                        s.borders.top.width + s.borders.bottom.width,
+                    )
+                });
+                let (ab_h, ab_v, pad, mut style) = action_style.map_or(
+                    (
+                        0.0,
+                        0.0,
+                        Insets::symmetric(0.0, 8.0),
+                        knave_ui::TextStyle::default(),
+                    ),
+                    |s| {
+                        (
+                            s.borders.left.width + s.borders.right.width,
+                            s.borders.top.width + s.borders.bottom.width,
+                            s.padding,
+                            s.style.text,
+                        )
+                    },
+                );
+                style.wrap = TextWrap::None;
+                (mb_h, mb_v, ab_h, ab_v, pad, style)
+            }
+            None => {
+                let style = knave_ui::TextStyle {
+                    wrap: TextWrap::None,
+                    ..Default::default()
+                };
+                (2.0, 2.0, 0.0, 0.0, Insets::symmetric(0.0, 8.0), style)
+            }
+        };
+        let measured = text.measure(label, &text_style, f32::MAX);
+        let text_w = measured.size[0].ceil();
+        let text_h = measured.size[1].max(text_style.line_height).ceil();
+        let action_pad_h = action_pad.left + action_pad.right;
+        let action_pad_v = action_pad.top + action_pad.bottom;
+        let raw_action_w = text_w + action_border_h + action_pad_h;
+        let raw_action_h =
+            (text_h + action_border_v + 16.0).max(text_h + action_border_v + action_pad_v);
+        let menu_width = (raw_action_w + menu_border_h).min(width);
+        let menu_height = (raw_action_h + menu_border_v).min(height);
+        let action_width = (menu_width - menu_border_h).max(0.0);
+        let action_height = (menu_height - menu_border_v).max(0.0);
+        let bounds = Rect::new(
+            (item_rect.x + item_rect.width - menu_width).clamp(0.0, (width - menu_width).max(0.0)),
+            (item_rect.y - menu_height - 6.0).clamp(
+                self.bar_height(),
+                (height - menu_height).max(self.bar_height()),
+            ),
+            menu_width,
+            menu_height,
+        );
+        self.dock_context_menu_bounds = Some(bounds);
+        let (mut menu, action) =
+            Self::dock_context_menu_elements(label, bounds, [action_width, action_height]);
+        self.targets.insert(
+            action.id,
+            Target::DockApp {
+                app_id,
+                pin: !pinned,
+            },
+        );
+        menu.children.push(action);
+        Some(menu)
+    }
+
     // Retained controls route the shared component's hit targets; all pixels
     // come directly from its display list in frame().
     fn status_bar(&mut self, width: f32) -> Element {
