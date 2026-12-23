@@ -41,6 +41,7 @@ mod state;
 mod tablet_touch;
 mod tty;
 mod virtual_keyboard;
+mod vrr;
 mod window_grab;
 mod workspace_motion;
 mod workspace_navigation;

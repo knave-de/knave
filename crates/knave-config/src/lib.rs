@@ -289,6 +289,96 @@ impl DeviceClickMethod {
     }
 }
 
+/// Variable Refresh Rate policy for a matched output.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VrrMode {
+    #[default]
+    Off,
+    On,
+    Fullscreen,
+}
+
+impl VrrMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+            Self::Fullscreen => "fullscreen",
+        }
+    }
+}
+
+/// Parsed `WIDTHxHEIGHT` or `WIDTHxHEIGHT@HZ` display mode selector.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ParsedOutputMode {
+    pub width: u16,
+    pub height: u16,
+    pub refresh_mhz: Option<u32>,
+}
+
+/// Parse an output mode selector such as `"1920x1080"` or `"2560x1440@144"`.
+pub fn parse_output_mode(value: &str) -> Result<ParsedOutputMode, String> {
+    if value.trim() != value || value.is_empty() {
+        return Err("must be formatted as WIDTHxHEIGHT or WIDTHxHEIGHT@HZ".into());
+    }
+    let (resolution, refresh) = match value.split_once('@') {
+        Some((res, hz)) => (res, Some(hz)),
+        None => (value, None),
+    };
+    let Some((width, height)) = resolution.split_once('x') else {
+        return Err(format!(
+            "{value:?} must be formatted as WIDTHxHEIGHT or WIDTHxHEIGHT@HZ"
+        ));
+    };
+    let parse_dim = |raw: &str, axis: &str| -> Result<u16, String> {
+        let dim = raw
+            .parse::<u16>()
+            .map_err(|_| format!("{value:?} has invalid {axis}"))?;
+        if dim == 0 {
+            return Err(format!("{value:?} {axis} must be greater than 0"));
+        }
+        Ok(dim)
+    };
+    let width = parse_dim(width, "width")?;
+    let height = parse_dim(height, "height")?;
+    let refresh_mhz = match refresh {
+        None => None,
+        Some(raw) => {
+            let hz = raw
+                .parse::<f64>()
+                .map_err(|_| format!("{value:?} has invalid refresh rate"))?;
+            if !hz.is_finite() || !(1.0..=1000.0).contains(&hz) {
+                return Err(format!(
+                    "{value:?} refresh rate must be between 1 and 1000 Hz"
+                ));
+            }
+            Some((hz * 1000.0).round() as u32)
+        }
+    };
+    Ok(ParsedOutputMode {
+        width,
+        height,
+        refresh_mhz,
+    })
+}
+
+/// One `[[compositor.output.display]]` rule for a display output.
+///
+/// `name` is matched case-insensitively against the output connector name
+/// (such as `eDP-1`, `DP-1`, or `HDMI-A-1`) and supports `*` and `?` wildcards.
+/// Later matching rules override earlier ones for any field they set.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CompositorOutputConfig {
+    pub name: String,
+    /// Optional mode selector (`WIDTHxHEIGHT` or `WIDTHxHEIGHT@HZ`); omitted
+    /// keeps the connector's preferred mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrr: Option<VrrMode>,
+}
+
 /// One `[[compositor.device]]` rule for a libinput device.
 ///
 /// `name` is matched case-insensitively against the runtime device name and
@@ -438,11 +528,14 @@ impl Default for TitlebarConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct OutputConfig {
     /// Mirror the primary output's workspace onto the secondary output.
     pub mirror: bool,
+    /// Per-output overrides, matched by connector name and applied in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub display: Vec<CompositorOutputConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -932,6 +1025,18 @@ impl Config {
         if self.compositor.modkey.trim().is_empty() {
             return Err(ConfigError::Invalid("compositor.modkey is empty".into()));
         }
+        for output in &self.compositor.output.display {
+            if output.name.trim().is_empty() {
+                return Err(ConfigError::Invalid(
+                    "compositor.output.display.name must not be empty".into(),
+                ));
+            }
+            if let Some(mode) = &output.mode {
+                parse_output_mode(mode).map_err(|error| {
+                    ConfigError::Invalid(format!("compositor.output.display.mode {error}"))
+                })?;
+            }
+        }
         for device in &self.compositor.device {
             if device.name.trim().is_empty() {
                 return Err(ConfigError::Invalid(
@@ -1411,6 +1516,23 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
     if config.compositor.output != previous.compositor.output {
         let mut output = Table::new();
         output["mirror"] = value(config.compositor.output.mirror);
+        if !config.compositor.output.display.is_empty()
+            || !previous.compositor.output.display.is_empty()
+        {
+            let mut displays = ArrayOfTables::new();
+            for entry in &config.compositor.output.display {
+                let mut table = Table::new();
+                table["name"] = value(entry.name.clone());
+                if let Some(mode) = &entry.mode {
+                    table["mode"] = value(mode.clone());
+                }
+                if let Some(vrr) = entry.vrr {
+                    table["vrr"] = value(vrr.as_str());
+                }
+                displays.push(table);
+            }
+            output["display"] = Item::ArrayOfTables(displays);
+        }
         merge_known_table(&mut document["compositor"], "output", &output);
     }
     let mut workspace = Table::new();
@@ -2240,6 +2362,141 @@ mod tests {
 
         let output = fs::read_to_string(path).unwrap();
         assert!(!output.contains("environment_file"));
+    }
+
+    #[test]
+    fn output_rules_round_trip_validate_and_preserve_unknown_options() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(
+            &path,
+            r#"[compositor]
+future_option = 9
+
+[[compositor.output.display]]
+name = "eDP-1"
+mode = "1920x1080@120"
+vrr = "on"
+
+[[compositor.output.display]]
+name = "DP-*"
+mode = "2560x1440"
+vrr = "fullscreen"
+"#,
+        )
+        .unwrap();
+
+        let mut document = ConfigDocument::load(&path).unwrap();
+        assert_eq!(document.config().compositor.output.display.len(), 2);
+        assert_eq!(document.config().compositor.output.display[0].name, "eDP-1");
+        assert_eq!(
+            document.config().compositor.output.display[0]
+                .mode
+                .as_deref(),
+            Some("1920x1080@120")
+        );
+        assert_eq!(
+            document.config().compositor.output.display[0].vrr,
+            Some(VrrMode::On)
+        );
+        assert_eq!(document.config().compositor.output.display[1].name, "DP-*");
+        assert_eq!(
+            document.config().compositor.output.display[1]
+                .mode
+                .as_deref(),
+            Some("2560x1440")
+        );
+        assert_eq!(
+            document.config().compositor.output.display[1].vrr,
+            Some(VrrMode::Fullscreen)
+        );
+
+        assert_eq!(
+            parse_output_mode("1920x1080").unwrap(),
+            ParsedOutputMode {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: None,
+            }
+        );
+        assert_eq!(
+            parse_output_mode("1920x1080@59.94").unwrap(),
+            ParsedOutputMode {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: Some(59_940),
+            }
+        );
+        for bad_mode in [
+            "",
+            "1920",
+            "0x1080",
+            "1920x0",
+            "1920x1080@",
+            "1920x1080@0",
+            "1920x1080@NaN",
+            "1920x1080@1001",
+            " 1920x1080",
+        ] {
+            let mut bad = document.config().clone();
+            bad.compositor.output.display[0].mode = Some(bad_mode.into());
+            assert!(bad.validate().is_err(), "expected {bad_mode:?} to fail");
+        }
+
+        let mut invalid = document.config().clone();
+        invalid.compositor.output.display[0].name = "   ".into();
+        assert!(invalid.validate().is_err());
+
+        assert!(
+            toml::from_str::<Config>(
+                "[[compositor.output.display]]\nname = \"DP-1\"\nvrr = \"auto\"\n"
+            )
+            .is_err()
+        );
+
+        let mut edited = document.config().clone();
+        edited.compositor.output.display[0] = CompositorOutputConfig {
+            name: "HDMI-A-1".into(),
+            mode: Some("3840x2160@60".into()),
+            vrr: Some(VrrMode::Off),
+        };
+        document.write(edited).unwrap();
+
+        let reloaded = ConfigDocument::load(&path).unwrap();
+        assert_eq!(
+            reloaded.config().compositor.output.display[0].name,
+            "HDMI-A-1"
+        );
+        assert_eq!(
+            reloaded.config().compositor.output.display[0]
+                .mode
+                .as_deref(),
+            Some("3840x2160@60")
+        );
+        assert_eq!(
+            reloaded.config().compositor.output.display[0].vrr,
+            Some(VrrMode::Off)
+        );
+        assert_eq!(
+            reloaded.config().compositor.output.display[1]
+                .mode
+                .as_deref(),
+            Some("2560x1440")
+        );
+        assert_eq!(
+            reloaded.config().compositor.output.display[1].vrr,
+            Some(VrrMode::Fullscreen)
+        );
+        assert!(reloaded.source().contains("future_option = 9"));
+    }
+
+    #[test]
+    fn absent_output_rules_write_no_table() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        let mut document = ConfigDocument::load(&path).unwrap();
+        document.write(Config::default()).unwrap();
+        assert!(!document.source().contains("output"));
     }
 
     #[test]
