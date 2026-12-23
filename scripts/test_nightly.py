@@ -24,28 +24,58 @@ VERSIONS = {
 }
 
 
-def make_plan(previous=None, stable=None):
-    consumers = {n: (SHA[n], VERSIONS[n]) for n in nightly.CONSUMERS}
+STABLE_VERSIONS = {
+    "knave": "0.0.1",
+    "xdg-desktop-portal-knave": "0.0.1",
+    "knave-settings": "0.0.2",
+    "knave-files": "0.0.1",
+    "knave-notepad": "0.0.2",
+    "knave-welcome": "0.0.2",
+}
+
+
+def make_plan(previous=None, stable=None, stable_versions=None, versions=None):
+    pkg_versions = VERSIONS if versions is None else versions
+    consumers = {n: (SHA[n], pkg_versions[n]) for n in nightly.CONSUMERS}
     return nightly.build_plan(
-        SHA["knave"], VERSIONS["knave"], consumers, "20261220", 7, previous, stable
+        SHA["knave"],
+        pkg_versions["knave"],
+        consumers,
+        "20261220",
+        7,
+        previous,
+        stable,
+        STABLE_VERSIONS if stable_versions is None else stable_versions,
     )
 
 
 class PlanTests(unittest.TestCase):
     def test_versions_and_release_version(self):
         plan = make_plan()
-        self.assertEqual(plan["release_version"], "0.0.1-nightly.20261220.7")
-        self.assertEqual(plan["knave_core"], "v0.0.1-nightly.20261220.7")
+        self.assertEqual(plan["release_version"], "0.0.2-nightly.20261220.7")
+        self.assertEqual(plan["release_tag"], "v0.0.2-nightly.20261220.7")
+        self.assertEqual(plan["knave_core"], "v0.0.2-nightly.20261220.7")
+        self.assertEqual(plan["components"]["knave"]["cargo_version"], "0.0.1")
         self.assertEqual(
-            plan["components"]["knave-settings"]["version"], "0.0.2-nightly.20261220.7"
+            plan["components"]["knave-settings"]["version"], "0.0.3-nightly.20261220.7"
         )
+        self.assertEqual(
+            plan["components"]["knave-files"]["version"], "0.0.2-nightly.20261220.7"
+        )
+
+    def test_nightly_base_version_rules(self):
+        self.assertEqual(nightly.nightly_base_version("0.0.1", None), "0.0.1")
+        self.assertEqual(nightly.nightly_base_version("0.0.1", "0.0.1"), "0.0.2")
+        self.assertEqual(nightly.nightly_base_version("0.0.2", "0.0.2"), "0.0.3")
+        self.assertEqual(nightly.nightly_base_version("0.1.0", "0.0.1"), "0.1.0")
+        self.assertEqual(nightly.nightly_base_version("0.0.1", "0.0.4"), "0.0.5")
 
     def test_expected_assets(self):
         assets = nightly.expected_assets(make_plan())
         self.assertEqual(len(assets), 8)
-        self.assertIn("knave-v0.0.1-nightly.20261220.7-linux-x86_64-debian.tar.gz", assets)
+        self.assertIn("knave-v0.0.2-nightly.20261220.7-linux-x86_64-debian.tar.gz", assets)
         self.assertIn(
-            "knave-welcome-v0.0.2-nightly.20261220.7-linux-x86_64.tar.gz", assets
+            "knave-welcome-v0.0.3-nightly.20261220.7-linux-x86_64.tar.gz", assets
         )
 
     def test_skip_rules(self):
@@ -72,7 +102,7 @@ class PlanTests(unittest.TestCase):
             {n: SHA[n] for n in SHA},
         )
 
-    def test_latest_stable_commit(self):
+    def test_latest_stable_release_and_commit(self):
         out = "\n".join(
             [
                 f"{'a' * 40}\trefs/tags/v0.0.9",
@@ -82,6 +112,7 @@ class PlanTests(unittest.TestCase):
                 f"{'e' * 40}\trefs/tags/nightly",
             ]
         )
+        self.assertEqual(nightly.latest_stable_release(out), ("0.0.10", "c" * 40))
         self.assertEqual(nightly.latest_stable_commit(out), "c" * 40)
         self.assertIsNone(nightly.latest_stable_commit(""))
 
@@ -136,7 +167,7 @@ def write_archive(directory, plan, name, **overrides):
     info = {
         "name": name,
         "version": component["version"],
-        "tag": "nightly",
+        "tag": plan["release_tag"],
         "commit": component["commit"],
         "knave_core": plan["knave_core"],
         "knave_ui": "0.0.3",
@@ -171,7 +202,7 @@ class AssembleTests(unittest.TestCase):
                 v = plan["components"]["knave"]["version"]
                 stem = f"knave-v{v}-linux-x86_64-{distro}"
                 info = {
-                    "name": "knave", "version": v, "tag": "nightly",
+                    "name": "knave", "version": v, "tag": plan["release_tag"],
                     "commit": SHA["knave"], "knave_core": plan["knave_core"],
                     "knave_ui": "0.0.3", "target": "x86_64-unknown-linux-gnu",
                     "distro": distro, "distro_version": "rolling" if distro == "arch" else "1",
@@ -191,16 +222,17 @@ class AssembleTests(unittest.TestCase):
             self.assertEqual(
                 (directory / "nightly.toml").read_text(),
                 "[release]\n"
-                'version = "0.0.1-nightly.20261220.7"\n'
+                'version = "0.0.2-nightly.20261220.7"\n'
+                'tag = "v0.0.2-nightly.20261220.7"\n'
                 'date = "2026-12-20T00:12:34Z"\n'
                 "\n"
                 "[components]\n"
-                'knave = "0.0.1-nightly.20261220.7"\n'
-                'xdg-desktop-portal-knave = "0.0.1-nightly.20261220.7"\n'
-                'knave-settings = "0.0.2-nightly.20261220.7"\n'
-                'knave-files = "0.0.1-nightly.20261220.7"\n'
-                'knave-notepad = "0.0.2-nightly.20261220.7"\n'
-                'knave-welcome = "0.0.2-nightly.20261220.7"\n',
+                'knave = "0.0.2-nightly.20261220.7"\n'
+                'xdg-desktop-portal-knave = "0.0.2-nightly.20261220.7"\n'
+                'knave-settings = "0.0.3-nightly.20261220.7"\n'
+                'knave-files = "0.0.2-nightly.20261220.7"\n'
+                'knave-notepad = "0.0.3-nightly.20261220.7"\n'
+                'knave-welcome = "0.0.3-nightly.20261220.7"\n',
             )
             sums = (directory / "SHA256SUMS.txt").read_text().splitlines()
             self.assertEqual(len(sums), 8)

@@ -5,7 +5,7 @@ Subcommands (all print machine-readable output on stdout, errors on stderr):
 
   plan      resolve every component's commit and nightly version, and decide
             whether a scheduled run can be skipped (see `build_plan`)
-  body      render the release notes recorded on the `nightly` release
+  body      render the release notes recorded on the nightly release
   pin       rewrite knave-de/knave `tag = "..."` dependencies to `rev = "..."`
             in a consumer checkout (CI-local; never committed)
   check-lock  prove a consumer's Cargo.lock resolves knave-* crates to one rev
@@ -53,6 +53,7 @@ BUILDINFO_KEYS = (
 )
 NIGHTLY_TAG = "nightly"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+STABLE_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 DATE_RE = re.compile(r"^[0-9]{8}$")
 TIME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 BODY_LINE_RE = re.compile(r"^- ([A-Za-z0-9._-]+): ([0-9a-f]{40})$", re.MULTILINE)
@@ -65,8 +66,29 @@ class NightlyError(Exception):
 # --------------------------------------------------------------------- plan
 
 
-def nightly_version(cargo_version: str, date: str, run_number: int) -> str:
-    return f"{cargo_version}-nightly.{date}.{run_number}"
+def parse_stable_version(version: str) -> tuple[int, int, int]:
+    match = STABLE_RE.fullmatch(version)
+    if match is None:
+        raise NightlyError(f"version must be X.Y.Z: {version!r}")
+    return tuple(int(part) for part in match.groups())
+
+
+def nightly_base_version(cargo_version: str, latest_stable: str | None) -> str:
+    """Use the next patch after the latest stable tag when Cargo.toml is not ahead."""
+    cargo_tuple = parse_stable_version(cargo_version)
+    if latest_stable is None:
+        return cargo_version
+    stable_tuple = parse_stable_version(latest_stable)
+    if cargo_tuple <= stable_tuple:
+        return f"{stable_tuple[0]}.{stable_tuple[1]}.{stable_tuple[2] + 1}"
+    return cargo_version
+
+
+def nightly_version(
+    cargo_version: str, date: str, run_number: int, latest_stable: str | None = None
+) -> str:
+    base = nightly_base_version(cargo_version, latest_stable)
+    return f"{base}-nightly.{date}.{run_number}"
 
 
 def build_plan(
@@ -77,6 +99,7 @@ def build_plan(
     run_number: int,
     previous_commits: dict[str, str] | None = None,
     stable_commits: dict[str, str] | None = None,
+    stable_versions: dict[str, str] | None = None,
 ) -> dict:
     """consumers maps name -> (master commit, cargo version).
 
@@ -94,12 +117,16 @@ def build_plan(
     if set(consumers) != set(CONSUMERS):
         raise NightlyError(f"expected consumers {CONSUMERS}, got {tuple(consumers)}")
 
+    stable_versions = stable_versions or {}
     components = {
         CORE_REPO: {
             "name": CORE_REPO,
             "repo": f"{ORG}/{CORE_REPO}",
             "commit": knave_sha,
-            "version": nightly_version(knave_cargo_version, date, run_number),
+            "cargo_version": knave_cargo_version,
+            "version": nightly_version(
+                knave_cargo_version, date, run_number, stable_versions.get(CORE_REPO)
+            ),
         }
     }
     for name in CONSUMERS:
@@ -110,7 +137,10 @@ def build_plan(
             "name": name,
             "repo": f"{ORG}/{name}",
             "commit": sha,
-            "version": nightly_version(cargo_version, date, run_number),
+            "cargo_version": cargo_version,
+            "version": nightly_version(
+                cargo_version, date, run_number, stable_versions.get(name)
+            ),
         }
     previous_commits = previous_commits or {}
     stable_commits = stable_commits or {}
@@ -121,6 +151,7 @@ def build_plan(
     return {
         # The release is versioned as knave itself.
         "release_version": components[CORE_REPO]["version"],
+        "release_tag": f"v{components[CORE_REPO]['version']}",
         "date": date,
         "run_number": run_number,
         "knave_core": f"v{components[CORE_REPO]['version']}",
@@ -167,17 +198,17 @@ def local_workspace_version(root: pathlib.Path) -> str:
     return manifest["workspace"]["package"]["version"]
 
 
-def fetch_stable_sha(name: str) -> str | None:
-    """Commit of the highest vX.Y.Z tag, or None when the repo has no stable release."""
+def fetch_stable_release(name: str) -> tuple[str, str] | None:
+    """(version, commit) of the highest vX.Y.Z tag, or None when none exists."""
     out = subprocess.check_output(
         ["git", "ls-remote", "--tags", f"https://github.com/{ORG}/{name}.git", "refs/tags/v*"],
         text=True,
     )
-    return latest_stable_commit(out)
+    return latest_stable_release(out)
 
 
-def latest_stable_commit(ls_remote_output: str) -> str | None:
-    best: tuple[tuple[int, int, int], str] | None = None
+def latest_stable_release(ls_remote_output: str) -> tuple[str, str] | None:
+    best: tuple[tuple[int, int, int], str, str] | None = None
     peeled: dict[str, str] = {}
     direct: dict[str, str] = {}
     for line in ls_remote_output.splitlines():
@@ -191,11 +222,17 @@ def latest_stable_commit(ls_remote_output: str) -> str | None:
         match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
         if match is None:
             continue
+        version = tag[1:]
         key = tuple(int(part) for part in match.groups())
         # An annotated tag lists the tag object; `^{}` is the commit it points at.
         if best is None or key > best[0]:
-            best = (key, peeled.get(tag, sha))
-    return best[1] if best else None
+            best = (key, version, peeled.get(tag, sha))
+    return (best[1], best[2]) if best else None
+
+
+def latest_stable_commit(ls_remote_output: str) -> str | None:
+    found = latest_stable_release(ls_remote_output)
+    return found[1] if found else None
 
 
 def parse_body(body: str) -> dict[str, str]:
@@ -225,6 +262,7 @@ def cmd_plan(args: argparse.Namespace) -> None:
         previous = parse_body(pathlib.Path(args.previous_body).read_text())
     consumers = {}
     stable = {}
+    stable_versions = {}
     # Dry runs may build a consumer branch instead of master, e.g. to test an
     # unmerged change: --ref knave-settings=feat/x
     branches = {}
@@ -237,9 +275,9 @@ def cmd_plan(args: argparse.Namespace) -> None:
         sha = fetch_branch_sha(name, branches.get(name, "master"))
         consumers[name] = (sha, fetch_cargo_version(name, sha))
     for name in (CORE_REPO, *CONSUMERS):
-        found = fetch_stable_sha(name)
+        found = fetch_stable_release(name)
         if found:
-            stable[name] = found
+            stable_versions[name], stable[name] = found
     plan = build_plan(
         args.knave_sha,
         local_workspace_version(root),
@@ -248,6 +286,7 @@ def cmd_plan(args: argparse.Namespace) -> None:
         args.run_number,
         previous,
         stable,
+        stable_versions,
     )
     json.dump(plan, sys.stdout, indent=2)
     print()
@@ -374,7 +413,7 @@ def verify_archive(archive: pathlib.Path, plan: dict) -> dict[str, str]:
     expect = {
         "name": component["name"],
         "version": component["version"],
-        "tag": NIGHTLY_TAG,
+        "tag": plan["release_tag"],
         "commit": component["commit"],
         "target": "x86_64-unknown-linux-gnu",
     }
@@ -406,6 +445,7 @@ def render_manifest(plan: dict, built_at: str) -> str:
     lines = [
         "[release]",
         f'version = "{plan["release_version"]}"',
+        f'tag = "{plan["release_tag"]}"',
         f'date = "{built_at}"',
         "",
         "[components]",
