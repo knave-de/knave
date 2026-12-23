@@ -35,7 +35,10 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
         calloop::EventLoop,
-        drm::control::{Device, ModeFlags, ModeTypeFlags, connector, crtc},
+        drm::control::{
+            Device, ModeFlags, ModeTypeFlags, connector, crtc, dumbbuffer::DumbBuffer, plane,
+            property,
+        },
         input::Libinput,
         rustix::fs::OFlags,
     },
@@ -223,6 +226,57 @@ fn layout_outputs(
         primary.get_or_insert(placement.logical_size);
     }
     primary
+}
+
+fn plane_crtc(
+    surface: &smithay::backend::drm::DrmSurface,
+    plane: plane::Handle,
+) -> Option<Option<crtc::Handle>> {
+    let props = surface.get_properties(plane).ok()?;
+    let (ids, vals) = props.as_props_and_values();
+    for (&prop, &val) in ids.iter().zip(vals.iter()) {
+        let info = surface.get_property(prop).ok()?;
+        if info.name().to_str().ok() == Some("CRTC_ID") {
+            return match info.value_type().convert_value(val) {
+                property::Value::CRTC(bound) => Some(bound),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+fn should_clear_cursor_plane(
+    bound_crtc: Option<Option<crtc::Handle>>,
+    surface_crtc: crtc::Handle,
+) -> bool {
+    match bound_crtc {
+        Some(Some(bound)) => bound == surface_crtc,
+        Some(None) => false,
+        None => true,
+    }
+}
+
+/// Disable any hardware cursor plane on this output's CRTC so a stale cursor
+/// from a display manager, VT switch, or virtual GPU does not appear alongside
+/// Villain's software cursor.
+fn clear_cursor_planes(surface: &smithay::backend::drm::DrmSurface) {
+    let crtc = surface.crtc();
+    if surface.is_legacy() {
+        #[allow(deprecated)]
+        if let Err(error) = surface.set_cursor(crtc, Option::<&DumbBuffer>::None) {
+            tracing::warn!(?crtc, %error, "could not clear legacy DRM cursor");
+        }
+        return;
+    }
+    for plane in &surface.planes().cursor {
+        if !should_clear_cursor_plane(plane_crtc(surface, plane.handle), crtc) {
+            continue;
+        }
+        if let Err(error) = surface.clear_plane(plane.handle) {
+            tracing::warn!(?crtc, plane = ?plane.handle, %error, "could not clear DRM cursor plane");
+        }
+    }
 }
 
 struct Selected {
@@ -589,6 +643,7 @@ pub fn init(
             }
             Err(error) => return Err(error.into()),
         };
+        clear_cursor_planes(surface.surface());
         let connector_handle = connector.handle();
         let is_internal = crate::tablet_touch::is_internal_connector(connector.interface());
         let vrr_support = query_vrr_support(&surface, connector_handle, &output_name);
@@ -799,6 +854,7 @@ pub fn init(
                     ));
                     output.mode_check_pending = true;
                     output.damage = OutputDamageTracker::from_output(&output.output);
+                    clear_cursor_planes(output.surface.surface());
                 }
                 tty.active = true;
                 state.host_focused = true;
@@ -1721,6 +1777,17 @@ impl Villain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clears_only_bound_matching_or_unknown_cursor_planes() {
+        let crtc = crtc::Handle::from(std::num::NonZeroU32::new(10).unwrap());
+        let other = crtc::Handle::from(std::num::NonZeroU32::new(20).unwrap());
+
+        assert!(should_clear_cursor_plane(Some(Some(crtc)), crtc));
+        assert!(!should_clear_cursor_plane(Some(Some(other)), crtc));
+        assert!(!should_clear_cursor_plane(Some(None), crtc));
+        assert!(should_clear_cursor_plane(None, crtc));
+    }
 
     #[test]
     fn connector_output_names_use_standard_drm_prefixes() {
