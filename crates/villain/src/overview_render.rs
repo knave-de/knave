@@ -268,7 +268,7 @@ pub(crate) fn output_scene_elements(
 ) -> Result<Vec<OverviewRenderElement>, crate::appearance::render::EffectError> {
     use smithay::{backend::renderer::element::AsRenderElements, desktop::layer_map_for_output};
     let profile = tracing::enabled!(target: "villain::perf", tracing::Level::DEBUG);
-    let scale = state.config.output_scale;
+    let scale = state.output_scale_for(output);
     let geometry = state
         .space
         .output_geometry(output)
@@ -418,7 +418,7 @@ pub(crate) fn overview_elements(
         return Ok(result);
     };
     let profile = tracing::enabled!(target: "villain::perf", tracing::Level::DEBUG);
-    let scale = state.config.output_scale;
+    let scale = state.output_scale_for(&output);
     let target = state.overview_geometry();
     // Layer and pane coordinates are output-relative; translate them into the
     // framebuffer and clip previews so they cannot bleed onto another output.
@@ -561,7 +561,7 @@ fn reveal_elements(
     };
     let output = frame.output;
     let progress = frame.progress;
-    let scale = state.config.output_scale;
+    let scale = state.output_scale_for(&output);
     let Some(geometry) = state.space.output_geometry(&output) else {
         return Ok(Vec::new());
     };
@@ -730,7 +730,7 @@ pub(crate) fn output_scene(
         renderer,
         workspace,
         crate::appearance::render::SceneLayers::All,
-        state.config.output_scale,
+        state.output_scale_for(output),
     );
     state.appearance_renderer = effects;
     elements
@@ -751,7 +751,7 @@ pub(crate) fn output_elements(
         .output_geometry(output)
         .map(|geometry| geometry.loc)
         .unwrap_or_default();
-    let scale = state.config.output_scale;
+    let scale = state.output_scale_for(output);
     if state.screenshot.selecting() {
         return screenshot_elements(
             state,

@@ -17,7 +17,7 @@ use smithay::{
     input::pointer::{AxisFrame, ButtonEvent},
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::calloop::EventLoop,
-    utils::{Logical, Physical, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
 };
 
 use crate::state::Villain;
@@ -26,17 +26,54 @@ use std::time::Instant;
 const SLOW_FRAME_US: u128 = 16_000;
 const SLOW_FRAME_STAGE_US: u128 = 8_000;
 
+#[derive(Clone, Copy, Debug)]
+struct NestedSlot {
+    host_phys: Rectangle<i32, Physical>,
+    logical: Rectangle<i32, Logical>,
+    transform: knave_config::OutputTransform,
+    scale: f64,
+}
+
+impl NestedSlot {
+    fn host_logical(self, host_scale: f64) -> Rectangle<i32, Logical> {
+        Rectangle::new(
+            (
+                (f64::from(self.host_phys.loc.x) / host_scale).round() as i32,
+                (f64::from(self.host_phys.loc.y) / host_scale).round() as i32,
+            )
+                .into(),
+            output_logical_size(self.host_phys.size, host_scale),
+        )
+    }
+
+    fn map_host_to_logical(self, host: Point<f64, Physical>) -> Point<f64, Logical> {
+        let w = f64::from(self.host_phys.size.w.max(1));
+        let h = f64::from(self.host_phys.size.h.max(1));
+        let u = ((host.x - f64::from(self.host_phys.loc.x)) / w).clamp(0.0, 1.0);
+        let v = ((host.y - f64::from(self.host_phys.loc.y)) / h).clamp(0.0, 1.0);
+        let lw = f64::from(self.logical.size.w.max(1));
+        let lh = f64::from(self.logical.size.h.max(1));
+        let x = f64::from(self.logical.loc.x) + (u * lw).clamp(0.0, (lw - 1.0).max(0.0));
+        let y = f64::from(self.logical.loc.y) + (v * lh).clamp(0.0, (lh - 1.0).max(0.0));
+        (x, y).into()
+    }
+}
+
 pub struct Winit {
     backend: winit::WinitGraphicsBackend<GlesRenderer>,
     output: Output,
     damage: OutputDamageTracker,
     mirror_cache: Option<TextureBuffer<GlesTexture>>,
+    offscreen_caches: Vec<TextureBuffer<GlesTexture>>,
+    slots: Vec<NestedSlot>,
+    host_scale: f64,
     redraw_requested: bool,
 }
 
 impl Winit {
     pub(crate) fn clear_mirror_cache(&mut self) {
         self.mirror_cache = None;
+        self.offscreen_caches.clear();
     }
 
     pub fn request_redraw(&mut self) {
@@ -50,38 +87,163 @@ impl Winit {
         self.backend.renderer()
     }
 
-    pub(crate) fn set_scale(
+    pub(crate) fn set_layout(
         &mut self,
         scale: f64,
+        config: &knave_config::OutputConfig,
         outputs: Option<&crate::output_pair::OutputPair>,
         space: &mut Space<Window>,
     ) -> Size<i32, Logical> {
-        self.resize(self.backend.window_size(), scale, outputs, space)
+        self.resize(self.backend.window_size(), scale, config, outputs, space)
+    }
+
+    fn needs_offscreen(&self) -> bool {
+        self.slots.iter().any(|slot| {
+            slot.transform != knave_config::OutputTransform::Normal
+                || (slot.scale - self.host_scale).abs() > f64::EPSILON
+                || slot.logical.loc != slot.host_logical(self.host_scale).loc
+        })
+    }
+
+    fn host_to_logical(&self, host: Point<f64, Physical>, mirrored: bool) -> Point<f64, Logical> {
+        if !self.needs_offscreen() {
+            return (host.x / self.host_scale, host.y / self.host_scale).into();
+        }
+        let candidates = if mirrored {
+            &self.slots[..1.min(self.slots.len())]
+        } else {
+            &self.slots[..]
+        };
+        let slot = candidates
+            .iter()
+            .find(|slot| slot.host_phys.to_f64().contains(host))
+            .or_else(|| {
+                candidates.iter().min_by(|a, b| {
+                    let dist = |r: Rectangle<i32, Physical>| {
+                        let cx = host.x.clamp(
+                            f64::from(r.loc.x),
+                            f64::from(r.loc.x + r.size.w - 1).max(f64::from(r.loc.x)),
+                        );
+                        let cy = host.y.clamp(
+                            f64::from(r.loc.y),
+                            f64::from(r.loc.y + r.size.h - 1).max(f64::from(r.loc.y)),
+                        );
+                        (cx - host.x).powi(2) + (cy - host.y).powi(2)
+                    };
+                    dist(a.host_phys).total_cmp(&dist(b.host_phys))
+                })
+            });
+        match slot {
+            Some(slot) => slot.map_host_to_logical(host),
+            None => (host.x / self.host_scale, host.y / self.host_scale).into(),
+        }
     }
 
     fn resize(
         &mut self,
         size: Size<i32, Physical>,
         scale: f64,
+        config: &knave_config::OutputConfig,
         outputs: Option<&crate::output_pair::OutputPair>,
         space: &mut Space<Window>,
     ) -> Size<i32, Logical> {
-        let transform = if outputs.is_some() {
-            Transform::Normal
+        self.clear_mirror_cache();
+        self.host_scale = crate::output_pair::normalize_scale(scale);
+        self.slots.clear();
+
+        let host_slots: Vec<(Output, Rectangle<i32, Physical>)> = if let Some(outputs) = outputs {
+            match config.layout {
+                knave_config::OutputLayout::Horizontal => {
+                    let primary_w = ((i64::from(size.w) * 4 / 7) as i32).max(1);
+                    let secondary_w = (size.w - primary_w).max(1);
+                    let secondary_h = (size.h * 3 / 4).max(1);
+                    vec![
+                        (
+                            self.output.clone(),
+                            Rectangle::from_size((primary_w, size.h).into()),
+                        ),
+                        (
+                            outputs.secondary.clone(),
+                            Rectangle::new(
+                                (primary_w, 0).into(),
+                                (secondary_w, secondary_h).into(),
+                            ),
+                        ),
+                    ]
+                }
+                knave_config::OutputLayout::Vertical => {
+                    let primary_h = ((i64::from(size.h) * 4 / 7) as i32).max(1);
+                    let secondary_h = (size.h - primary_h).max(1);
+                    let secondary_w = (size.w * 3 / 4).max(1);
+                    vec![
+                        (
+                            self.output.clone(),
+                            Rectangle::from_size((size.w, primary_h).into()),
+                        ),
+                        (
+                            outputs.secondary.clone(),
+                            Rectangle::new(
+                                (0, primary_h).into(),
+                                (secondary_w, secondary_h).into(),
+                            ),
+                        ),
+                    ]
+                }
+            }
         } else {
-            Transform::Flipped180
+            vec![(self.output.clone(), Rectangle::from_size(size))]
         };
-        let mut primary = size;
-        if let Some(outputs) = outputs {
-            primary.w = ((i64::from(size.w) * 4 / 7) as i32).max(1);
-            let secondary = ((size.w - primary.w).max(1), (size.h * 3 / 4).max(1)).into();
-            let location = (output_logical_size(primary, scale).w, 0);
-            update_nested_output(&outputs.secondary, secondary, scale, transform, location);
-            space.map_output(&outputs.secondary, location);
-            self.damage = OutputDamageTracker::new(size, scale, Transform::Flipped180);
+
+        let mut cursor = Point::<i32, Logical>::from((0, 0));
+        let mut primary_logical = output_logical_size(size, self.host_scale);
+        for (index, (output, host_phys)) in host_slots.iter().enumerate() {
+            let entry = config.resolved_display(&output.name());
+            let out_scale = crate::output_pair::normalize_scale(entry.scale.unwrap_or(scale));
+            let out_transform = entry.transform.unwrap_or_default();
+            let sm_transform = crate::output_pair::smithay_transform(out_transform);
+            let mode_size = host_phys.size;
+            let logical_size =
+                output_logical_size(sm_transform.transform_size(mode_size), out_scale);
+            let location = match entry.position {
+                Some([x, y]) => Point::from((x, y)),
+                None => {
+                    let loc = cursor;
+                    match config.layout {
+                        knave_config::OutputLayout::Horizontal => cursor.x += logical_size.w,
+                        knave_config::OutputLayout::Vertical => cursor.y += logical_size.h,
+                    }
+                    loc
+                }
+            };
+            let output_transform = if outputs.is_none()
+                && out_transform == knave_config::OutputTransform::Normal
+                && (out_scale - self.host_scale).abs() <= f64::EPSILON
+                && location == Point::from((0, 0))
+            {
+                Transform::Flipped180
+            } else {
+                sm_transform
+            };
+            update_nested_output(
+                output,
+                mode_size,
+                out_scale,
+                output_transform,
+                (location.x, location.y),
+            );
+            space.map_output(output, location);
+            self.slots.push(NestedSlot {
+                host_phys: *host_phys,
+                logical: Rectangle::new(location, logical_size),
+                transform: out_transform,
+                scale: out_scale,
+            });
+            if index == 0 {
+                primary_logical = logical_size;
+            }
         }
-        update_nested_output(&self.output, primary, scale, transform, (0, 0));
-        output_logical_size(primary, scale)
+        self.damage = OutputDamageTracker::new(size, self.host_scale, Transform::Flipped180);
+        primary_logical
     }
 }
 
@@ -175,9 +337,18 @@ pub fn init_winit(
         output,
         damage,
         mirror_cache: None,
+        offscreen_caches: Vec::new(),
+        slots: Vec::new(),
+        host_scale: output_scale,
         redraw_requested: false,
     };
-    state.output_size = winit.set_scale(output_scale, state.output_pair.as_ref(), &mut state.space);
+    let output_config = state.config.output.clone();
+    state.output_size = winit.set_layout(
+        output_scale,
+        &output_config,
+        state.output_pair.as_ref(),
+        &mut state.space,
+    );
     state.winit = Some(winit);
     state.ensure_touch();
     event_loop
@@ -188,9 +359,11 @@ pub fn init_winit(
                 state.cancel_workspace_motion();
                 state.overview_panes.clear();
                 state.pending_overview_panes = None;
+                let output_config = state.config.output.clone();
                 state.output_size = state.winit.as_mut().unwrap().resize(
                     size,
                     state.config.output_scale,
+                    &output_config,
                     state.output_pair.as_ref(),
                     &mut state.space,
                 );
@@ -205,11 +378,22 @@ pub fn init_winit(
             WinitEvent::Input(_) if state.session_lock.active => {}
             WinitEvent::Input(InputEvent::PointerMotionAbsolute { event }) => {
                 state.activity();
-                let mut location = (
-                    event.x() / state.config.output_scale,
-                    event.y() / state.config.output_scale,
-                )
-                    .into();
+                let mut location = state
+                    .winit
+                    .as_ref()
+                    .map(|winit| {
+                        winit.host_to_logical(
+                            (event.x(), event.y()).into(),
+                            state.outputs_mirrored(),
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        (
+                            event.x() / state.config.output_scale,
+                            event.y() / state.config.output_scale,
+                        )
+                            .into()
+                    });
                 if state.outputs_mirrored() {
                     location = state.clamp_to_outputs(location);
                 }
@@ -276,21 +460,43 @@ pub fn init_winit(
             }
             WinitEvent::Input(InputEvent::TouchDown { event }) => {
                 state.activity();
-                let location = (
-                    event.x() / state.config.output_scale,
-                    event.y() / state.config.output_scale,
-                )
-                    .into();
+                let location = state
+                    .winit
+                    .as_ref()
+                    .map(|winit| {
+                        winit.host_to_logical(
+                            (event.x(), event.y()).into(),
+                            state.outputs_mirrored(),
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        (
+                            event.x() / state.config.output_scale,
+                            event.y() / state.config.output_scale,
+                        )
+                            .into()
+                    });
                 state.handle_touch_down(event.slot(), location, event.time());
                 state.handle_touch_frame();
             }
             WinitEvent::Input(InputEvent::TouchMotion { event }) => {
                 state.activity();
-                let location = (
-                    event.x() / state.config.output_scale,
-                    event.y() / state.config.output_scale,
-                )
-                    .into();
+                let location = state
+                    .winit
+                    .as_ref()
+                    .map(|winit| {
+                        winit.host_to_logical(
+                            (event.x(), event.y()).into(),
+                            state.outputs_mirrored(),
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        (
+                            event.x() / state.config.output_scale,
+                            event.y() / state.config.output_scale,
+                        )
+                            .into()
+                    });
                 state.handle_touch_motion(event.slot(), location, event.time());
                 state.handle_touch_frame();
             }
@@ -370,9 +576,18 @@ fn render_frame(state: &mut Villain) {
         let stage_started = profile.then(Instant::now);
         let age = winit.backend.buffer_age().unwrap_or(0);
         let host_size = output_logical_size(winit.backend.window_size(), state.config.output_scale);
+        let needs_offscreen = winit.needs_offscreen();
         let (renderer, mut framebuffer) = winit.backend.bind()?;
         if state.outputs_mirrored() {
-            let scale = state.config.output_scale;
+            let host_scale = winit.host_scale;
+            let primary_slot = winit.slots.first().copied();
+            let secondary_slot = winit.slots.get(1).copied();
+            let scale = state.output_scale_for(&winit.output);
+            let primary_origin = state
+                .space
+                .output_geometry(&winit.output)
+                .map(|g| g.loc.to_f64())
+                .unwrap_or_default();
             let primary_size = state.output_size;
             let primary_phys = primary_size.to_physical_precise_round(scale);
             let secondary = state
@@ -391,10 +606,12 @@ fn render_frame(state: &mut Villain) {
                 )?
             } else {
                 let now = state.start_time.elapsed();
-                let cursor_elements =
-                    state
-                        .cursor
-                        .render_elements(renderer, state.pointer_location, now, scale);
+                let cursor_elements = state.cursor.render_elements(
+                    renderer,
+                    state.pointer_location - primary_origin,
+                    now,
+                    scale,
+                );
                 let primary_elements =
                     crate::overview_render::elements(state, renderer, cursor_elements)?;
                 if state.appearance_renderer.retired_pending() {
@@ -411,27 +628,41 @@ fn render_frame(state: &mut Villain) {
                     &primary_elements,
                 )?
             };
-            let buffer = TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None);
-            winit.mirror_cache = Some(buffer);
-            let buffer = winit.mirror_cache.as_ref().unwrap();
-            let src = smithay::utils::Rectangle::from_size(
-                (f64::from(primary_phys.w), f64::from(primary_phys.h)).into(),
-            );
+            let primary_transform = primary_slot
+                .map(|slot| crate::output_pair::smithay_transform(slot.transform))
+                .unwrap_or(Transform::Normal);
+            let secondary_transform = secondary_slot
+                .map(|slot| crate::output_pair::smithay_transform(slot.transform))
+                .unwrap_or(Transform::Normal);
+            let primary_dest = primary_slot
+                .map(|slot| slot.host_logical(host_scale))
+                .unwrap_or_else(|| smithay::utils::Rectangle::from_size(primary_size));
+            winit.offscreen_caches.clear();
+            let primary_buf =
+                TextureBuffer::from_texture(renderer, texture.clone(), 1, primary_transform, None);
+            winit.mirror_cache = Some(primary_buf);
+            let primary_buf = winit.mirror_cache.as_ref().unwrap();
             let mut mirror_elements = vec![TextureRenderElement::from_texture_buffer(
-                (0.0, 0.0),
-                buffer,
+                (f64::from(primary_dest.loc.x), f64::from(primary_dest.loc.y)),
+                primary_buf,
                 Some(1.0),
-                Some(src),
-                Some(primary_size),
+                None,
+                Some(primary_dest.size),
                 smithay::backend::renderer::element::Kind::Unspecified,
             )];
-            if let Some(geometry) = secondary.and_then(|o| state.space.output_geometry(&o)) {
-                let fit = crate::output_pair::mirror_fit(primary_size, geometry);
+            if let Some(target_dest) = secondary_slot
+                .map(|slot| slot.host_logical(host_scale))
+                .or_else(|| secondary.and_then(|o| state.space.output_geometry(&o)))
+            {
+                let fit = crate::output_pair::mirror_fit(primary_size, target_dest);
+                let secondary_buf =
+                    TextureBuffer::from_texture(renderer, texture, 1, secondary_transform, None);
+                winit.offscreen_caches.push(secondary_buf);
                 mirror_elements.push(TextureRenderElement::from_texture_buffer(
                     (f64::from(fit.loc.x), f64::from(fit.loc.y)),
-                    buffer,
+                    winit.offscreen_caches.last().unwrap(),
                     Some(1.0),
-                    Some(src),
+                    None,
                     Some(fit.size),
                     smithay::backend::renderer::element::Kind::Unspecified,
                 ));
@@ -461,6 +692,90 @@ fn render_frame(state: &mut Villain) {
                     .next_animation_delay(state.start_time.elapsed());
                 state.schedule_cursor_frame(delay);
             }
+            return Ok(());
+        }
+        if !state.session_lock.active && needs_offscreen && !state.screenshot.selecting() {
+            let now = state.start_time.elapsed();
+            let outputs: Vec<Output> = match &state.output_pair {
+                Some(pair) => vec![pair.primary.clone(), pair.secondary.clone()],
+                None => vec![winit.output.clone()],
+            };
+            winit.offscreen_caches.clear();
+            let mut placements = Vec::with_capacity(outputs.len());
+            for (index, output) in outputs.iter().enumerate() {
+                let Some(slot) = winit.slots.get(index).copied() else {
+                    continue;
+                };
+                let origin = slot.logical.loc.to_f64();
+                let cursor_elements = state.cursor.render_elements(
+                    renderer,
+                    state.pointer_location - origin,
+                    now,
+                    slot.scale,
+                );
+                let elements = crate::overview_render::output_elements(
+                    state,
+                    renderer,
+                    output,
+                    cursor_elements,
+                )?;
+                if state.appearance_renderer.retired_pending() {
+                    state.request_repaint();
+                }
+                let elements = state.night_light.apply(
+                    index,
+                    renderer,
+                    slot.logical.size,
+                    slot.scale,
+                    elements,
+                )?;
+                let phys = slot.logical.size.to_physical_precise_round(slot.scale);
+                let texture = crate::appearance::render::render_night_texture(
+                    renderer, phys, slot.scale, &elements,
+                )?;
+                let sm_transform = crate::output_pair::smithay_transform(slot.transform);
+                winit.offscreen_caches.push(TextureBuffer::from_texture(
+                    renderer,
+                    texture,
+                    1,
+                    sm_transform,
+                    None,
+                ));
+                let dest = slot.host_logical(winit.host_scale);
+                placements.push(dest);
+            }
+            let composite: Vec<_> = winit
+                .offscreen_caches
+                .iter()
+                .zip(placements)
+                .map(|(buffer, dest)| {
+                    TextureRenderElement::from_texture_buffer(
+                        (f64::from(dest.loc.x), f64::from(dest.loc.y)),
+                        buffer,
+                        Some(1.0),
+                        None,
+                        Some(dest.size),
+                        smithay::backend::renderer::element::Kind::Unspecified,
+                    )
+                })
+                .collect();
+            let result = winit.damage.render_output(
+                renderer,
+                &mut framebuffer,
+                0,
+                &composite,
+                [0.0, 0.0, 0.0, 1.0],
+            )?;
+            let damage = result.damage.cloned();
+            drop(framebuffer);
+            if let Some(damage) = damage {
+                winit.backend.submit(Some(&damage))?;
+            }
+            for output in &outputs {
+                state.schedule_frame_callbacks(output);
+            }
+            let delay = state.cursor.next_animation_delay(now);
+            state.schedule_cursor_frame(delay);
             return Ok(());
         }
         if state.session_lock.active {

@@ -287,6 +287,8 @@ impl Villain {
                 }
                 let output_scale_changed = self.config.output_scale != config.output_scale;
                 let mirror_changed = self.config.output.mirror != config.output.mirror;
+                let output_layout_changed = self.config.output.layout != config.output.layout
+                    || self.config.output.display != config.output.display;
                 self.cancel_swipe(0);
                 self.cancel_workspace_motion();
                 self.release_pointer_buttons();
@@ -304,8 +306,8 @@ impl Villain {
                 if titlebar_changed {
                     self.sync_titlebar_policy();
                 }
-                if output_scale_changed {
-                    self.apply_output_scale(self.config.output_scale);
+                if output_scale_changed || output_layout_changed {
+                    self.apply_output_config();
                 } else if !titlebar_changed && !mirror_changed {
                     self.relayout_active_workspace();
                 }

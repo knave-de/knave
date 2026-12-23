@@ -254,7 +254,7 @@ impl RuntimeConfig {
             workspace: compositor.workspace,
             appearance,
             titlebar: compositor.titlebar,
-            output: compositor.output,
+            output: compositor.output.clone(),
             theme_focused_shadows,
             theme_focused_outline,
             decoration_palette: crate::appearance::palette::DecorationPalette::load(
@@ -714,14 +714,33 @@ scroll_method = "two_finger"
 
         let default_config = RuntimeConfig::load_from(path.clone()).unwrap();
         assert!(!default_config.output.mirror);
+        assert_eq!(
+            default_config.output.layout,
+            knave_config::OutputLayout::Horizontal
+        );
+        assert!(default_config.output.display.is_empty());
 
-        fs::write(&path, "[compositor.output]\nmirror = true\n").unwrap();
+        fs::write(
+            &path,
+            "[compositor.output]\nmirror = true\nlayout = \"vertical\"\n\n[[compositor.output.display]]\nname = \"DP-1\"\ntransform = \"90\"\nscale = 1.5\nposition = [0, 1080]\n",
+        )
+        .unwrap();
         let enabled = default_config.reload().unwrap();
         assert!(enabled.output.mirror);
+        assert_eq!(enabled.output.layout, knave_config::OutputLayout::Vertical);
+        let dp1 = enabled.output.resolved_display("dp-1");
+        assert_eq!(dp1.transform, Some(knave_config::OutputTransform::Rotate90));
+        assert_eq!(dp1.scale, Some(1.5));
+        assert_eq!(dp1.position, Some([0, 1080]));
 
         fs::write(&path, "[compositor.output]\nmirror = false\n").unwrap();
         let disabled = enabled.reload().unwrap();
         assert!(!disabled.output.mirror);
+        assert_eq!(
+            disabled.output.layout,
+            knave_config::OutputLayout::Horizontal
+        );
+        assert!(disabled.output.display.is_empty());
 
         fs::remove_dir_all(directory).unwrap();
     }

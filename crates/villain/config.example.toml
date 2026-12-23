@@ -18,10 +18,19 @@ switch_to_new_window_workspace = true
 # file next to config.toml is ignored.
 # environment_file = "environment"
 
-# Mirror the primary output onto the secondary output.
+# Mirror the primary output onto the secondary output, set the default
+# multi-monitor arrangement ("horizontal" or "vertical"), and optionally apply
+# per-monitor transform, scale, and logical position overrides.
 # Live-reloadable via `knave reload`.
 [compositor.output]
 mirror = false
+layout = "horizontal"
+
+# [[compositor.output.display]]
+# name = "DP-1"
+# transform = "90"      # normal, 90, 180, 270, flipped, flipped-90, flipped-180, flipped-270
+# scale = 1.5           # finite, 1.0..=4.0 (rounded to 1/120)
+# position = [1920, 0]  # explicit logical [x, y] origin
 
 # MOD+SHIFT+1..9 sends the focused window (and its dialogs) to that workspace.
 # MOD+SHIFT+0 sends it to workspace 10; focus stays on the source workspace.
