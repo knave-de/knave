@@ -1045,10 +1045,9 @@ impl Application for Overview {
                 if !self
                     .dock_context_menu_bounds
                     .is_some_and(|rect| view::contains(rect, *p))
+                    && self.dock_context.take().is_some()
                 {
-                    if self.dock_context.take().is_some() {
-                        self.dirty = true;
-                    }
+                    self.dirty = true;
                 }
                 self.background_pressed = self.is_background(*p);
             }
