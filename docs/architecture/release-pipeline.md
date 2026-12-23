@@ -29,6 +29,17 @@ Knave ships two channels across a small set of repositories.
    `SHA256SUMS.txt` and the tarballs from the dated `tag` recorded in
    `nightly.toml`.
 
+## Release notes and commit history
+
+- **Nightly releases** (`knave-de/knave`) append a repo-wise `## Commit history`
+  section for all six desktop repositories, comparing each repository against
+  the previous nightly commit (or its latest `vX.Y.Z` tag when no previous
+  nightly exists).
+- **Stable releases** (`knave`, the four app repos via `app-release.yml`,
+  `xdg-desktop-portal-knave`, and `knave-ui`) include a repo-wise
+  `## Commit history` section listing every commit between the previous
+  `vX.Y.Z` tag and the current `vX.Y.Z` tag.
+
 ## Rollout order when changing the nightly manifest contract
 
 1. Merge `knave-de/knave` and publish one nightly run so the `nightly` pointer

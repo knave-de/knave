@@ -102,6 +102,60 @@ class PlanTests(unittest.TestCase):
             {n: SHA[n] for n in SHA},
         )
 
+    def test_body_with_commit_history_keeps_parse_body_intact(self):
+        previous = {n: "a" * 40 for n in SHA}
+        previous["knave-settings"] = SHA["knave-settings"]
+        plan = make_plan(previous=previous, stable={n: "b" * 40 for n in SHA})
+        history = {
+            "knave": {
+                "base": previous["knave"],
+                "head": SHA["knave"],
+                "label": "previous nightly",
+                "status": "ahead",
+                "total_commits": 2,
+                "commits": [
+                    ("1234567", "feat: newest"),
+                    ("89abcde", "fix: earlier"),
+                ],
+            },
+            "knave-settings": {
+                "base": previous["knave-settings"],
+                "head": SHA["knave-settings"],
+                "label": "previous nightly",
+                "status": "identical",
+                "total_commits": 0,
+                "commits": [],
+            },
+            "knave-files": {
+                "base": previous["knave-files"],
+                "head": SHA["knave-files"],
+                "label": "previous nightly",
+                "error": "HTTP 502",
+            },
+        }
+        body = nightly.render_body(plan, history=history)
+        self.assertEqual(nightly.parse_body(body), {n: SHA[n] for n in SHA})
+        self.assertIn("## Commit history", body)
+        self.assertIn("### knave\n", body)
+        self.assertIn("(2 commits since previous nightly)", body)
+        self.assertIn("- `1234567` feat: newest", body)
+        self.assertIn("### knave-settings\nNo new commits since previous nightly.", body)
+        self.assertIn("Commit history unavailable (HTTP 502)", body)
+
+    def test_commit_range_selection_prefers_previous_nightly(self):
+        prev = {n: "1" * 40 for n in SHA}
+        prev.pop("knave-welcome")
+        stable = {n: "2" * 40 for n in SHA}
+        plan = make_plan(previous=prev, stable=stable)
+        self.assertEqual(
+            nightly.commit_range_for_component(plan, "knave"),
+            ("1" * 40, "previous nightly"),
+        )
+        self.assertEqual(
+            nightly.commit_range_for_component(plan, "knave-welcome"),
+            ("2" * 40, "v0.0.2"),
+        )
+
     def test_latest_stable_release_and_commit(self):
         out = "\n".join(
             [
