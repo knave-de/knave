@@ -52,6 +52,8 @@ pub struct RuntimeConfig {
     pub(crate) decoration_palette: crate::appearance::palette::DecorationPalette,
     pub keyboard: knave_config::KeyboardConfig,
     pub input: InputConfig,
+    /// Ordered `[[compositor.output.display]]` rules; later matches override earlier ones.
+    pub outputs: Vec<knave_config::CompositorOutputConfig>,
     /// Ordered `[[compositor.device]]` rules; later matches override earlier ones.
     pub devices: Vec<knave_config::CompositorDeviceConfig>,
     pub window_rules: WindowRulesRuntime,
@@ -254,7 +256,7 @@ impl RuntimeConfig {
             workspace: compositor.workspace,
             appearance,
             titlebar: compositor.titlebar,
-            output: compositor.output,
+            output: compositor.output.clone(),
             theme_focused_shadows,
             theme_focused_outline,
             decoration_palette: crate::appearance::palette::DecorationPalette::load(
@@ -270,6 +272,7 @@ impl RuntimeConfig {
                 allow_virtual_keyboard: compositor.input.allow_virtual_keyboard,
                 allow_virtual_pointer: compositor.input.allow_virtual_pointer,
             },
+            outputs: compositor.output.display.clone(),
             devices: compositor.device.clone(),
             window_rules: WindowRulesRuntime::compile(&compositor.window_rules),
             gestures: crate::gestures::bindings(&compositor.gesture),
@@ -624,6 +627,59 @@ stay_on_top = true
         );
         assert_eq!(unrelated.workspace, Some(3));
         assert_eq!(unrelated.center, None);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn output_vrr_rules_are_projected_and_reloaded() {
+        let directory =
+            std::env::temp_dir().join(format!("villain-output-vrr-config-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.toml");
+        fs::write(
+            &path,
+            r#"[compositor]
+modkey = "Super"
+
+[[compositor.output.display]]
+name = "eDP-1"
+mode = "1920x1080@120"
+vrr = "on"
+
+[[compositor.output.display]]
+name = "DP-1"
+vrr = "fullscreen"
+"#,
+        )
+        .unwrap();
+
+        let config = RuntimeConfig::load_from(path.clone()).unwrap();
+        assert_eq!(config.outputs.len(), 2);
+        assert_eq!(config.outputs[0].name, "eDP-1");
+        assert_eq!(config.outputs[0].mode.as_deref(), Some("1920x1080@120"));
+        assert_eq!(config.outputs[0].vrr, Some(knave_config::VrrMode::On));
+        assert_eq!(config.outputs[1].name, "DP-1");
+        assert_eq!(config.outputs[1].mode, None);
+        assert_eq!(
+            config.outputs[1].vrr,
+            Some(knave_config::VrrMode::Fullscreen)
+        );
+
+        fs::write(
+            &path,
+            r#"[compositor]
+modkey = "Super"
+
+[[compositor.output.display]]
+name = "eDP-1"
+vrr = "off"
+"#,
+        )
+        .unwrap();
+        let reloaded = config.reload().unwrap();
+        assert_eq!(reloaded.outputs.len(), 1);
+        assert_eq!(reloaded.outputs[0].vrr, Some(knave_config::VrrMode::Off));
+
         fs::remove_dir_all(directory).unwrap();
     }
 

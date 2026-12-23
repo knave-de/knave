@@ -77,6 +77,19 @@ mouse_natural_scroll = false
 focus_follows_mouse = true
 allow_virtual_keyboard = true # false denies clients using the virtual-keyboard protocol
 
+# Optional per-output configuration (DRM/TTY backend), matched against the DRM
+# connector name (e.g. "eDP-1", "DP-1", "HDMI-A-1") case-insensitively with `*`
+# and `?` wildcards. Later rules override earlier ones for the same output.
+# - mode: "WIDTHxHEIGHT" or "WIDTHxHEIGHT@HZ" (e.g. "1920x1080" or "2560x1440@144").
+#   When omitted, Villain keeps the connector's preferred (or first) mode.
+# - vrr: "off" (default), "on", or "fullscreen".
+# Live-reloadable via `knave reload`.
+#
+# [[compositor.output.display]]
+# name = "DP-1"
+# mode = "2560x1440@144"
+# vrr = "fullscreen"
+
 # Optional per-device overrides. `name` matches the runtime libinput device
 # name case-insensitively and supports the `*` and `?` wildcards. Unset fields
 # keep the libinput value. Later rules override earlier ones for the same

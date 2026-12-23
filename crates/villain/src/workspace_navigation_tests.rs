@@ -1043,3 +1043,163 @@ fn focus_monitor_switches_focus_and_moves_cursor() {
     }
     thread.join().unwrap();
 }
+
+#[test]
+#[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
+fn per_monitor_vrr_follows_fullscreen_overview_lock_and_monitor_moves() {
+    use knave_config::{CompositorOutputConfig, VrrMode};
+    use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
+
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut state = Villain::new(
+        &mut event_loop,
+        Display::new().unwrap(),
+        crate::config::RuntimeConfig::load().unwrap(),
+    );
+    let make_output = |state: &mut Villain, name: &str, size: (i32, i32), loc: (i32, i32)| {
+        let output = Output::new(
+            name.into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "test".into(),
+                model: "test".into(),
+                serial_number: String::new(),
+            },
+        );
+        output.change_current_state(
+            Some(Mode {
+                size: size.into(),
+                refresh: 144_000,
+            }),
+            None,
+            Some(Scale::Integer(1)),
+            Some(loc.into()),
+        );
+        state.space.map_output(&output, loc);
+        output
+    };
+    let primary = make_output(&mut state, "eDP-1", (1280, 800), (0, 0));
+    let secondary = make_output(&mut state, "DP-1", (1920, 1080), (1280, 0));
+    state.output_size = (1280, 800).into();
+    state.output_pair = Some(crate::output_pair::OutputPair::new(
+        primary.clone(),
+        secondary.clone(),
+    ));
+    state.config.outputs = vec![CompositorOutputConfig {
+        name: "eDP-1".into(),
+        mode: None,
+        vrr: Some(VrrMode::Fullscreen),
+    }];
+
+    let (server, client) = UnixStream::pair().unwrap();
+    state
+        .display_handle
+        .insert_client(server, Arc::new(crate::state::ClientState::default()))
+        .unwrap();
+    let (sender, requests) = mpsc::channel::<Inspect>();
+    let thread = std::thread::spawn(move || {
+        let conn = Connection::from_socket(client).unwrap();
+        let (globals, mut queue) = registry_queue_init::<Client>(&conn).unwrap();
+        let qh = queue.handle();
+        let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 1..=4, ()).unwrap();
+        let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
+        let mut client = Client::default();
+
+        let surface = compositor.create_surface(&qh, ());
+        let xdg = wm.get_xdg_surface(&surface, &qh, ());
+        let top = xdg.get_toplevel(&qh, 0);
+        top.set_app_id("vrr-game".into());
+        surface.commit();
+        queue.roundtrip(&mut client).unwrap();
+        queue.roundtrip(&mut client).unwrap();
+
+        let primary_check = primary.clone();
+        let secondary_check = secondary.clone();
+        inspect(&sender, move |state| {
+            assert!(!state.desired_vrr(&primary_check));
+            assert!(!state.desired_vrr(&secondary_check));
+        });
+
+        top.set_fullscreen(None);
+        surface.commit();
+        queue.roundtrip(&mut client).unwrap();
+
+        let p = primary.clone();
+        let s = secondary.clone();
+        inspect(&sender, move |state| {
+            assert!(state.desired_vrr(&p), "fullscreen enables VRR on eDP-1");
+            assert!(!state.desired_vrr(&s), "DP-1 remains off");
+
+            state.overview_visible = true;
+            assert!(!state.desired_vrr(&p), "overview pauses fullscreen VRR");
+            state.overview_visible = false;
+            assert!(state.desired_vrr(&p));
+
+            state.session_lock.active = true;
+            assert!(!state.desired_vrr(&p), "session lock pauses fullscreen VRR");
+            state.session_lock.active = false;
+            assert!(state.desired_vrr(&p));
+
+            state.dispatch(Action::MinimizeFocused).unwrap();
+            assert!(!state.desired_vrr(&p), "minimizing disables fullscreen VRR");
+            state.dispatch(Action::RestoreLastMinimized).unwrap();
+            assert!(state.desired_vrr(&p));
+
+            // Switching eDP-1 to a hidden empty workspace disables fullscreen VRR on eDP-1.
+            state.switch_workspace_immediate(2);
+            assert!(!state.desired_vrr(&p));
+            state.switch_workspace_immediate(0);
+            assert!(state.desired_vrr(&p));
+
+            // Moving fullscreen window to DP-1 clears eDP-1; DP-1 stays off until configured.
+            state.dispatch(Action::MoveFocusedToNextMonitor).unwrap();
+            assert!(!state.desired_vrr(&p));
+            assert!(!state.desired_vrr(&s));
+
+            // Enabling fullscreen VRR on DP-1 and always-on VRR on eDP-1 acts per output.
+            state.config.outputs = vec![
+                CompositorOutputConfig {
+                    name: "eDP-1".into(),
+                    mode: None,
+                    vrr: Some(VrrMode::On),
+                },
+                CompositorOutputConfig {
+                    name: "DP-1".into(),
+                    mode: None,
+                    vrr: Some(VrrMode::Fullscreen),
+                },
+            ];
+            assert!(state.desired_vrr(&p));
+            assert!(state.desired_vrr(&s));
+        });
+
+        top.unset_fullscreen();
+        surface.commit();
+        queue.roundtrip(&mut client).unwrap();
+
+        let p = primary.clone();
+        let s = secondary.clone();
+        inspect(&sender, move |state| {
+            assert!(state.desired_vrr(&p), "always-on VRR stays enabled");
+            assert!(!state.desired_vrr(&s), "unfullscreen disables DP-1 VRR");
+        });
+
+        drop((top, xdg, surface));
+        queue.roundtrip(&mut client).unwrap();
+    });
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !thread.is_finished() {
+        assert!(Instant::now() < deadline, "per_monitor_vrr test timed out");
+        event_loop
+            .dispatch(Duration::from_millis(2), &mut state)
+            .unwrap();
+        while let Ok(inspect) = requests.try_recv() {
+            inspect(&mut state);
+        }
+        state.maintain_swipe();
+        state.space.refresh();
+        state.display_handle.flush_clients().unwrap();
+    }
+    thread.join().unwrap();
+}
