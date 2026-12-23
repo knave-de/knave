@@ -53,7 +53,8 @@ impl OutputLayout {
                 .map(|output| {
                     let name = output.name();
                     config
-                        .outputs
+                        .output
+                        .display
                         .iter()
                         .rev()
                         .filter(|rule| crate::input_devices::matches(&rule.name, &name))

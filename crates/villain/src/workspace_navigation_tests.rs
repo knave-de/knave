@@ -1047,7 +1047,7 @@ fn focus_monitor_switches_focus_and_moves_cursor() {
 #[test]
 #[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
 fn per_monitor_vrr_follows_fullscreen_overview_lock_and_monitor_moves() {
-    use knave_config::{CompositorOutputConfig, VrrMode};
+    use knave_config::{DisplayConfig, VrrMode};
     use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 
     let mut event_loop = EventLoop::try_new().unwrap();
@@ -1086,10 +1086,13 @@ fn per_monitor_vrr_follows_fullscreen_overview_lock_and_monitor_moves() {
         primary.clone(),
         secondary.clone(),
     ));
-    state.config.outputs = vec![CompositorOutputConfig {
+    state.config.output.display = vec![DisplayConfig {
         name: "eDP-1".into(),
         mode: None,
         vrr: Some(VrrMode::Fullscreen),
+        transform: None,
+        scale: None,
+        position: None,
         workspaces: None,
     }];
 
@@ -1159,17 +1162,23 @@ fn per_monitor_vrr_follows_fullscreen_overview_lock_and_monitor_moves() {
             assert!(!state.desired_vrr(&s));
 
             // Enabling fullscreen VRR on DP-1 and always-on VRR on eDP-1 acts per output.
-            state.config.outputs = vec![
-                CompositorOutputConfig {
+            state.config.output.display = vec![
+                DisplayConfig {
                     name: "eDP-1".into(),
                     mode: None,
                     vrr: Some(VrrMode::On),
+                    transform: None,
+                    scale: None,
+                    position: None,
                     workspaces: None,
                 },
-                CompositorOutputConfig {
+                DisplayConfig {
                     name: "DP-1".into(),
                     mode: None,
                     vrr: Some(VrrMode::Fullscreen),
+                    transform: None,
+                    scale: None,
+                    position: None,
                     workspaces: None,
                 },
             ];

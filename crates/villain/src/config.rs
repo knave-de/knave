@@ -52,8 +52,6 @@ pub struct RuntimeConfig {
     pub(crate) decoration_palette: crate::appearance::palette::DecorationPalette,
     pub keyboard: knave_config::KeyboardConfig,
     pub input: InputConfig,
-    /// Ordered `[[compositor.output.display]]` rules; later matches override earlier ones.
-    pub outputs: Vec<knave_config::CompositorOutputConfig>,
     /// Ordered `[[compositor.device]]` rules; later matches override earlier ones.
     pub devices: Vec<knave_config::CompositorDeviceConfig>,
     pub window_rules: WindowRulesRuntime,
@@ -272,7 +270,6 @@ impl RuntimeConfig {
                 allow_virtual_keyboard: compositor.input.allow_virtual_keyboard,
                 allow_virtual_pointer: compositor.input.allow_virtual_pointer,
             },
-            outputs: compositor.output.display.clone(),
             devices: compositor.device.clone(),
             window_rules: WindowRulesRuntime::compile(&compositor.window_rules),
             gestures: crate::gestures::bindings(&compositor.gesture),
@@ -654,14 +651,20 @@ vrr = "fullscreen"
         .unwrap();
 
         let config = RuntimeConfig::load_from(path.clone()).unwrap();
-        assert_eq!(config.outputs.len(), 2);
-        assert_eq!(config.outputs[0].name, "eDP-1");
-        assert_eq!(config.outputs[0].mode.as_deref(), Some("1920x1080@120"));
-        assert_eq!(config.outputs[0].vrr, Some(knave_config::VrrMode::On));
-        assert_eq!(config.outputs[1].name, "DP-1");
-        assert_eq!(config.outputs[1].mode, None);
+        assert_eq!(config.output.display.len(), 2);
+        assert_eq!(config.output.display[0].name, "eDP-1");
         assert_eq!(
-            config.outputs[1].vrr,
+            config.output.display[0].mode.as_deref(),
+            Some("1920x1080@120")
+        );
+        assert_eq!(
+            config.output.display[0].vrr,
+            Some(knave_config::VrrMode::On)
+        );
+        assert_eq!(config.output.display[1].name, "DP-1");
+        assert_eq!(config.output.display[1].mode, None);
+        assert_eq!(
+            config.output.display[1].vrr,
             Some(knave_config::VrrMode::Fullscreen)
         );
 
@@ -677,8 +680,11 @@ vrr = "off"
         )
         .unwrap();
         let reloaded = config.reload().unwrap();
-        assert_eq!(reloaded.outputs.len(), 1);
-        assert_eq!(reloaded.outputs[0].vrr, Some(knave_config::VrrMode::Off));
+        assert_eq!(reloaded.output.display.len(), 1);
+        assert_eq!(
+            reloaded.output.display[0].vrr,
+            Some(knave_config::VrrMode::Off)
+        );
 
         fs::remove_dir_all(directory).unwrap();
     }
@@ -770,14 +776,33 @@ scroll_method = "two_finger"
 
         let default_config = RuntimeConfig::load_from(path.clone()).unwrap();
         assert!(!default_config.output.mirror);
+        assert_eq!(
+            default_config.output.layout,
+            knave_config::OutputLayout::Horizontal
+        );
+        assert!(default_config.output.display.is_empty());
 
-        fs::write(&path, "[compositor.output]\nmirror = true\n").unwrap();
+        fs::write(
+            &path,
+            "[compositor.output]\nmirror = true\nlayout = \"vertical\"\n\n[[compositor.output.display]]\nname = \"DP-1\"\ntransform = \"90\"\nscale = 1.5\nposition = [0, 1080]\n",
+        )
+        .unwrap();
         let enabled = default_config.reload().unwrap();
         assert!(enabled.output.mirror);
+        assert_eq!(enabled.output.layout, knave_config::OutputLayout::Vertical);
+        let dp1 = enabled.output.resolved_display("dp-1");
+        assert_eq!(dp1.transform, Some(knave_config::OutputTransform::Rotate90));
+        assert_eq!(dp1.scale, Some(1.5));
+        assert_eq!(dp1.position, Some([0, 1080]));
 
         fs::write(&path, "[compositor.output]\nmirror = false\n").unwrap();
         let disabled = enabled.reload().unwrap();
         assert!(!disabled.output.mirror);
+        assert_eq!(
+            disabled.output.layout,
+            knave_config::OutputLayout::Horizontal
+        );
+        assert!(disabled.output.display.is_empty());
 
         fs::remove_dir_all(directory).unwrap();
     }

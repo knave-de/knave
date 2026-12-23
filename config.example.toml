@@ -60,10 +60,23 @@ skip_empty = false
 [compositor.titlebar]
 enabled = true
 
-# Mirror the primary output onto the secondary output.
+# Mirror the primary output onto the secondary output, set the default
+# multi-monitor arrangement ("horizontal" or "vertical"), and optionally apply
+# per-monitor overrides under [[compositor.output.display]].
 # Live-reloadable via `knave reload`.
 [compositor.output]
 mirror = false
+layout = "horizontal"
+
+# Matched case-insensitively against the DRM/Wayland output name (e.g. "eDP-1",
+# "DP-1", "HDMI-A-1"). `mode` and `vrr` also support `*` and `?` wildcards.
+# [[compositor.output.display]]
+# name = "DP-1"
+# mode = "2560x1440@144" # DRM/TTY backend; omit to keep preferred mode
+# vrr = "fullscreen"     # DRM/TTY backend: "off" (default), "on", or "fullscreen"
+# transform = "90"       # normal, 90, 180, 270, flipped, flipped-90, flipped-180, flipped-270
+# scale = 1.5            # finite, 1.0..=4.0 (rounded to 1/120)
+# position = [1920, 0]   # explicit logical [x, y] origin
 
 [compositor.keyboard]
 # Example: layout = "us,de", variant = ",nodeadkeys", options = "grp:alt_shift_toggle"
@@ -82,19 +95,6 @@ mouse_natural_scroll = false
 # Focus the window under the pointer while it moves. Set to false to
 # switch window focus on click only.
 focus_follows_mouse = true
-
-# Optional per-output configuration (DRM/TTY backend), matched against the DRM
-# connector name (e.g. "eDP-1", "DP-1", "HDMI-A-1") case-insensitively with `*`
-# and `?` wildcards. Later rules override earlier ones for the same output.
-# - mode: "WIDTHxHEIGHT" or "WIDTHxHEIGHT@HZ" (e.g. "1920x1080" or "2560x1440@144").
-#   When omitted, Villain keeps the connector's preferred (or first) mode.
-# - vrr: "off" (default), "on", or "fullscreen".
-# Live-reloadable via `knave reload`.
-#
-# [[compositor.output.display]]
-# name = "DP-1"
-# mode = "2560x1440@144"
-# vrr = "fullscreen"
 
 # Optional per-device overrides. `name` matches the runtime libinput device
 # name case-insensitively and supports the `*` and `?` wildcards. Unset fields
