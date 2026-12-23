@@ -2273,6 +2273,7 @@ impl Villain {
         self.workspaces
             .iter()
             .enumerate()
+            .filter(|(index, _)| self.workspace_is_assigned(*index))
             .map(|(index, workspace)| WorkspaceInfo {
                 workspace: WorkspaceId((index + 1) as u32),
                 number: self.workspace_number(index),

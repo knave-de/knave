@@ -188,6 +188,9 @@ pub fn init_winit(
             .collect();
         let mut layout = crate::output_layout::OutputLayout::from_outputs(outputs)
             .with_workspace_config(&state.config)?;
+        if !state.config.output.mirror {
+            state.active_workspace = layout.initial_workspace();
+        }
         layout.set_mirror(state.config.output.mirror, state.active_workspace);
         state.output_layout = Some(layout);
         state.trim_dynamic_workspaces();

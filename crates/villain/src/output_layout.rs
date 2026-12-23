@@ -15,7 +15,7 @@ pub(crate) struct OutputLayout {
     previous: Vec<Option<usize>>,
     mirror: bool,
     mode: knave_config::WorkspaceMode,
-    assignments: Vec<usize>,
+    assignments: Vec<Option<usize>>,
     permanent_count: usize,
     dynamic: Vec<bool>,
 }
@@ -57,10 +57,11 @@ impl OutputLayout {
                         .iter()
                         .rev()
                         .filter(|rule| crate::input_devices::matches(&rule.name, &name))
-                        .find_map(|rule| rule.workspaces)
+                        .find_map(|rule| rule.workspaces.clone())
                         .unwrap_or(knave_config::MonitorWorkspaceConfig {
                             count: config.workspace.predefined,
                             dynamic: true,
+                            ids: Vec::new(),
                         })
                 })
                 .collect();
@@ -71,15 +72,46 @@ impl OutputLayout {
                     "configured monitors exceed the workspace limit",
                 ));
             }
-            self.permanent_count = total;
             self.dynamic = policies.iter().map(|policy| policy.dynamic).collect();
-            for slot in 0..policies.iter().map(|p| p.count).max().unwrap_or(0) {
-                self.assignments.extend(
-                    policies
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(index, policy)| (slot < policy.count).then_some(index)),
-                );
+            let capacity = total.max(
+                policies
+                    .iter()
+                    .flat_map(|policy| policy.ids.iter().copied())
+                    .max()
+                    .unwrap_or(0) as usize,
+            );
+            self.assignments.resize(capacity, None);
+            for (owner, policy) in policies.iter().enumerate() {
+                for id in &policy.ids {
+                    if self.assignments[*id as usize - 1].replace(owner).is_some() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!("workspace ID {id} is assigned more than once"),
+                        ));
+                    }
+                }
+            }
+            let free_slots = self.assignments.iter_mut().filter(|slot| slot.is_none());
+            let missing: Vec<_> = policies
+                .iter()
+                .map(|p| p.count as usize - p.ids.len())
+                .collect();
+            let owners = (0..missing.iter().copied().max().unwrap_or(0)).flat_map(|slot| {
+                missing
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(owner, count)| (slot < *count).then_some(owner))
+            });
+            for (slot, owner) in free_slots.zip(owners) {
+                *slot = Some(owner);
+            }
+            self.permanent_count = self.assignments.len();
+            for (owner, workspace) in Arc::make_mut(&mut self.workspaces).iter_mut().enumerate() {
+                *workspace = self
+                    .assignments
+                    .iter()
+                    .position(|assignment| *assignment == Some(owner))
+                    .expect("each monitor has a validated nonzero count");
             }
         }
         Ok(self)
@@ -93,16 +125,20 @@ impl OutputLayout {
         self.assignments
             .get(workspace)
             .copied()
+            .flatten()
             .unwrap_or(workspace % self.outputs.len())
     }
 
     pub(crate) fn reserve_workspace(&mut self, workspace: usize, focused: usize) -> bool {
-        if self.mirror || !self.per_monitor() || workspace < self.assignments.len() {
+        if self.mirror || !self.per_monitor() {
             return true;
+        }
+        if let Some(assignment) = self.assignments.get(workspace) {
+            return assignment.is_some();
         }
         let owner = self.owner_index(focused);
         if workspace == self.assignments.len() && self.dynamic[owner] {
-            self.assignments.push(owner);
+            self.assignments.push(Some(owner));
             true
         } else {
             false
@@ -117,6 +153,21 @@ impl OutputLayout {
                 .max(highest_used.map_or(0, |index| index + 2));
             self.assignments.truncate(retained);
         }
+    }
+
+    fn restore_workspace_assignment(&mut self, workspace: usize) {
+        if self.mirror || !self.per_monitor() {
+            return;
+        }
+        if workspace >= self.assignments.len() {
+            self.assignments.resize(workspace + 1, None);
+        }
+        let owner = self.owner_index(workspace);
+        self.assignments[workspace].get_or_insert(owner);
+    }
+
+    pub fn initial_workspace(&self) -> usize {
+        self.workspaces[0]
     }
 
     fn synchronized(&self) -> bool {
@@ -143,12 +194,7 @@ impl OutputLayout {
         self.mirror = mirror;
         self.previous.fill(None);
         if !mirror {
-            if self.per_monitor() && active_workspace >= self.assignments.len() {
-                while self.assignments.len() <= active_workspace {
-                    self.assignments
-                        .push(self.assignments.len() % self.outputs.len());
-                }
-            }
+            self.restore_workspace_assignment(active_workspace);
             self.select(active_workspace);
             self.previous.fill(None);
         }
@@ -274,6 +320,22 @@ impl Villain {
         self.last_workspace = None;
         if let Some(outputs) = self.output_layout.as_mut() {
             outputs.set_mirror(mirror, active);
+            if !mirror {
+                let used = self
+                    .workspaces
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, workspace)| (!workspace.is_empty()).then_some(index))
+                    .chain(self.children.iter().map(|(index, _)| *index))
+                    .chain(
+                        self.unmanaged_x11_windows
+                            .iter()
+                            .map(|window| window.workspace),
+                    );
+                for index in used {
+                    outputs.restore_workspace_assignment(index);
+                }
+            }
         }
         if mirror {
             if self
@@ -325,6 +387,11 @@ impl Villain {
         (index / stride + 1) as u32
     }
 
+    pub(crate) fn workspace_is_assigned(&self, index: usize) -> bool {
+        self.configured_output_layout()
+            .is_none_or(|layout| layout.assignments.get(index).is_some_and(Option::is_some))
+    }
+
     pub(crate) fn configured_workspace_count(&self) -> Option<usize> {
         self.configured_output_layout()
             .map(|layout| layout.assignments.len())
@@ -342,7 +409,7 @@ impl Villain {
             .assignments
             .iter()
             .enumerate()
-            .filter_map(|(index, assignment)| (*assignment == owner).then_some(index));
+            .filter_map(|(index, assignment)| (*assignment == Some(owner)).then_some(index));
         let preferred = |index| !self.config.workspace.skip_empty || self.workspace_occupied(index);
         match direction {
             Direction::Next => {

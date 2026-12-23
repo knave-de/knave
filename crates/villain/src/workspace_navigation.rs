@@ -74,7 +74,10 @@ impl Villain {
     }
 
     pub(crate) fn ensure_workspace_exists(&mut self, index: usize) -> bool {
-        let Some(count) = index.checked_add(1) else {
+        if index >= MAX_WORKSPACES {
+            return false;
+        }
+        let Some(count) = self.last_workspace_in_group(index).checked_add(1) else {
             return false;
         };
         if count > MAX_WORKSPACES {

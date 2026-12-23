@@ -364,10 +364,12 @@ pub fn parse_output_mode(value: &str) -> Result<ParsedOutputMode, String> {
 }
 
 /// Workspace count and growth policy for an output in per-monitor mode.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct MonitorWorkspaceConfig {
     pub count: u32,
     pub dynamic: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<u32>,
 }
 
 /// One `[[compositor.output.display]]` rule for a display output.
@@ -959,6 +961,10 @@ impl Config {
         }
         self.compositor.appearance.validate()?;
         self.compositor.gesture.validate()?;
+        let numbered_rule_limit = match self.compositor.workspace.mode {
+            WorkspaceMode::Independent => self.compositor.workspace.predefined,
+            WorkspaceMode::Global | WorkspaceMode::PerMonitor => 10,
+        };
         for (index, rule) in self.compositor.window_rules.rule.iter().enumerate() {
             let matcher = &rule.matcher;
             if matcher
@@ -999,7 +1005,7 @@ impl Config {
             validate_window_rule_actions(
                 &rule.set,
                 &format!("rule[{index}].set"),
-                self.compositor.workspace.predefined,
+                numbered_rule_limit,
             )?;
         }
         for (index, rule) in self.compositor.window_rules.application.iter().enumerate() {
@@ -1011,7 +1017,7 @@ impl Config {
             validate_window_rule_actions(
                 &rule.set,
                 &format!("application[{index}]"),
-                self.compositor.workspace.predefined,
+                numbered_rule_limit,
             )?;
         }
         if let Some(image) = &self.shell.wallpaper.image
@@ -1053,12 +1059,26 @@ impl Config {
                     "compositor.output.display.name must not be empty".into(),
                 ));
             }
-            if output.workspaces.is_some_and(|workspace| {
-                !(1..=MAX_PREDEFINED_WORKSPACES).contains(&workspace.count)
-            }) {
-                return Err(ConfigError::Invalid(
-                    "compositor.output.display.workspaces.count must be between 1 and 4095".into(),
-                ));
+            if let Some(workspaces) = &output.workspaces {
+                if !(1..=MAX_PREDEFINED_WORKSPACES).contains(&workspaces.count) {
+                    return Err(ConfigError::Invalid(
+                        "compositor.output.display.workspaces.count must be between 1 and 4095"
+                            .into(),
+                    ));
+                }
+                if workspaces.ids.len() > workspaces.count as usize
+                    || workspaces.ids.iter().any(|id| !(1..=4096).contains(id))
+                {
+                    return Err(ConfigError::Invalid(
+                        "workspace IDs must be between 1 and 4096 and fit within the configured count".into(),
+                    ));
+                }
+                let mut unique = std::collections::HashSet::new();
+                if !workspaces.ids.iter().all(|id| unique.insert(id)) {
+                    return Err(ConfigError::Invalid(
+                        "workspace IDs must be unique within an output rule".into(),
+                    ));
+                }
             }
             if let Some(mode) = &output.mode {
                 parse_output_mode(mode).map_err(|error| {
@@ -1558,10 +1578,15 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
                 if let Some(vrr) = entry.vrr {
                     table["vrr"] = value(vrr.as_str());
                 }
-                if let Some(workspaces) = entry.workspaces {
+                if let Some(workspaces) = &entry.workspaces {
                     let mut policy = Table::new();
                     policy["count"] = value(i64::from(workspaces.count));
                     policy["dynamic"] = value(workspaces.dynamic);
+                    if !workspaces.ids.is_empty() {
+                        let ids: toml_edit::Array =
+                            workspaces.ids.iter().map(|id| i64::from(*id)).collect();
+                        policy["ids"] = value(ids);
+                    }
                     table["workspaces"] = Item::Table(policy);
                 }
                 displays.push(table);

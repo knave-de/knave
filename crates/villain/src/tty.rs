@@ -604,6 +604,9 @@ pub fn init(
             outputs.iter().map(|entry| entry.output.clone()).collect(),
         )
         .with_workspace_config(&state.config)?;
+        if !state.config.output.mirror {
+            state.active_workspace = layout.initial_workspace();
+        }
         layout.set_mirror(state.config.output.mirror, state.active_workspace);
         state.output_layout = Some(layout);
         state.trim_dynamic_workspaces();
