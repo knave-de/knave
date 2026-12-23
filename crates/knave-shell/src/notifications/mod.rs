@@ -343,7 +343,7 @@ impl Application for Notifications {
                 .state
                 .notifications
                 .iter()
-                .filter(|n| n.live && n.actions.iter().any(|a| a.key == "default"))
+                .filter(|n| n.actions.iter().any(|a| a.key == "default"))
                 .find(|n| {
                     self.scene
                         .bounds(ElementId(view::card_id(n.id)))
