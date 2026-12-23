@@ -3,6 +3,7 @@
 
 import argparse
 import datetime
+import errno
 import hashlib
 import json
 import os
@@ -555,7 +556,19 @@ class Harness:
         for log in self.logs:
             log.close()
         (self.directory / 'control.sock').unlink(missing_ok=True)
-        shutil.rmtree(self.runtime)
+        # The private document portal can detach its FUSE mount just after
+        # the session exits, briefly making the runtime directory unreadable.
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                shutil.rmtree(self.runtime)
+                break
+            except OSError as error:
+                if error.errno not in (errno.ECONNABORTED, errno.ENOTCONN, errno.EBUSY):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
         (self.directory / 'stopped.json').write_text(json.dumps({'stopped_at': stamp()}) + '\n')
 
 
