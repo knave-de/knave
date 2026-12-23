@@ -279,6 +279,8 @@ impl KeybindRegistry {
             spec("MOD+SHIFT+TAB", "focus-previous", &[]),
             spec("MOD+LEFT", "previous-workspace", &[]),
             spec("MOD+GRAVE", "last-workspace", &[]),
+            spec("MOD+BACKSLASH", "focus-next-monitor", &[]),
+            spec("MOD+SHIFT+BACKSLASH", "move-to-next-monitor", &[]),
             spec("MOD+RIGHT", "next-workspace", &[]),
         ];
         for workspace in 1..=10 {
@@ -1668,15 +1670,23 @@ mod tests {
         );
     }
     #[test]
-    fn monitor_move_bindings_parse_without_defaults() {
+    fn monitor_bindings_have_forward_defaults_and_configurable_reverse_actions() {
         let defaults = KeybindRegistry::defaults("Super").unwrap();
-        assert!(defaults.bindings.iter().all(|binding| !matches!(
-            binding.dispatch,
-            Dispatch::MoveFocusedToNextMonitor
-                | Dispatch::MoveFocusedToPreviousMonitor
-                | Dispatch::FocusNextMonitor
-                | Dispatch::FocusPreviousMonitor
-        )));
+        for (shift, command) in [
+            (false, Dispatch::FocusNextMonitor),
+            (true, Dispatch::MoveFocusedToNextMonitor),
+        ] {
+            assert_eq!(
+                defaults.find(
+                    &[Keysym::new(keysyms::KEY_backslash)],
+                    false,
+                    false,
+                    shift,
+                    true
+                ),
+                Some(command)
+            );
+        }
 
         let registry = KeybindRegistry::with_overrides(
             "Super",
