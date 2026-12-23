@@ -47,6 +47,10 @@ pub enum Dispatch {
     RestoreLastMinimized,
     FocusWorkspace(usize),
     MoveFocusedToWorkspace(usize),
+    MoveFocusedToNextMonitor,
+    MoveFocusedToPreviousMonitor,
+    FocusNextMonitor,
+    FocusPreviousMonitor,
     PreviousWorkspace,
     LastWorkspace,
     NextWorkspace,
@@ -85,6 +89,10 @@ impl From<DesktopCommand> for Dispatch {
             DesktopCommand::MoveFocusedToWorkspace { workspace } => {
                 Self::MoveFocusedToWorkspace(workspace.0 as usize)
             }
+            DesktopCommand::MoveFocusedToNextMonitor => Self::MoveFocusedToNextMonitor,
+            DesktopCommand::MoveFocusedToPreviousMonitor => Self::MoveFocusedToPreviousMonitor,
+            DesktopCommand::FocusNextMonitor => Self::FocusNextMonitor,
+            DesktopCommand::FocusPreviousMonitor => Self::FocusPreviousMonitor,
             DesktopCommand::ResizeMaster { delta } => Self::ResizeMaster(delta),
             DesktopCommand::ToggleOverview => Self::ToggleOverview,
             DesktopCommand::PreviousWorkspace => Self::PreviousWorkspace,
@@ -361,6 +369,16 @@ impl Villain {
                     .then_some(())
                     .ok_or(DispatchError::NoFocusedWindow)
             }
+            Dispatch::MoveFocusedToNextMonitor => self.move_focused_to_monitor(true),
+            Dispatch::MoveFocusedToPreviousMonitor => self.move_focused_to_monitor(false),
+            Dispatch::FocusNextMonitor => {
+                self.focus_monitor(true);
+                Ok(())
+            }
+            Dispatch::FocusPreviousMonitor => {
+                self.focus_monitor(false);
+                Ok(())
+            }
             Dispatch::PreviousWorkspace => {
                 if let Some(target) =
                     self.workspace_target(self.active_workspace, Direction::Previous)
@@ -569,6 +587,19 @@ mod tests {
                     workspace: WorkspaceId(2),
                 },
                 Dispatch::MoveFocusedToWorkspace(2),
+            ),
+            (
+                DesktopCommand::MoveFocusedToNextMonitor,
+                Dispatch::MoveFocusedToNextMonitor,
+            ),
+            (
+                DesktopCommand::MoveFocusedToPreviousMonitor,
+                Dispatch::MoveFocusedToPreviousMonitor,
+            ),
+            (DesktopCommand::FocusNextMonitor, Dispatch::FocusNextMonitor),
+            (
+                DesktopCommand::FocusPreviousMonitor,
+                Dispatch::FocusPreviousMonitor,
             ),
             (
                 DesktopCommand::ResizeMaster { delta: -80 },

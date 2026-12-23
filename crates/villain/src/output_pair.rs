@@ -62,6 +62,28 @@ impl Villain {
             .unwrap_or(self.active_workspace)
     }
 
+    /// Workspace displayed on the next or previous enabled output relative to
+    /// the active output, wrapping across outputs.
+    pub(crate) fn adjacent_monitor_workspace(&self, next: bool) -> Option<usize> {
+        let outputs = self.output_pair.as_ref()?;
+        let enabled: Vec<_> = [
+            (&outputs.primary, outputs.workspaces[0]),
+            (&outputs.secondary, outputs.workspaces[1]),
+        ]
+        .into_iter()
+        .filter(|(output, _)| !self.is_output_disabled_by_lid(output))
+        .map(|(_, workspace)| workspace)
+        .collect();
+        if enabled.len() < 2 {
+            return None;
+        }
+        let current = enabled
+            .iter()
+            .position(|workspace| *workspace == self.active_workspace)?;
+        let step = if next { 1 } else { enabled.len() - 1 };
+        Some(enabled[(current + step) % enabled.len()])
+    }
+
     fn transition_output_for_workspace(&self, workspace: usize) -> Option<&Output> {
         if let Some(transition) = self.gestures.transition.as_ref()
             && (transition.source == workspace || transition.target == workspace)
@@ -183,6 +205,48 @@ impl Villain {
             return;
         }
         self.focus_output_at(self.pointer_location);
+    }
+
+    pub(crate) fn focus_monitor(&mut self, next: bool) {
+        let Some(target) = self.adjacent_monitor_workspace(next) else {
+            return;
+        };
+        self.switch_workspace_immediate(target);
+        if let Some(location) = self.monitor_cursor_target(target) {
+            self.pointer_location = self.clamp_to_outputs(location);
+            self.refresh_pointer_surface(0);
+            self.request_repaint();
+        }
+    }
+
+    /// Cursor destination after focusing `workspace` on another output:
+    /// the focused window's center if visible, otherwise the output's center.
+    fn monitor_cursor_target(&self, workspace: usize) -> Option<Point<f64, Logical>> {
+        let output = self.output_for_workspace(workspace)?;
+        let area = self.space.output_geometry(output)?;
+        if area.size.w <= 0 || area.size.h <= 0 {
+            return None;
+        }
+        let target = self
+            .focused_window()
+            .and_then(|focused| {
+                self.workspace_layout(workspace)
+                    .into_iter()
+                    .find(|(window, _, _, _, _, visible)| *visible && *window == focused)
+                    .map(|(_, rect, ..)| {
+                        Point::from((
+                            f64::from(rect.loc.x) + f64::from(rect.size.w) / 2.0,
+                            f64::from(rect.loc.y) + f64::from(rect.size.h) / 2.0,
+                        ))
+                    })
+            })
+            .unwrap_or_else(|| {
+                Point::from((
+                    f64::from(area.loc.x) + f64::from(area.size.w) / 2.0,
+                    f64::from(area.loc.y) + f64::from(area.size.h) / 2.0,
+                ))
+            });
+        Some(clamp_into(target, area))
     }
 }
 

@@ -284,6 +284,10 @@ pub enum DesktopCommand {
     MoveFocusedToWorkspace {
         workspace: WorkspaceId,
     },
+    MoveFocusedToNextMonitor,
+    MoveFocusedToPreviousMonitor,
+    FocusNextMonitor,
+    FocusPreviousMonitor,
     FocusCycle {
         direction: FocusCycleDirection,
     },
@@ -784,6 +788,10 @@ mod tests {
             DesktopCommand::MoveFocusedToWorkspace {
                 workspace: WorkspaceId(2),
             },
+            DesktopCommand::MoveFocusedToNextMonitor,
+            DesktopCommand::MoveFocusedToPreviousMonitor,
+            DesktopCommand::FocusNextMonitor,
+            DesktopCommand::FocusPreviousMonitor,
             DesktopCommand::ResizeMaster { delta: -80 },
             DesktopCommand::ToggleOverview,
             DesktopCommand::PreviousWorkspace,
