@@ -25,6 +25,7 @@ mod keybinds;
 mod layer_shell;
 mod motion;
 mod night_light;
+mod output_layout;
 mod output_pair;
 mod overview_motion;
 mod overview_render;

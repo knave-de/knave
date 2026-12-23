@@ -91,10 +91,16 @@ impl Winit {
         &mut self,
         scale: f64,
         config: &knave_config::OutputConfig,
-        outputs: Option<&crate::output_pair::OutputPair>,
+        workspace_outputs: Option<&crate::output_layout::OutputLayout>,
         space: &mut Space<Window>,
     ) -> Size<i32, Logical> {
-        self.resize(self.backend.window_size(), scale, config, outputs, space)
+        self.resize(
+            self.backend.window_size(),
+            scale,
+            config,
+            workspace_outputs,
+            space,
+        )
     }
 
     fn needs_offscreen(&self) -> bool {
@@ -144,55 +150,73 @@ impl Winit {
         size: Size<i32, Physical>,
         scale: f64,
         config: &knave_config::OutputConfig,
-        outputs: Option<&crate::output_pair::OutputPair>,
+        workspace_outputs: Option<&crate::output_layout::OutputLayout>,
         space: &mut Space<Window>,
     ) -> Size<i32, Logical> {
         self.clear_mirror_cache();
         self.host_scale = crate::output_pair::normalize_scale(scale);
         self.slots.clear();
 
-        let host_slots: Vec<(Output, Rectangle<i32, Physical>)> = if let Some(outputs) = outputs {
-            match config.layout {
-                knave_config::OutputLayout::Horizontal => {
-                    let primary_w = ((i64::from(size.w) * 4 / 7) as i32).max(1);
-                    let secondary_w = (size.w - primary_w).max(1);
-                    let secondary_h = (size.h * 3 / 4).max(1);
-                    vec![
-                        (
-                            self.output.clone(),
-                            Rectangle::from_size((primary_w, size.h).into()),
+        let host_slots: Vec<(Output, Rectangle<i32, Physical>)> =
+            if let Some(layout) = workspace_outputs {
+                let monitors = layout.outputs();
+                let count = monitors.len();
+                let total_weight = 4 + (count as i32 - 1) * 3;
+                let mut slots = Vec::with_capacity(count);
+                let mut cursor = 0;
+                for (index, output) in monitors.iter().enumerate() {
+                    let weight_before = if index == 0 {
+                        0
+                    } else {
+                        4 + (index as i32 - 1) * 3
+                    };
+                    let weight = if index == 0 { 4 } else { 3 };
+                    let length = match config.layout {
+                        knave_config::OutputLayout::Horizontal => size.w,
+                        knave_config::OutputLayout::Vertical => size.h,
+                    };
+                    let start = (i64::from(length) * i64::from(weight_before)
+                        / i64::from(total_weight)) as i32;
+                    let end = if index + 1 == count {
+                        length
+                    } else {
+                        (i64::from(length) * i64::from(weight_before + weight)
+                            / i64::from(total_weight)) as i32
+                    };
+                    let segment = (end - start).max(1);
+                    let host_rect = match config.layout {
+                        knave_config::OutputLayout::Horizontal => Rectangle::new(
+                            (cursor, 0).into(),
+                            (
+                                segment,
+                                if index == 0 {
+                                    size.h
+                                } else {
+                                    (size.h * 3 / 4).max(1)
+                                },
+                            )
+                                .into(),
                         ),
-                        (
-                            outputs.secondary.clone(),
-                            Rectangle::new(
-                                (primary_w, 0).into(),
-                                (secondary_w, secondary_h).into(),
-                            ),
+                        knave_config::OutputLayout::Vertical => Rectangle::new(
+                            (0, cursor).into(),
+                            (
+                                if index == 0 {
+                                    size.w
+                                } else {
+                                    (size.w * 3 / 4).max(1)
+                                },
+                                segment,
+                            )
+                                .into(),
                         ),
-                    ]
+                    };
+                    slots.push((output.clone(), host_rect));
+                    cursor += segment;
                 }
-                knave_config::OutputLayout::Vertical => {
-                    let primary_h = ((i64::from(size.h) * 4 / 7) as i32).max(1);
-                    let secondary_h = (size.h - primary_h).max(1);
-                    let secondary_w = (size.w * 3 / 4).max(1);
-                    vec![
-                        (
-                            self.output.clone(),
-                            Rectangle::from_size((size.w, primary_h).into()),
-                        ),
-                        (
-                            outputs.secondary.clone(),
-                            Rectangle::new(
-                                (0, primary_h).into(),
-                                (secondary_w, secondary_h).into(),
-                            ),
-                        ),
-                    ]
-                }
-            }
-        } else {
-            vec![(self.output.clone(), Rectangle::from_size(size))]
-        };
+                slots
+            } else {
+                vec![(self.output.clone(), Rectangle::from_size(size))]
+            };
 
         let mut cursor = Point::<i32, Logical>::from((0, 0));
         let mut primary_logical = output_logical_size(size, self.host_scale);
@@ -215,7 +239,7 @@ impl Winit {
                     loc
                 }
             };
-            let output_transform = if outputs.is_none()
+            let output_transform = if workspace_outputs.is_none()
                 && out_transform == knave_config::OutputTransform::Normal
                 && (out_scale - self.host_scale).abs() <= f64::EPSILON
                 && location == Point::from((0, 0))
@@ -325,11 +349,23 @@ pub fn init_winit(
     backend.window().set_cursor_visible(false);
     let output = nested_output(state, "villain-output");
     state.space.map_output(&output, (0, 0));
-    if std::env::var_os("VILLAIN_TEST_TWO_OUTPUTS").is_some_and(|flag| flag == "1") {
-        let second = nested_output(state, "villain-output-2");
-        let mut pair = crate::output_pair::OutputPair::new(output.clone(), second);
-        pair.set_mirror(state.config.output.mirror, state.active_workspace);
-        state.output_pair = Some(pair);
+    let output_count =
+        if std::env::var_os("VILLAIN_TEST_THREE_OUTPUTS").is_some_and(|flag| flag == "1") {
+            3
+        } else if std::env::var_os("VILLAIN_TEST_TWO_OUTPUTS").is_some_and(|flag| flag == "1") {
+            2
+        } else {
+            1
+        };
+    if output_count > 1 {
+        let mut nested_outputs = vec![output.clone()];
+        for index in 2..=output_count {
+            nested_outputs.push(nested_output(state, &format!("villain-output-{index}")));
+        }
+        let mut layout = crate::output_layout::OutputLayout::from_outputs(nested_outputs)
+            .with_workspace_config(&state.config)?;
+        layout.set_mirror(state.config.output.mirror, state.active_workspace);
+        state.output_layout = Some(layout);
     }
     let damage = OutputDamageTracker::from_output(&output);
     let mut winit = Winit {
@@ -346,7 +382,7 @@ pub fn init_winit(
     state.output_size = winit.set_layout(
         output_scale,
         &output_config,
-        state.output_pair.as_ref(),
+        state.output_layout.as_ref(),
         &mut state.space,
     );
     state.winit = Some(winit);
@@ -364,7 +400,7 @@ pub fn init_winit(
                     size,
                     state.config.output_scale,
                     &output_config,
-                    state.output_pair.as_ref(),
+                    state.output_layout.as_ref(),
                     &mut state.space,
                 );
                 state.relayout_active_workspace();
@@ -581,7 +617,6 @@ fn render_frame(state: &mut Villain) {
         if state.outputs_mirrored() {
             let host_scale = winit.host_scale;
             let primary_slot = winit.slots.first().copied();
-            let secondary_slot = winit.slots.get(1).copied();
             let scale = state.output_scale_for(&winit.output);
             let primary_origin = state
                 .space
@@ -590,10 +625,6 @@ fn render_frame(state: &mut Villain) {
                 .unwrap_or_default();
             let primary_size = state.output_size;
             let primary_phys = primary_size.to_physical_precise_round(scale);
-            let secondary = state
-                .output_pair
-                .as_ref()
-                .map(|pair| pair.secondary.clone());
             let texture = if state.session_lock.active {
                 let elements = state
                     .session_lock
@@ -631,9 +662,6 @@ fn render_frame(state: &mut Villain) {
             let primary_transform = primary_slot
                 .map(|slot| crate::output_pair::smithay_transform(slot.transform))
                 .unwrap_or(Transform::Normal);
-            let secondary_transform = secondary_slot
-                .map(|slot| crate::output_pair::smithay_transform(slot.transform))
-                .unwrap_or(Transform::Normal);
             let primary_dest = primary_slot
                 .map(|slot| slot.host_logical(host_scale))
                 .unwrap_or_else(|| smithay::utils::Rectangle::from_size(primary_size));
@@ -650,14 +678,13 @@ fn render_frame(state: &mut Villain) {
                 Some(primary_dest.size),
                 smithay::backend::renderer::element::Kind::Unspecified,
             )];
-            if let Some(target_dest) = secondary_slot
-                .map(|slot| slot.host_logical(host_scale))
-                .or_else(|| secondary.and_then(|o| state.space.output_geometry(&o)))
-            {
+            for slot in winit.slots.iter().skip(1) {
+                let target_dest = slot.host_logical(host_scale);
                 let fit = crate::output_pair::mirror_fit(primary_size, target_dest);
-                let secondary_buf =
-                    TextureBuffer::from_texture(renderer, texture, 1, secondary_transform, None);
-                winit.offscreen_caches.push(secondary_buf);
+                let transform = crate::output_pair::smithay_transform(slot.transform);
+                let mirror_buf =
+                    TextureBuffer::from_texture(renderer, texture.clone(), 1, transform, None);
+                winit.offscreen_caches.push(mirror_buf);
                 mirror_elements.push(TextureRenderElement::from_texture_buffer(
                     (f64::from(fit.loc.x), f64::from(fit.loc.y)),
                     winit.offscreen_caches.last().unwrap(),
@@ -696,10 +723,11 @@ fn render_frame(state: &mut Villain) {
         }
         if !state.session_lock.active && needs_offscreen && !state.screenshot.selecting() {
             let now = state.start_time.elapsed();
-            let outputs: Vec<Output> = match &state.output_pair {
-                Some(pair) => vec![pair.primary.clone(), pair.secondary.clone()],
-                None => vec![winit.output.clone()],
-            };
+            let outputs: Vec<Output> = state
+                .output_layout
+                .as_ref()
+                .map(|layout| layout.outputs().to_vec())
+                .unwrap_or_else(|| vec![winit.output.clone()]);
             winit.offscreen_caches.clear();
             let mut placements = Vec::with_capacity(outputs.len());
             for (index, output) in outputs.iter().enumerate() {
@@ -832,18 +860,20 @@ fn render_frame(state: &mut Villain) {
             state.request_repaint();
         }
         // A region selection already draws every output's frozen frame.
-        if let Some(outputs) = &state.output_pair
+        if let Some(outputs) = &state.output_layout
             && !outputs.is_mirrored()
             && !state.screenshot.selecting()
         {
-            let secondary = outputs.secondary.clone();
-            elements.extend(crate::overview_render::output_scene_elements(
-                state,
-                renderer,
-                &secondary,
-                smithay::utils::Point::from((0, 0)),
-                true,
-            )?);
+            let secondary_outputs: Vec<_> = outputs.outputs().iter().skip(1).cloned().collect();
+            for secondary in &secondary_outputs {
+                elements.extend(crate::overview_render::output_scene_elements(
+                    state,
+                    renderer,
+                    secondary,
+                    smithay::utils::Point::from((0, 0)),
+                    true,
+                )?);
+            }
         }
         if let Some(started) = stage_started {
             overview_us = started.elapsed().as_micros();

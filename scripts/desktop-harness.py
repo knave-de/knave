@@ -3,6 +3,7 @@
 
 import argparse
 import datetime
+import errno
 import hashlib
 import json
 import os
@@ -158,6 +159,10 @@ class Harness:
             self.env[key] = str(self.directory / directory)
         if args.gesture_test:
             self.env['VILLAIN_GESTURE_TEST'] = '1'
+        self.three_outputs = getattr(args, 'three_outputs', False)
+        self.env.pop('VILLAIN_TEST_THREE_OUTPUTS', None)
+        if self.three_outputs:
+            self.env['VILLAIN_TEST_THREE_OUTPUTS'] = '1'
         if args.two_outputs:
             # Private nested-Winit layout: 1280x800 at (0,0) and 960x600 at (1280,0).
             self.env['VILLAIN_TEST_TWO_OUTPUTS'] = '1'
@@ -216,8 +221,15 @@ class Harness:
         auth = self.directory / 'Xauthority'
         auth.touch(mode=0o600)
         run(['xauth', '-f', str(auth), 'add', self.env['DISPLAY'], '.', secrets.token_hex(16)])
-        self.launch('xvfb', ['Xvfb', self.env['DISPLAY'], '-screen', '0',
-                            f'{self.args.size}x24', '-nolisten', 'tcp', '-auth', str(auth)])
+        xvfb = ['Xvfb', self.env['DISPLAY'], '-screen', '0',
+                f'{self.args.size}x24', '-nolisten', 'tcp', '-auth', str(auth)]
+        if self.args.two_outputs or self.three_outputs:
+            help_text = subprocess.run(['Xvfb', '-help'], capture_output=True, text=True,
+                                       timeout=15).stderr
+            if '-crtcs ' in help_text:
+                # A smaller scanout confines X11 pointer events even on a wide framebuffer.
+                xvfb.extend(['-crtcs', f'1@{self.args.size}'])
+        self.launch('xvfb', xvfb)
 
         def display_ready():
             try:
@@ -260,8 +272,10 @@ class Harness:
         shell_config = effective.get('shell', {})
         mirrored = effective.get('compositor', {}).get('output', {}).get('mirror', False)
         roles = {'bar'} if shell_config.get('start_bar', True) else set()
-        if self.args.two_outputs and not mirrored and 'bar' in roles:
+        if (self.args.two_outputs or self.three_outputs) and not mirrored and 'bar' in roles:
             roles.add('bar-secondary')
+            if self.three_outputs:
+                roles.add('bar@2')
         if effective.get('notifications', {}).get('enabled', True):
             roles.add('notifications')
         if shell_config.get('start_overview_service', True):
@@ -269,8 +283,10 @@ class Harness:
 
         if shell_config.get('wallpaper', {}).get('image'):
             roles.add('wallpaper')
-            if self.args.two_outputs and not mirrored:
+            if (self.args.two_outputs or self.three_outputs) and not mirrored:
                 roles.add('wallpaper-secondary')
+                if self.three_outputs:
+                    roles.add('wallpaper@2')
         self.wait_for(lambda: shell_services_ready(self.ready_directory, roles),
                       'configured shell services')
         if self.bundle_manifest:
@@ -306,6 +322,7 @@ class Harness:
         manifest = {'started_at': stamp(), 'display': self.env['DISPLAY'],
                     'size': self.args.size, 'profile': self.args.profile,
                     'two_outputs': self.args.two_outputs,
+                    'three_outputs': self.three_outputs,
                     'runtime': str(self.runtime), 'vnc_port': self.args.vnc_port,
                     'rendering': 'software; nested Winit; direct TTY untested',
                     'binaries': {}, 'repositories': {}}
@@ -539,7 +556,19 @@ class Harness:
         for log in self.logs:
             log.close()
         (self.directory / 'control.sock').unlink(missing_ok=True)
-        shutil.rmtree(self.runtime)
+        # The private document portal can detach its FUSE mount just after
+        # the session exits, briefly making the runtime directory unreadable.
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                shutil.rmtree(self.runtime)
+                break
+            except OSError as error:
+                if error.errno not in (errno.ECONNABORTED, errno.ENOTCONN, errno.EBUSY):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
         (self.directory / 'stopped.json').write_text(json.dumps({'stopped_at': stamp()}) + '\n')
 
 
@@ -550,7 +579,9 @@ def parser():
     for name in ('start', '_serve'):
         command = commands.add_parser(name)
         command.add_argument('--gesture-test', action='store_true', help='enable private synthetic swipe input (Winit only)')
-        command.add_argument('--two-outputs', action='store_true',
+        output_flags = command.add_mutually_exclusive_group()
+        output_flags.add_argument('--three-outputs', action='store_true', help='split the nested Winit window into three test outputs')
+        output_flags.add_argument('--two-outputs', action='store_true',
                              help='split the nested Winit window into two private test outputs')
         command.add_argument('--profile', choices=('debug', 'release'), default='release')
         command.add_argument('--bundle', type=Path, help='verified immutable bundle instead of workspace artifacts')
@@ -602,6 +633,8 @@ def main():
             command += ['--gesture-test']
         if args.two_outputs:
             command += ['--two-outputs']
+        if args.three_outputs:
+            command += ['--three-outputs']
         if args.config:
             command += ['--config', str(args.config)]
         if args.bundle:

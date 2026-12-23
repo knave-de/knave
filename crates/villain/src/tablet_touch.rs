@@ -589,15 +589,10 @@ impl Villain {
         if self.has_external_output() {
             if self.outputs_extended()
                 && let Some((external_output, external_workspace)) =
-                    self.output_pair.as_ref().and_then(|pair| {
-                        let workspaces = pair.workspaces();
-                        [
-                            (&pair.primary, workspaces[0]),
-                            (&pair.secondary, workspaces[1]),
-                        ]
-                        .into_iter()
-                        .find(|(output, _)| !self.is_internal_output(output))
-                        .map(|(output, workspace)| (output.clone(), workspace))
+                    self.output_layout.as_ref().and_then(|pair| {
+                        pair.displayed()
+                            .find(|(output, _)| !self.is_internal_output(output))
+                            .map(|(output, workspace)| (output.clone(), workspace))
                     })
             {
                 if self
@@ -1517,7 +1512,7 @@ mod tests {
         // Two outputs: internal primary + external secondary -> clamshell mode on lid close.
         let internal = make_output(&mut state, "eDP-1", 0, 800, 600);
         let external = make_output(&mut state, "DP-1", 800, 1000, 600);
-        state.output_pair = Some(crate::output_pair::OutputPair::new(
+        state.output_layout = Some(crate::output_layout::OutputLayout::new(
             internal.clone(),
             external.clone(),
         ));
@@ -1548,7 +1543,7 @@ mod tests {
         assert!(!state.input_ext.tablet_mode);
 
         // Standalone laptop (single internal output) attempts lock on lid close.
-        state.output_pair = None;
+        state.output_layout = None;
         state.space.unmap_output(&external);
         state.active_workspace = 0;
         assert!(!state.has_external_output());

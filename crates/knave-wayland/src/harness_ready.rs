@@ -29,6 +29,14 @@ impl ReadySignal {
     }
 
     fn new(directory: Option<PathBuf>, namespace: &str, output: super::OutputTarget) -> Self {
+        if let super::OutputTarget::Index(index) = output
+            && matches!(namespace, "knave-shell-bar" | "knave-shell-wallpaper")
+        {
+            return Self(directory.map(|path| {
+                let role = namespace.trim_start_matches("knave-shell-");
+                path.join(format!("{role}@{index}.ready"))
+            }));
+        }
         let role = match (namespace, output) {
             ("knave-shell-bar", super::OutputTarget::Secondary) => "bar-secondary",
             ("knave-shell-wallpaper", super::OutputTarget::Secondary) => "wallpaper-secondary",

@@ -1,5 +1,5 @@
 //! Direct Linux output: libseat owns access, GBM allocates buffers, DRM scans
-//! them out. Up to two connectors connected at startup each get a CRTC and are
+//! them out. Connectors detected at startup each get a CRTC and are
 //! laid out left to right in connector order; hotplug is not handled yet.
 use crate::state::Villain;
 use smithay::{
@@ -47,9 +47,6 @@ use smithay::{
 use std::{error::Error, path::PathBuf};
 
 type BufferedSurface = GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>;
-
-/// Matches the routing model in `output_pair`.
-const MAX_OUTPUTS: usize = 2;
 
 /// One scanned-out connector. Each CRTC flips independently, so frame state
 /// is per output.
@@ -294,9 +291,6 @@ fn select_outputs(
     let mut selected: Vec<Selected> = Vec::new();
     let mut claimed: Vec<crtc::Handle> = Vec::new();
     'connectors: for handle in resources.connectors() {
-        if selected.len() == MAX_OUTPUTS {
-            break;
-        }
         let info = drm.get_connector(*handle, true)?;
         if info.state() != connector::State::Connected {
             continue;
@@ -706,12 +700,17 @@ pub fn init(
         f64::from(primary_origin.y) + f64::from(state.output_size.h) / 2.0,
     )
         .into();
-    if let [first, second] = outputs.as_slice() {
-        // Workspace 1 starts on the left output and workspace 2 on the right.
-        let mut pair =
-            crate::output_pair::OutputPair::new(first.output.clone(), second.output.clone());
-        pair.set_mirror(state.config.output.mirror, state.active_workspace);
-        state.output_pair = Some(pair);
+    if outputs.len() > 1 {
+        let mut layout = crate::output_layout::OutputLayout::from_outputs(
+            outputs.iter().map(|entry| entry.output.clone()).collect(),
+        )
+        .with_workspace_config(&state.config)?;
+        if !state.config.output.mirror {
+            state.active_workspace = layout.initial_workspace();
+        }
+        layout.set_mirror(state.config.output.mirror, state.active_workspace);
+        state.output_layout = Some(layout);
+        state.trim_dynamic_workspaces();
     }
     let size = primary_mode.size;
     let output_count = outputs.len();
@@ -1027,10 +1026,10 @@ impl Tty {
                 physical_size: primary_phys,
                 buffer: tex_buffer,
             });
-            if index == 0
-                && let Some(secondary) = self.outputs.get_mut(1)
-            {
-                secondary.dirty = true;
+            if index == 0 {
+                for output in self.outputs.iter_mut().skip(1) {
+                    output.dirty = true;
+                }
             }
         }
         let cached = self.mirror_cache.as_ref().unwrap();
@@ -1054,7 +1053,7 @@ impl Tty {
         let fit = if index == 0 {
             smithay::utils::Rectangle::from_size(cached.logical_size)
         } else {
-            crate::output_pair::mirror_fit(
+            crate::output_layout::mirror_fit(
                 cached.logical_size,
                 smithay::utils::Rectangle::from_size(target_size),
             )
@@ -1883,6 +1882,7 @@ mod tests {
                 transform: None,
                 scale: None,
                 position: None,
+                workspaces: None,
             },
             knave_config::DisplayConfig {
                 name: "DP-1".into(),
@@ -1891,6 +1891,7 @@ mod tests {
                 transform: None,
                 scale: None,
                 position: None,
+                workspaces: None,
             },
         ];
         assert_eq!(

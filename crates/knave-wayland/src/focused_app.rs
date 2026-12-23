@@ -332,6 +332,8 @@ mod tests {
             overview_layout: None,
             workspaces: vec![WorkspaceSummary {
                 workspace: WorkspaceId(1),
+                number: 1,
+                owner: None,
                 active: true,
                 output: None,
                 window_count: 1,

@@ -363,6 +363,33 @@ pub fn parse_output_mode(value: &str) -> Result<ParsedOutputMode, String> {
     })
 }
 
+/// Workspace count and growth policy for an output in per-monitor mode.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MonitorWorkspaceConfig {
+    pub count: u32,
+    pub dynamic: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<u32>,
+}
+
+/// One `[[compositor.output.display]]` rule for a display output.
+///
+/// `name` is matched case-insensitively against the output connector name
+/// (such as `eDP-1`, `DP-1`, or `HDMI-A-1`) and supports `*` and `?` wildcards.
+/// Later matching rules override earlier ones for any field they set.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CompositorOutputConfig {
+    pub name: String,
+    /// Optional mode selector (`WIDTHxHEIGHT` or `WIDTHxHEIGHT@HZ`); omitted
+    /// keeps the connector's preferred mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrr: Option<VrrMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspaces: Option<MonitorWorkspaceConfig>,
+}
+
 /// One `[[compositor.device]]` rule for a libinput device.
 ///
 /// `name` is matched case-insensitively against the runtime device name and
@@ -411,9 +438,21 @@ pub struct CompositorBinding {
     pub args: Vec<String>,
 }
 
+/// Workspace switching policy for extended displays.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMode {
+    #[default]
+    Independent,
+    Synchronized,
+    GloballyUnique,
+}
+
 /// Policy for next/previous navigation; explicit workspace selection is unaffected.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CompositorWorkspaceConfig {
+    #[serde(default)]
+    pub mode: WorkspaceMode,
     /// Number of fixed workspaces at the start of the workspace list.
     #[serde(default = "default_predefined_workspaces")]
     pub predefined: u32,
@@ -494,6 +533,7 @@ fn default_predefined_workspaces() -> u32 {
 impl Default for CompositorWorkspaceConfig {
     fn default() -> Self {
         Self {
+            mode: WorkspaceMode::Independent,
             predefined: default_predefined_workspaces(),
             skip_empty: false,
         }
@@ -595,6 +635,8 @@ pub struct DisplayConfig {
     pub scale: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<[i32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspaces: Option<MonitorWorkspaceConfig>,
 }
 
 /// Effective layout overrides after merging matching `[[compositor.output.display]]` entries.
@@ -1068,6 +1110,10 @@ impl Config {
         }
         self.compositor.appearance.validate()?;
         self.compositor.gesture.validate()?;
+        let numbered_rule_limit = match self.compositor.workspace.mode {
+            WorkspaceMode::Independent => self.compositor.workspace.predefined,
+            WorkspaceMode::Synchronized | WorkspaceMode::GloballyUnique => 10,
+        };
         for (index, rule) in self.compositor.window_rules.rule.iter().enumerate() {
             let matcher = &rule.matcher;
             if matcher
@@ -1108,7 +1154,7 @@ impl Config {
             validate_window_rule_actions(
                 &rule.set,
                 &format!("rule[{index}].set"),
-                self.compositor.workspace.predefined,
+                numbered_rule_limit,
             )?;
         }
         for (index, rule) in self.compositor.window_rules.application.iter().enumerate() {
@@ -1120,7 +1166,7 @@ impl Config {
             validate_window_rule_actions(
                 &rule.set,
                 &format!("application[{index}]"),
-                self.compositor.workspace.predefined,
+                numbered_rule_limit,
             )?;
         }
         if let Some(image) = &self.shell.wallpaper.image
@@ -1155,6 +1201,46 @@ impl Config {
         self.shell.bar.validate()?;
         if self.compositor.modkey.trim().is_empty() {
             return Err(ConfigError::Invalid("compositor.modkey is empty".into()));
+        }
+        for output in &self.compositor.output.display {
+            if output.name.trim().is_empty() {
+                return Err(ConfigError::Invalid(
+                    "compositor.output.display.name must not be empty".into(),
+                ));
+            }
+            if let Some(workspaces) = &output.workspaces {
+                if !(1..=MAX_PREDEFINED_WORKSPACES).contains(&workspaces.count) {
+                    return Err(ConfigError::Invalid(
+                        "compositor.output.display.workspaces.count must be between 1 and 4095"
+                            .into(),
+                    ));
+                }
+                if !workspaces.ids.is_empty()
+                    && self.compositor.workspace.mode != WorkspaceMode::GloballyUnique
+                {
+                    return Err(ConfigError::Invalid(
+                        "explicit workspace IDs require globally_unique workspace mode".into(),
+                    ));
+                }
+                if workspaces.ids.len() > workspaces.count as usize
+                    || workspaces.ids.iter().any(|id| !(1..=4096).contains(id))
+                {
+                    return Err(ConfigError::Invalid(
+                        "workspace IDs must be between 1 and 4096 and fit within the configured count".into(),
+                    ));
+                }
+                let mut unique = std::collections::HashSet::new();
+                if !workspaces.ids.iter().all(|id| unique.insert(id)) {
+                    return Err(ConfigError::Invalid(
+                        "workspace IDs must be unique within an output rule".into(),
+                    ));
+                }
+            }
+            if let Some(mode) = &output.mode {
+                parse_output_mode(mode).map_err(|error| {
+                    ConfigError::Invalid(format!("compositor.output.display.mode {error}"))
+                })?;
+            }
         }
         for device in &self.compositor.device {
             if device.name.trim().is_empty() {
@@ -1661,6 +1747,17 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
                     pos.push(i64::from(y));
                     table["position"] = Item::Value(pos.into());
                 }
+                if let Some(workspaces) = &display.workspaces {
+                    let mut policy = Table::new();
+                    policy["count"] = value(i64::from(workspaces.count));
+                    policy["dynamic"] = value(workspaces.dynamic);
+                    if !workspaces.ids.is_empty() {
+                        let ids: toml_edit::Array =
+                            workspaces.ids.iter().map(|id| i64::from(*id)).collect();
+                        policy["ids"] = value(ids);
+                    }
+                    table["workspaces"] = Item::Table(policy);
+                }
                 displays.push(table);
             }
             output["display"] = Item::ArrayOfTables(displays);
@@ -1668,6 +1765,11 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
         merge_known_table(&mut document["compositor"], "output", &output);
     }
     let mut workspace = Table::new();
+    workspace["mode"] = value(match config.compositor.workspace.mode {
+        WorkspaceMode::Independent => "independent",
+        WorkspaceMode::Synchronized => "synchronized",
+        WorkspaceMode::GloballyUnique => "globally_unique",
+    });
     workspace["skip_empty"] = value(config.compositor.workspace.skip_empty);
     workspace["predefined"] = value(i64::from(config.compositor.workspace.predefined));
     merge_known_table(&mut document["compositor"], "workspace", &workspace);
@@ -2594,6 +2696,7 @@ vrr = "fullscreen"
             transform: None,
             scale: None,
             position: None,
+            workspaces: None,
         };
         document.write(edited).unwrap();
 
@@ -2913,6 +3016,7 @@ stay_on_top = true
             transform: Some(OutputTransform::Flipped270),
             scale: Some(1.25),
             position: Some([1920, 0]),
+            workspaces: None,
         }];
         document.write(updated).unwrap();
         let saved = fs::read_to_string(&path).unwrap();

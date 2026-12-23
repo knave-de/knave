@@ -28,6 +28,8 @@ fn focused_status_title_shapes_one_line_and_clips_to_its_allocation() {
             overview_layout: None,
             workspaces: vec![WorkspaceSummary {
                 workspace: WorkspaceId(1),
+                number: 1,
+                owner: None,
                 active: true,
                 output: None,
                 window_count: 1,

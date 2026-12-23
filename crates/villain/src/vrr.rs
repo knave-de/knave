@@ -139,6 +139,7 @@ mod tests {
             transform: None,
             scale: None,
             position: None,
+            workspaces: None,
         }
     }
 

@@ -194,9 +194,9 @@ pub fn elements(
     result.extend(overview);
     log_slow_stage("overview", stage_started, result.len());
     let primary = state
-        .output_pair
+        .output_layout
         .as_ref()
-        .map(|outputs| outputs.primary.clone())
+        .map(|outputs| outputs.primary().clone())
         .or_else(|| state.space.outputs().next().cloned());
     if let Some(output) = primary {
         result.extend(output_scene_elements(

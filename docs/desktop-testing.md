@@ -190,7 +190,7 @@ both missing interface names. The probe exercises Villain's Wayland client and
 virtual input paths. Physical devices, XWayland, and Proton require separate
 verification.
 
-## Two nested outputs
+## Multiple nested outputs
 
 Build the workspace and run the output smoke test. It requires Kitty and
 `wayland-info` in addition to the standard harness dependencies.
@@ -216,11 +216,58 @@ python3 scripts/desktop-tray-output-smoke.py --run /tmp/knave-tray-output-001
 
 To interact with the same layout through VNC, use the ordinary harness workflow
 with `start --two-outputs --size 2240x800`. The 1280×800 left output and 960×600
-right output begin on workspaces 1 and 2 respectively. Click an output to focus
-it before switching workspaces, or press a workspace's number shortcut to focus
-its output if already visible. Relative workspace shortcuts skip the workspace
-visible on the other output. Press Super by itself to open Overview on the
-focused monitor. Each bar marks the workspace its own output displays.
+right output each begin on their local workspace 1. Click an output or use
+the monitor focus shortcuts to focus it. Numbered shortcuts, relative shortcuts,
+and workspace history operate on the focused output. Each bar and Overview
+show the workspaces for their own output. Press Super by itself to open Overview
+on the focused output.
+
+Use `start --three-outputs --size 2400x800` for a three-output session.
+The monitor shortcuts are `MOD+Backslash` to focus the next output and
+`MOD+Shift+Backslash` to move the focused window there and follow it.
+
+Extended workspace policy is set at session startup through
+`compositor.workspace.mode`:
+
+- `independent` is the default. Each output has its own workspace list and local
+  numbers. Display rules can override its starting count and whether it grows.
+- `synchronized` changes every output to the same workspace number together. Each
+  output still has its own windows and tiling area.
+- `globally_unique` assigns globally numbered workspaces to outputs. A numbered
+  binding focuses the output that owns the requested workspace. Relative
+  navigation stays on the current output. Each monitor can have a fixed count
+  or grow dynamically. Set its policy on a display rule.
+
+```toml
+[compositor.workspace]
+mode = "globally_unique"
+predefined = 2
+
+[[compositor.output.display]]
+name = "DP-1"
+workspaces = { count = 1, dynamic = false }
+
+[[compositor.output.display]]
+name = "DP-2"
+workspaces = { count = 3, dynamic = false, ids = [2, 4, 6] }
+```
+
+Unmatched outputs start with the predefined count and grow dynamically. To use
+the same per-output counts with local numbering, set `mode = "independent"`
+and omit `ids`. Globally Unique mode accepts optional `ids` to reserve initial
+global IDs. Remaining IDs
+are assigned in output order, one workspace per output per round. Dynamic
+workspaces append after the largest initial ID. The desktop
+snapshot and explicit CLI workspace targets use global IDs in all modes.
+Single-output and mirror modes use one workspace list.
+
+Run the workspace mode smoke check with Kitty and ImageMagick installed. It
+records a clip for each policy and verifies monitor shortcuts, workspace
+ownership, and the output on which Overview renders.
+
+```sh
+python3 scripts/desktop-workspace-modes-smoke.py --run /tmp/knave-modes-001
+```
 
 ## Session lock
 

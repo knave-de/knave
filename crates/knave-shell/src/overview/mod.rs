@@ -802,10 +802,17 @@ impl Application for Overview {
         true
     }
     fn desktop_snapshot(&mut self, snapshot: &DesktopSnapshot) {
-        if self.snapshot.as_ref() == Some(snapshot) && self.connected {
-            return;
-        }
-        if snapshot.windows.len() > MAX_WINDOWS || snapshot.workspaces.len() > MAX_WORKSPACES {
+        let owner = snapshot
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.active)
+            .and_then(|workspace| workspace.owner.as_deref());
+        let local_workspaces = snapshot
+            .workspaces
+            .iter()
+            .filter(|workspace| owner.is_none() || workspace.owner.as_deref() == owner);
+        if snapshot.windows.len() > MAX_WINDOWS || local_workspaces.clone().count() > MAX_WORKSPACES
+        {
             self.connected = false;
             // Cancel an activation not yet handed to the host against the rejected model.
             if matches!(self.request, Some(HostRequest::Desktop(_))) {
@@ -813,6 +820,22 @@ impl Application for Overview {
                 self.pending = false;
             }
             self.host_error("Desktop exceeds the supported overview capacity");
+            return;
+        }
+        let mut local_snapshot = snapshot.clone();
+        if owner.is_some() {
+            local_snapshot.workspaces = local_workspaces.cloned().collect();
+            let workspace_ids: std::collections::HashSet<_> = local_snapshot
+                .workspaces
+                .iter()
+                .map(|w| w.workspace)
+                .collect();
+            local_snapshot
+                .windows
+                .retain(|w| workspace_ids.contains(&w.workspace));
+        }
+        let snapshot = &local_snapshot;
+        if self.snapshot.as_ref() == Some(snapshot) && self.connected {
             return;
         }
         if self.surface_visible() != snapshot.overview_visible {
@@ -847,13 +870,12 @@ impl Application for Overview {
                 self.next_id += 1;
             }
         }
-        self.snapshot = Some(snapshot.clone());
+        self.snapshot = Some(local_snapshot);
         self.revalidate_window_drag();
         // Minimized icons resolve through the catalog; warm it up before any
         // query when the desktop already reports minimized windows. This is
         // event-driven here, never on the frame path.
-        if snapshot.overview_visible && (matches!(self.apps, Apps::Unloaded) || self.catalog_stale)
-        {
+        if self.surface_visible() && (matches!(self.apps, Apps::Unloaded) || self.catalog_stale) {
             self.ensure_catalog();
         }
         self.dirty = true;

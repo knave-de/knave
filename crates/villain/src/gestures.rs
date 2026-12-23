@@ -736,7 +736,7 @@ mod tests {
         let primary = make_output("left", (1280, 800), (0, 0));
         let secondary = make_output("right", (960, 600), (1280, 0));
         state.output_size = (1280, 800).into();
-        state.output_pair = Some(crate::output_pair::OutputPair::new(
+        state.output_layout = Some(crate::output_layout::OutputLayout::new(
             primary.clone(),
             secondary.clone(),
         ));
@@ -754,17 +754,17 @@ mod tests {
             .as_ref()
             .expect("secondary swipe transition");
         assert_eq!(preview.source, 1);
-        assert_eq!(preview.target, 2);
+        assert_eq!(preview.target, 3);
         assert_eq!(preview.offset, -240.0);
         assert_eq!(preview.output.as_ref(), Some(&secondary));
         assert!(preview.matches_output(&secondary));
         assert!(!preview.matches_output(&primary));
-        assert_eq!(state.output_for_workspace(2), Some(&secondary));
+        assert_eq!(state.output_for_workspace(3), Some(&secondary));
 
         state.swipe_end("pad", false, 3);
-        assert_eq!(state.active_workspace, 2);
+        assert_eq!(state.active_workspace, 3);
         assert_eq!(state.workspace_on_output(&primary), 0);
-        assert_eq!(state.workspace_on_output(&secondary), 2);
+        assert_eq!(state.workspace_on_output(&secondary), 3);
         assert!(state.output_animating(&secondary));
         assert!(!state.output_animating(&primary));
         assert_eq!(state.output_for_workspace(1), Some(&secondary));
@@ -788,7 +788,7 @@ mod tests {
         assert!(state.overview_visible);
 
         // Horizontal swipe while Overview is open on secondary switches on release,
-        // skipping primary's ws1 when swiping Previous from ws3.
+        // staying on the secondary output when swiping Previous from ws4.
         state.swipe_begin("pad".into(), 3, 7);
         state.swipe_update("pad", 60.0, 0.0, 8);
         assert!(state.gestures.transition.is_none());

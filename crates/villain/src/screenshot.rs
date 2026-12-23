@@ -319,9 +319,9 @@ fn freeze_outputs(
         .filter(|output| {
             !state.outputs_mirrored()
                 || state
-                    .output_pair
+                    .output_layout
                     .as_ref()
-                    .is_some_and(|pair| **output == pair.primary)
+                    .is_some_and(|pair| *output == pair.primary())
         })
         .filter_map(|output| {
             let geometry = state.space.output_geometry(output)?;

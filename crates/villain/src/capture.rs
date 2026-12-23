@@ -602,9 +602,9 @@ fn render_with(
         CaptureSource::Output(_)
             if state.outputs_mirrored()
                 && state
-                    .output_pair
+                    .output_layout
                     .as_ref()
-                    .is_some_and(|outputs| outputs.secondary == *output) =>
+                    .is_some_and(|outputs| outputs.primary() != output) =>
         {
             use crate::overview_render::OverviewRenderElement;
             use smithay::{
@@ -615,10 +615,10 @@ fn render_with(
                 utils::{Rectangle, Transform},
             };
             let scale = state
-                .output_pair
+                .output_layout
                 .as_ref()
-                .map_or(state.config.output_scale, |pair| {
-                    state.output_scale_for(&pair.primary)
+                .map_or(state.config.output_scale, |layout| {
+                    state.output_scale_for(layout.primary())
                 });
             let primary_size = state.output_size;
             let primary_phys = primary_size.to_physical_precise_round(scale);
@@ -649,7 +649,7 @@ fn render_with(
             .map_err(|error| error.to_string())?;
             let buffer = TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None);
             let fit =
-                crate::output_pair::mirror_fit(primary_size, Rectangle::from_size(target_size));
+                crate::output_layout::mirror_fit(primary_size, Rectangle::from_size(target_size));
             let src =
                 Rectangle::from_size((f64::from(primary_phys.w), f64::from(primary_phys.h)).into());
             vec![OverviewRenderElement::Mirror(
@@ -665,9 +665,9 @@ fn render_with(
         }
         CaptureSource::Output(_)
             if state
-                .output_pair
+                .output_layout
                 .as_ref()
-                .is_some_and(|outputs| !outputs.is_mirrored() && outputs.secondary == *output) =>
+                .is_some_and(|outputs| !outputs.is_mirrored() && outputs.primary() != output) =>
         {
             use crate::overview_render::OverviewRenderElement;
             let mut elements: Vec<_> = cursors

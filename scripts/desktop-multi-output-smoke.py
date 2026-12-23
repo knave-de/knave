@@ -163,6 +163,10 @@ def main():
     def click(output):
         call('click', *map(str, CLICK[output]))
 
+    def focus_next_monitor():
+        subprocess.run([binary, 'dispatch', 'focus-next-monitor'], env=env, check=True,
+                       capture_output=True, timeout=15)
+
     def terminal(workspace, output):
         before = {w['id'] for w in snapshot()['windows']}
         color = '#{:02x}{:02x}{:02x}'.format(*COLORS[workspace])
@@ -237,6 +241,9 @@ def main():
         numbers = sorted(w['workspace'] for w in state['workspaces'])
         check({1, 2} <= set(numbers), f'initial workspaces include 1 and 2: {numbers}')
         focus_workspace(1, 'main output starts keyboard-focused on workspace 1')
+        check(all(w['owner'] == list(OUTPUTS)[(w['workspace'] - 1) % 2]
+                  and w['number'] == (w['workspace'] + 1) // 2 for w in state['workspaces']),
+              'hidden and shown workspaces have stable owners and local numbers')
         def has_wallpaper(path, output):
             pixels = crop(path, output)
             return len({pixels[i:i+3] for i in range(0, len(pixels), 3 * 97)}) > 10
@@ -266,21 +273,23 @@ def main():
         baseline = screenshot('baseline')
         check(uniform(crop(baseline, 1), COLORS[1]) and uniform(crop(baseline, 2), COLORS[2]),
               'both outputs show their own workspace simultaneously')
-        highlight = bar_workspace_fill(baseline, 2, 2)
+        highlight = bar_workspace_fill(baseline, 2, 1)
 
         def independent_highlights(path):
-            return all(bar_workspace_fill(path, output, output) == highlight
-                       and bar_workspace_fill(path, output, 3 - output) != highlight
+            return all(bar_workspace_fill(path, output, 1) == highlight
+                       and bar_workspace_fill(path, output, 2) != highlight
                        for output in PROBE)
 
         wait_pixels('right-focused-bar-highlights', independent_highlights,
-                    'bars highlight left workspace 1 and right workspace 2 while the right has focus')
+                    'both bars highlight their local workspace 1 while the right has focus')
         idle_start = resources()
         time.sleep(2)
         resources_before = resources()
 
         key('Super_L+1')
-        focus_workspace(1, 'Super+1 focuses the already visible main workspace')
+        focus_workspace(2, 'Super+1 remains on the right output when it has focus')
+        focus_next_monitor()
+        focus_workspace(1, 'the monitor shortcut focuses the already visible main workspace')
         wait_pixels('focus-existing', lambda p: all(crop(p, i) == crop(baseline, i) for i in PROBE),
                     'focusing another output leaves both workspaces in place')
         # Main output: 1 -> 3 -> 1 while output 2 stays on workspace 2.
@@ -289,7 +298,7 @@ def main():
         key('Super_L+Right')
         mid = screenshot('main-switch-immediate')
         check(crop(mid, 2) == crop(baseline, 2), 'output 2 unchanged during main-output switch')
-        focus_workspace(3, 'Super+Right skips the workspace displayed on output 2')
+        focus_workspace(3, 'Super+Right advances to local workspace 2 on output 1')
         wait_pixels('main-shows-3', lambda p: not uniform(crop(p, 1), COLORS[1]) and crop(p, 2) == crop(baseline, 2),
                     'main output leaves workspace 1; output 2 still shows workspace 2')
         terminal(3, 1)
@@ -304,18 +313,22 @@ def main():
         # Second output: 2 -> 4 -> 2 while the main output stays on workspace 1.
         click(2)
         focus_workspace(2, 'pointer click focuses output 2 workspace 2')
-        key('Super_L+4')
+        key('Super_L+2')
         mid = screenshot('second-switch-immediate')
         check(crop(mid, 1) == crop(baseline, 1), 'main output unchanged during output-2 switch')
-        focus_workspace(4, 'Super+4 activates workspace 4 on output 2')
+        focus_workspace(4, 'Super+2 activates local workspace 2 on output 2')
         wait_pixels('second-shows-4', lambda p: crop(p, 2) == crop(bare, 2) and crop(p, 1) == crop(baseline, 1),
                     'empty workspace 4 shows wallpaper; main output still shows workspace 1')
         terminal(4, 2)
+        key('Super_L+grave')
+        focus_workspace(2, 'right-output workspace history returns to its own workspace 1')
+        key('Super_L+grave')
+        focus_workspace(4, 'right-output workspace history toggles back to its own workspace 2')
         shot = screenshot('second-on-4')
         check(crop(shot, 1) == crop(baseline, 1), 'workspace 1 window remains visible on the main output')
         time.sleep(0.65)
-        call('click', str(1280 + 82), '18')
-        focus_workspace(2, 'clicking workspace 2 in the right-hand bar returns that output to workspace 2')
+        call('click', str(1280 + 55), '18')
+        focus_workspace(2, 'clicking local workspace 1 in the right-hand bar returns to global workspace 2')
         wait_pixels('second-back-2', lambda p: crop(p, 1) == crop(baseline, 1) and crop(p, 2) == crop(baseline, 2),
                     'output 2 restores workspace 2 pixels; main output untouched')
 
@@ -342,15 +355,26 @@ def main():
             time.sleep(0.4)
             return screenshot(f'{name}-settled')
 
-        key('Super_L+1')
-        focus_workspace(1, 'Super+1 moves keyboard focus to the main output before Overview')
-        key('Super_L+2')
-        focus_workspace(2, 'Super+2 moves keyboard focus to the right output')
+        focus_next_monitor()
+        focus_workspace(1, 'monitor shortcut moves keyboard focus to the main output before Overview')
+        focus_next_monitor()
+        focus_workspace(2, 'monitor shortcut moves keyboard focus to the right output')
         closed = settled('right-overview')
         key('Super_L')
         overview_on(2, 960, 600, 'right-output')
         wait_pixels('overview-right', lambda p: dimmed(p, closed, 2) and region(p, 1) == region(closed, 1),
                     'Super opens Overview dimming only the right output; main output region unchanged')
+        # The centered strip has three local cards after workspaces 1 and 2 are populated.
+        call('click', str(1280 + 480), '164')
+        state = wait(lambda s: s['overview_visible'] and active(s) == [4]
+                     and (s['overview_layout'] or {}).get('workspace') == 4,
+                     'second Overview card selects right local workspace 2')
+        check(displayed(state) == {'villain-output': 1, 'villain-output-2': 4},
+              'right Overview selects local workspace 2 and leaves the left workspace in place')
+        call('click', str(1280 + 338), '164')
+        overview_on(2, 960, 600, 'right-output after selecting local workspace 1')
+        wait_pixels('overview-right-card-switch', lambda p: region(p, 1) == region(closed, 1),
+                    'clicking both right Overview cards leaves the left output pixels unchanged')
         call('click', *map(str, SEARCH_RIGHT))
         call('type', FIXTURE_NAME)
         # The catalog loads asynchronously on the first query.
@@ -386,7 +410,8 @@ def main():
         state = snapshot()
         check(sorted((w['workspace'], w['minimized']) for w in state['windows'] if w['workspace'] == 2) == [(2, False)],
               'right workspace 2 keeps only its Kitty window while main Overview is open')
-        key('Super_L+2', 'Super_L')
+        focus_next_monitor()
+        key('Super_L')
         overview_on(2, 960, 600, 'right-output after rapid switch')
         wait_pixels('overview-right-reopened',
                     lambda p: dimmed(p, closed, 2) and crop(p, 1) == crop(baseline, 1),
@@ -405,7 +430,7 @@ def main():
         check(active(state) == [2], 'snapshot active flag follows keyboard-focused workspace')
         resources_after = resources()
         for _ in range(12):
-            key('Super_L+4', 'Super_L+2')
+            key('Super_L+2', 'Super_L+1')
         focus_workspace(2, 'repeated switching returns keyboard focus to workspace 2')
         wait_pixels('after-repeat', lambda p: all(crop(p, i) == crop(baseline, i) for i in PROBE),
                     'both output images are restored after repeated switches')

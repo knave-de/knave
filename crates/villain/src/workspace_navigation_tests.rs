@@ -607,7 +607,7 @@ fn move_focused_to_monitor_follows_focus_family_and_overlays() {
                 Some((1280, 0).into()),
             );
             state.space.map_output(&secondary, (1280, 0));
-            state.output_pair = Some(crate::output_pair::OutputPair::new(
+            state.output_layout = Some(crate::output_layout::OutputLayout::new(
                 primary_for_test.clone(),
                 secondary,
             ));
@@ -929,7 +929,7 @@ fn focus_monitor_switches_focus_and_moves_cursor() {
                 Some((1280, 0).into()),
             );
             state.space.map_output(&secondary, (1280, 0));
-            state.output_pair = Some(crate::output_pair::OutputPair::new(
+            state.output_layout = Some(crate::output_layout::OutputLayout::new(
                 primary_for_test.clone(),
                 secondary,
             ));
@@ -1082,7 +1082,7 @@ fn per_monitor_vrr_follows_fullscreen_overview_lock_and_monitor_moves() {
     let primary = make_output(&mut state, "eDP-1", (1280, 800), (0, 0));
     let secondary = make_output(&mut state, "DP-1", (1920, 1080), (1280, 0));
     state.output_size = (1280, 800).into();
-    state.output_pair = Some(crate::output_pair::OutputPair::new(
+    state.output_layout = Some(crate::output_layout::OutputLayout::new(
         primary.clone(),
         secondary.clone(),
     ));
@@ -1093,6 +1093,7 @@ fn per_monitor_vrr_follows_fullscreen_overview_lock_and_monitor_moves() {
         transform: None,
         scale: None,
         position: None,
+        workspaces: None,
     }];
 
     let (server, client) = UnixStream::pair().unwrap();
@@ -1169,6 +1170,7 @@ fn per_monitor_vrr_follows_fullscreen_overview_lock_and_monitor_moves() {
                     transform: None,
                     scale: None,
                     position: None,
+                    workspaces: None,
                 },
                 DisplayConfig {
                     name: "DP-1".into(),
@@ -1177,6 +1179,7 @@ fn per_monitor_vrr_follows_fullscreen_overview_lock_and_monitor_moves() {
                     transform: None,
                     scale: None,
                     position: None,
+                    workspaces: None,
                 },
             ];
             assert!(state.desired_vrr(&p));

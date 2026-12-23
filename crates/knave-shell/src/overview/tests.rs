@@ -27,6 +27,8 @@ fn snapshot() -> DesktopSnapshot {
         workspaces: (1..=3)
             .map(|i| WorkspaceSummary {
                 workspace: WorkspaceId(i),
+                number: i,
+                owner: None,
                 active: i == 2,
                 output: None,
                 window_count: 4,
@@ -155,6 +157,46 @@ fn app() -> Overview {
     app.frame([1200.0, 800.0], &mut Metrics);
     app
 }
+#[test]
+fn overview_browses_only_workspaces_owned_by_the_focused_output() {
+    let mut desktop = snapshot();
+    desktop.workspaces[0].owner = Some("left".into());
+    desktop.workspaces[1].owner = Some("right".into());
+    desktop.workspaces[1].number = 1;
+    desktop.workspaces[2].owner = Some("left".into());
+    desktop.workspaces[2].number = 2;
+    let mut next = desktop.workspaces[1].clone();
+    next.workspace = WorkspaceId(4);
+    next.number = 2;
+    next.active = false;
+    desktop.workspaces.push(next);
+
+    let mut overview = app();
+    overview.desktop_snapshot(&desktop);
+    overview.frame([960.0, 600.0], &mut Metrics);
+    assert!(
+        overview
+            .panes
+            .iter()
+            .all(|pane| [2, 4].contains(&pane.workspace.0))
+    );
+    assert!(
+        overview
+            .panes
+            .iter()
+            .any(|pane| pane.workspace == WorkspaceId(4))
+    );
+    overview.browse(WorkspaceId(3));
+    assert!(overview.take_request().is_none());
+    overview.adjacent(true);
+    assert!(matches!(
+        overview.take_request(),
+        Some(HostRequest::Desktop(DesktopCommand::FocusWorkspace {
+            workspace: WorkspaceId(4)
+        }))
+    ));
+}
+
 fn dock_app() -> Overview {
     let mut app = Overview::new()
         .with_catalog(catalog())

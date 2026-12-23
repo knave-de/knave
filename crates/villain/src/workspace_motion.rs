@@ -439,7 +439,7 @@ mod lifecycle_tests {
         let primary = make_output("left", (1280, 800), (0, 0));
         let secondary = make_output("right", (960, 600), (1280, 0));
         state.output_size = (1280, 800).into();
-        state.output_pair = Some(crate::output_pair::OutputPair::new(
+        state.output_layout = Some(crate::output_layout::OutputLayout::new(
             primary.clone(),
             secondary.clone(),
         ));
@@ -447,9 +447,9 @@ mod lifecycle_tests {
         state.switch_workspace_immediate(1);
         assert!(!state.workspace_motion_blocked());
 
-        // Switching secondary from ws2 -> ws3 animates on secondary at 960px width.
-        state.switch_workspace_direction(2, Direction::Next);
-        state.begin_workspace_motion(1, 2, Direction::Next);
+        // Switching secondary from ws2 -> ws4 animates on secondary at 960px width.
+        state.switch_workspace_direction(3, Direction::Next);
+        state.begin_workspace_motion(1, 3, Direction::Next);
         assert_eq!(state.workspace_motion.output(), Some(&secondary));
         assert!(state.workspace_motion.matches_output(&secondary));
         assert!(!state.workspace_motion.matches_output(&primary));
@@ -457,7 +457,7 @@ mod lifecycle_tests {
         assert!(!state.output_animating(&primary));
         assert_eq!(state.output_for_workspace(1), Some(&secondary));
         let scenes = state.workspace_motion.scenes(Instant::now());
-        assert_eq!(scenes[0].0, 2);
+        assert_eq!(scenes[0].0, 3);
         assert!(
             (800.0..=960.0).contains(&scenes[0].1),
             "expected 960px secondary slide, got {scenes:?}"
@@ -481,7 +481,7 @@ mod lifecycle_tests {
         assert!(state.workspace_motion.timer.is_none());
         assert!(state.workspace_motion.output().is_none());
         assert_eq!(state.workspace_on_output(&primary), 0);
-        assert_eq!(state.workspace_on_output(&secondary), 2);
+        assert_eq!(state.workspace_on_output(&secondary), 3);
     }
 
     #[test]

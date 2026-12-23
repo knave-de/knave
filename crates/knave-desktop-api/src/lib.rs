@@ -36,6 +36,10 @@ pub struct WorkspaceId(pub u32);
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WorkspaceSummary {
     pub workspace: WorkspaceId,
+    /// One-based workspace number within its output, or globally when shared.
+    pub number: u32,
+    /// Owning output in extended mode, including for hidden workspaces.
+    pub owner: Option<String>,
     /// Whether this is the keyboard-focused workspace; exactly one is active.
     pub active: bool,
     /// Name of the `wl_output` currently displaying this workspace, or `None`
