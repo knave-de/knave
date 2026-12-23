@@ -258,6 +258,14 @@ workspaces append after the largest initial ID. The desktop
 snapshot and explicit CLI workspace targets use global IDs in all modes.
 Single-output and mirror modes use one workspace list.
 
+Run the three-mode smoke check with Kitty and ImageMagick installed. It
+records a clip for each policy and verifies monitor shortcuts, workspace
+ownership, and the output on which Overview renders.
+
+```sh
+python3 scripts/desktop-workspace-modes-smoke.py --run /tmp/knave-modes-001
+```
+
 ## Session lock
 
 Build the debug workspace. Install the normal harness dependencies, ImageMagick,
@@ -291,11 +299,3 @@ editing `[updates] check` is applied by the automatic reload. It records an MP4
 and screenshots and writes `update-smoke-result.json`. `pkexec` (system
 installs) cannot run in the private desktop; the system command line is covered
 by unit tests only.
-
-Run the three-mode smoke check with Kitty and ImageMagick installed. It
-records a clip for each policy and verifies monitor shortcuts, workspace
-ownership, and the output on which Overview renders.
-
-```sh
-python3 scripts/desktop-workspace-modes-smoke.py --run /tmp/knave-modes-001
-```
