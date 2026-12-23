@@ -3,15 +3,84 @@
 
 use smithay::{
     output::Output,
-    utils::{Logical, Point, Rectangle, Size},
+    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
 };
 
 use crate::state::Villain;
+
+pub(crate) fn normalize_scale(scale: f64) -> f64 {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale.clamp(1.0, 4.0)
+    } else {
+        1.0
+    };
+    (scale * 120.0).round() / 120.0
+}
+
+pub(crate) fn smithay_transform(transform: knave_config::OutputTransform) -> Transform {
+    use knave_config::OutputTransform as T;
+    match transform {
+        T::Normal => Transform::Normal,
+        T::Rotate90 => Transform::_90,
+        T::Rotate180 => Transform::_180,
+        T::Rotate270 => Transform::_270,
+        T::Flipped => Transform::Flipped,
+        T::Flipped90 => Transform::Flipped90,
+        T::Flipped180 => Transform::Flipped180,
+        T::Flipped270 => Transform::Flipped270,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OutputPlacement {
+    pub scale: f64,
+    pub transform: knave_config::OutputTransform,
+    pub location: Point<i32, Logical>,
+    pub logical_size: Size<i32, Logical>,
+}
+
+/// Compute per-output scale, transform, logical size, and origin from the
+/// configured layout and per-monitor overrides. Outputs without an explicit
+/// `position` stack sequentially along `config.layout` starting at `(0, 0)`.
+pub(crate) fn compute_output_placements(
+    outputs: &[(&str, Size<i32, Physical>)],
+    default_scale: f64,
+    config: &knave_config::OutputConfig,
+) -> Vec<OutputPlacement> {
+    let mut cursor = Point::<i32, Logical>::from((0, 0));
+    let mut placements = Vec::with_capacity(outputs.len());
+    for &(name, mode_size) in outputs {
+        let entry = config.resolved_display(name);
+        let scale = normalize_scale(entry.scale.unwrap_or(default_scale));
+        let transform = entry.transform.unwrap_or_default();
+        let transformed_size = smithay_transform(transform).transform_size(mode_size);
+        let logical_size = crate::render::output_logical_size(transformed_size, scale);
+        let location = match entry.position {
+            Some([x, y]) => Point::from((x, y)),
+            None => {
+                let loc = cursor;
+                match config.layout {
+                    knave_config::OutputLayout::Horizontal => cursor.x += logical_size.w,
+                    knave_config::OutputLayout::Vertical => cursor.y += logical_size.h,
+                }
+                loc
+            }
+        };
+        placements.push(OutputPlacement {
+            scale,
+            transform,
+            location,
+            logical_size,
+        });
+    }
+    placements
+}
 
 pub(crate) struct OutputPair {
     pub primary: Output,
     pub secondary: Output,
     workspaces: [usize; 2],
+    mirror: bool,
 }
 
 impl OutputPair {
@@ -20,6 +89,7 @@ impl OutputPair {
             primary,
             secondary,
             workspaces: [0, 1],
+            mirror: false,
         }
     }
 
@@ -27,7 +97,23 @@ impl OutputPair {
         self.workspaces
     }
 
+    pub fn is_mirrored(&self) -> bool {
+        self.mirror
+    }
+
+    pub fn set_mirror(&mut self, mirror: bool, active_workspace: usize) {
+        self.mirror = mirror;
+        self.workspaces[0] = active_workspace;
+        if !mirror && self.workspaces[1] == active_workspace {
+            self.workspaces[1] = if active_workspace == 0 { 1 } else { 0 };
+        }
+    }
+
     fn workspace_for_output(&self, output: &Output) -> Option<usize> {
+        if self.mirror {
+            return (*output == self.primary || *output == self.secondary)
+                .then_some(self.workspaces[0]);
+        }
         if *output == self.primary {
             Some(self.workspaces[0])
         } else if *output == self.secondary {
@@ -38,6 +124,10 @@ impl OutputPair {
     }
 
     pub fn select(&mut self, source: usize, target: usize) {
+        if self.mirror {
+            self.workspaces[0] = target;
+            return;
+        }
         if !self.workspaces.contains(&target)
             && let Some(workspace) = self.workspaces.iter_mut().find(|slot| **slot == source)
         {
@@ -46,11 +136,100 @@ impl OutputPair {
     }
 }
 
+/// Aspect-preserving rectangle centered inside `target` for mirroring a
+/// `source`-sized output without stretching or cropping.
+pub(crate) fn mirror_fit(
+    source: Size<i32, Logical>,
+    target: Rectangle<i32, Logical>,
+) -> Rectangle<i32, Logical> {
+    if source.w <= 0 || source.h <= 0 || target.size.w <= 0 || target.size.h <= 0 {
+        return target;
+    }
+    let target_wider = i64::from(target.size.w) * i64::from(source.h)
+        > i64::from(target.size.h) * i64::from(source.w);
+    let (w, h) = if target_wider {
+        let w =
+            (i64::from(target.size.h) * i64::from(source.w) / i64::from(source.h)).max(1) as i32;
+        (w, target.size.h)
+    } else {
+        let h =
+            (i64::from(target.size.w) * i64::from(source.h) / i64::from(source.w)).max(1) as i32;
+        (target.size.w, h)
+    };
+    Rectangle::new(
+        (
+            target.loc.x + (target.size.w - w) / 2,
+            target.loc.y + (target.size.h - h) / 2,
+        )
+            .into(),
+        (w, h).into(),
+    )
+}
+
 impl Villain {
+    pub(crate) fn outputs_mirrored(&self) -> bool {
+        self.output_pair
+            .as_ref()
+            .is_some_and(OutputPair::is_mirrored)
+    }
+
+    pub(crate) fn outputs_extended(&self) -> bool {
+        self.output_pair
+            .as_ref()
+            .is_some_and(|outputs| !outputs.is_mirrored())
+    }
+
+    pub(crate) fn apply_output_mirror(&mut self, mirror: bool) {
+        let Some(outputs) = self.output_pair.as_mut() else {
+            return;
+        };
+        if outputs.is_mirrored() == mirror {
+            return;
+        }
+        let primary = outputs.primary.clone();
+        let active = self.active_workspace;
+        let secondary_workspace = if mirror {
+            None
+        } else {
+            Some(if active == 0 { 1 } else { 0 })
+        };
+        if let Some(index) = secondary_workspace {
+            self.ensure_workspace_exists(index);
+        }
+        if let Some(outputs) = self.output_pair.as_mut() {
+            outputs.set_mirror(mirror, active);
+        }
+        if mirror {
+            if self
+                .overview_output()
+                .is_some_and(|output| *output != primary)
+            {
+                if self.overview_visible {
+                    self.set_overview_visible(false);
+                }
+                self.place_overview_on_output(primary.clone());
+            }
+            if let Some(geometry) = self.space.output_geometry(&primary) {
+                self.pointer_location = clamp_into(self.pointer_location, geometry);
+            }
+        }
+        if let Some(winit) = self.winit.as_mut() {
+            winit.clear_mirror_cache();
+        }
+        if let Some(tty) = self.tty.as_mut() {
+            tty.clear_mirror_cache();
+        }
+        self.trim_dynamic_workspaces();
+        self.relayout_active_workspace();
+        self.request_repaint();
+    }
+
     pub(crate) fn visible_workspaces(&self) -> impl Iterator<Item = usize> + Clone + use<> {
         let (first, second) = match &self.output_pair {
-            Some(outputs) => (outputs.workspaces[0], Some(outputs.workspaces[1])),
-            None => (self.active_workspace, None),
+            Some(outputs) if !outputs.is_mirrored() => {
+                (outputs.workspaces[0], Some(outputs.workspaces[1]))
+            }
+            _ => (self.active_workspace, None),
         };
         std::iter::once(first).chain(second)
     }
@@ -58,6 +237,7 @@ impl Villain {
     pub(crate) fn workspace_on_output(&self, output: &Output) -> usize {
         self.output_pair
             .as_ref()
+            .filter(|outputs| !outputs.is_mirrored())
             .and_then(|outputs| outputs.workspace_for_output(output))
             .unwrap_or(self.active_workspace)
     }
@@ -65,7 +245,7 @@ impl Villain {
     /// Workspace displayed on the next or previous enabled output relative to
     /// the active output, wrapping across outputs.
     pub(crate) fn adjacent_monitor_workspace(&self, next: bool) -> Option<usize> {
-        let outputs = self.output_pair.as_ref()?;
+        let outputs = self.output_pair.as_ref().filter(|p| !p.is_mirrored())?;
         let enabled: Vec<_> = [
             (&outputs.primary, outputs.workspaces[0]),
             (&outputs.secondary, outputs.workspaces[1]),
@@ -98,6 +278,9 @@ impl Villain {
 
     pub(crate) fn output_for_workspace(&self, workspace: usize) -> Option<&Output> {
         if let Some(outputs) = &self.output_pair {
+            if outputs.is_mirrored() {
+                return Some(&outputs.primary);
+            }
             if workspace == outputs.workspaces[0] {
                 return Some(&outputs.primary);
             }
@@ -133,6 +316,13 @@ impl Villain {
 
     pub(crate) fn workspace_at(&self, location: Point<f64, Logical>) -> Option<usize> {
         let outputs = self.output_pair.as_ref()?;
+        if outputs.is_mirrored() {
+            return self
+                .space
+                .output_geometry(&outputs.primary)
+                .is_some_and(|geometry| geometry.to_f64().contains(location))
+                .then_some(self.active_workspace);
+        }
         [&outputs.primary, &outputs.secondary]
             .into_iter()
             .find(|output| {
@@ -143,16 +333,27 @@ impl Villain {
             .and_then(|output| outputs.workspace_for_output(output))
     }
 
-    /// Bounding box of the output layout, used to map absolute pointer devices.
-    pub(crate) fn pointer_layout_size(&self) -> Size<i32, Logical> {
+    /// Bounding box of the output layout, preserving non-zero origins.
+    pub(crate) fn pointer_layout_bounds(&self) -> Rectangle<i32, Logical> {
         let Some(outputs) = &self.output_pair else {
-            return self.output_size;
+            return Rectangle::from_size(self.output_size);
         };
+        if outputs.is_mirrored() {
+            return self
+                .space
+                .output_geometry(&outputs.primary)
+                .unwrap_or_else(|| Rectangle::from_size(self.output_size));
+        }
         [&outputs.primary, &outputs.secondary]
             .into_iter()
             .filter_map(|output| self.space.output_geometry(output))
             .reduce(|bounds, geometry| bounds.merge(geometry))
-            .map_or(self.output_size, |bounds| bounds.size)
+            .unwrap_or_else(|| Rectangle::from_size(self.output_size))
+    }
+
+    /// Bounding box size of the output layout, used to map absolute pointer devices.
+    pub(crate) fn pointer_layout_size(&self) -> Size<i32, Logical> {
+        self.pointer_layout_bounds().size
     }
 
     pub(crate) fn virtual_pointer_position(
@@ -161,10 +362,18 @@ impl Villain {
         x: f64,
         y: f64,
     ) -> Point<f64, Logical> {
+        if self.outputs_mirrored() {
+            let area = self
+                .output_pair
+                .as_ref()
+                .and_then(|outputs| self.space.output_geometry(&outputs.primary))
+                .unwrap_or_else(|| Rectangle::from_size(self.output_size));
+            return map_absolute(area, x, y);
+        }
         if let Some(area) = output.and_then(|o| self.space.output_geometry(o)) {
             return map_absolute(area, x, y);
         }
-        let layout = Rectangle::from_size(self.pointer_layout_size());
+        let layout = self.pointer_layout_bounds();
         self.clamp_to_outputs(map_absolute(layout, x, y))
     }
 
@@ -173,6 +382,10 @@ impl Villain {
     pub(crate) fn clamp_to_outputs(&self, location: Point<f64, Logical>) -> Point<f64, Logical> {
         let single = Rectangle::from_size(self.output_size);
         let clamped = match &self.output_pair {
+            Some(outputs) if outputs.is_mirrored() => self
+                .space
+                .output_geometry(&outputs.primary)
+                .map(|geometry| clamp_into(location, geometry)),
             Some(outputs) => clamp_to_nearest(
                 location,
                 [&outputs.primary, &outputs.secondary]
@@ -186,7 +399,7 @@ impl Villain {
     }
 
     pub(crate) fn focus_output_at(&mut self, location: Point<f64, Logical>) {
-        if self.output_pair.is_none()
+        if !self.outputs_extended()
             || !self.host_focused
             || self.keyboard.is_grabbed()
             || self.exclusive_layer_focus().is_some()
@@ -388,5 +601,166 @@ mod tests {
         state.switch_workspace_immediate(2);
         assert_eq!(displayed(&state), expected(&[(2, "right"), (3, "left")]));
         assert!(state.workspace_info()[2].active);
+    }
+
+    #[test]
+    fn compute_output_placements_handles_vertical_transform_scale_and_position() {
+        use knave_config::{DisplayConfig, OutputConfig, OutputLayout, OutputTransform};
+
+        let outputs = [
+            ("DP-1", Size::<i32, Physical>::from((1920, 1080))),
+            ("HDMI-A-1", Size::<i32, Physical>::from((1920, 1080))),
+        ];
+        // Horizontal default.
+        let horiz = compute_output_placements(&outputs, 1.0, &OutputConfig::default());
+        assert_eq!(horiz[0].location, (0, 0).into());
+        assert_eq!(horiz[0].logical_size, (1920, 1080).into());
+        assert_eq!(horiz[1].location, (1920, 0).into());
+
+        // Vertical stacking with rotated and per-output-scaled secondary.
+        let config = OutputConfig {
+            mirror: false,
+            layout: OutputLayout::Vertical,
+            display: vec![
+                DisplayConfig {
+                    name: "dp-1".into(),
+                    mode: None,
+                    vrr: None,
+                    transform: Some(OutputTransform::Normal),
+                    scale: Some(1.5),
+                    position: None,
+                },
+                DisplayConfig {
+                    name: "HDMI-A-1".into(),
+                    mode: None,
+                    vrr: None,
+                    transform: Some(OutputTransform::Rotate90),
+                    scale: Some(1.0),
+                    position: None,
+                },
+            ],
+        };
+        let vert = compute_output_placements(&outputs, 1.0, &config);
+        assert_eq!(vert[0].scale, 1.5);
+        assert_eq!(vert[0].location, (0, 0).into());
+        assert_eq!(vert[0].logical_size, (1280, 720).into());
+        assert_eq!(vert[1].transform, OutputTransform::Rotate90);
+        assert_eq!(vert[1].location, (0, 720).into());
+        assert_eq!(vert[1].logical_size, (1080, 1920).into());
+
+        // Explicit negative position on primary leaves auto-placed secondary at (0, 0).
+        let explicit = OutputConfig {
+            mirror: false,
+            layout: OutputLayout::Horizontal,
+            display: vec![DisplayConfig {
+                name: "DP-1".into(),
+                mode: None,
+                vrr: None,
+                transform: None,
+                scale: None,
+                position: Some([-1920, -200]),
+            }],
+        };
+        let placed = compute_output_placements(&outputs, 1.0, &explicit);
+        assert_eq!(placed[0].location, (-1920, -200).into());
+        assert_eq!(placed[1].location, (0, 0).into());
+    }
+
+    #[test]
+    fn mirror_fit_preserves_aspect_ratio_and_centers() {
+        // Exact aspect match (16:10 -> 16:10): fills target completely.
+        assert_eq!(
+            mirror_fit(
+                (1280, 800).into(),
+                Rectangle::new((1280, 0).into(), (960, 600).into())
+            ),
+            Rectangle::new((1280, 0).into(), (960, 600).into())
+        );
+        // Wider target (16:10 source in 1920x1080): pillarboxed horizontally.
+        assert_eq!(
+            mirror_fit(
+                (1280, 800).into(),
+                Rectangle::new((0, 0).into(), (1920, 1080).into())
+            ),
+            Rectangle::new((96, 0).into(), (1728, 1080).into())
+        );
+        // Taller target (16:9 source in 1280x1024): letterboxed vertically.
+        assert_eq!(
+            mirror_fit(
+                (1920, 1080).into(),
+                Rectangle::new((0, 0).into(), (1280, 1024).into())
+            ),
+            Rectangle::new((0, 152).into(), (1280, 720).into())
+        );
+    }
+
+    #[test]
+    #[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
+    fn mirror_mode_routes_single_active_workspace_and_toggles_cleanly() {
+        let mut event_loop = EventLoop::try_new().unwrap();
+        let mut state = Villain::new(
+            &mut event_loop,
+            Display::new().unwrap(),
+            crate::config::RuntimeConfig::load().unwrap(),
+        );
+        let left = output("left");
+        let right = output("right");
+        state.space.map_output(&left, (0, 0));
+        state.space.map_output(&right, (1280, 0));
+        left.change_current_state(
+            Some(smithay::output::Mode {
+                size: (1280, 800).into(),
+                refresh: 60_000,
+            }),
+            None,
+            None,
+            Some((0, 0).into()),
+        );
+        right.change_current_state(
+            Some(smithay::output::Mode {
+                size: (960, 600).into(),
+                refresh: 60_000,
+            }),
+            None,
+            None,
+            Some((1280, 0).into()),
+        );
+        state.output_pair = Some(OutputPair::new(left.clone(), right.clone()));
+
+        state.apply_output_mirror(true);
+        assert!(state.outputs_mirrored());
+        assert!(!state.outputs_extended());
+        assert_eq!(displayed(&state), vec![(1, "left".into())]);
+        assert_eq!(state.workspace_on_output(&left), 0);
+        assert_eq!(state.workspace_on_output(&right), 0);
+        assert_eq!(state.adjacent_monitor_workspace(true), None);
+        assert_eq!(state.pointer_layout_size(), (1280, 800).into());
+        assert_eq!(
+            state.clamp_to_outputs((2000., 300.).into()),
+            (1279., 300.).into()
+        );
+        assert_eq!(
+            state.virtual_pointer_position(Some(&right), 0.5, 0.5),
+            (640., 400.).into()
+        );
+
+        // Switching to workspace 2 moves both outputs together without skipping.
+        assert_eq!(
+            state.workspace_target(0, crate::workspace_navigation::Direction::Next),
+            Some(1)
+        );
+        state.switch_workspace_immediate(1);
+        assert_eq!(displayed(&state), vec![(2, "left".into())]);
+        assert_eq!(state.workspace_on_output(&left), 1);
+        assert_eq!(state.workspace_on_output(&right), 1);
+
+        // Disabling mirror restores extended routing with distinct workspaces.
+        state.apply_output_mirror(false);
+        assert!(state.outputs_extended());
+        assert_eq!(
+            displayed(&state),
+            vec![(1, "right".into()), (2, "left".into())]
+        );
+        assert_eq!(state.pointer_layout_size(), (2240, 800).into());
     }
 }

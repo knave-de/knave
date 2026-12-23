@@ -356,11 +356,58 @@ impl Villain {
         self.repaint_needed = true;
     }
 
-    pub fn apply_output_scale(&mut self, scale: f64) {
+    pub fn output_scale_for(&self, output: &smithay::output::Output) -> f64 {
+        let scale = output.current_scale().fractional_scale();
+        if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            self.config.output_scale
+        }
+    }
+
+    pub fn workspace_output_scale(&self, workspace: usize) -> f64 {
+        self.output_for_workspace(workspace)
+            .map_or(self.config.output_scale, |output| {
+                self.output_scale_for(output)
+            })
+    }
+
+    pub fn output_scale_for_surface(
+        &self,
+        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) -> f64 {
+        if let Some(window) = self.window_for_surface(surface)
+            && let Some(workspace) = self.workspace_for_window(&window)
+        {
+            return self.workspace_output_scale(workspace);
+        }
+        if let Some(entry) = self
+            .shell_surfaces
+            .iter()
+            .find(|entry| entry.layer.wl_surface() == surface)
+        {
+            return self.output_scale_for(&entry.output);
+        }
+        self.space
+            .outputs()
+            .next()
+            .map_or(self.config.output_scale, |output| {
+                self.output_scale_for(output)
+            })
+    }
+
+    pub fn apply_output_config(&mut self) {
+        let scale = self.config.output_scale;
+        let output_config = self.config.output.clone();
         let logical_size = if let Some(winit) = self.winit.as_mut() {
-            Some(winit.set_scale(scale, self.output_pair.as_ref(), &mut self.space))
+            Some(winit.set_layout(
+                scale,
+                &output_config,
+                self.output_pair.as_ref(),
+                &mut self.space,
+            ))
         } else if let Some(tty) = self.tty.as_mut() {
-            tty.set_scale(scale, &mut self.space)
+            tty.set_layout(scale, &output_config, &mut self.space)
         } else {
             None
         };
@@ -374,27 +421,34 @@ impl Villain {
                     .into();
             }
             self.output_size = size;
+            self.pointer_location = self.clamp_to_outputs(self.pointer_location);
             self.relayout_active_workspace();
             crate::screenshot::cancel(self, true);
             self.overview_panes.clear();
             self.pending_overview_panes = None;
-            self.publish_output_scale(scale);
+            self.publish_output_scale();
             self.request_repaint();
         }
     }
 
-    pub(crate) fn publish_output_scale(&mut self, scale: f64) {
-        self.fractional_scale_surfaces.retain(|weak| {
-            let Ok(surface) = weak.upgrade() else {
-                return false;
-            };
+    pub(crate) fn publish_output_scale(&mut self) {
+        let scales: Vec<_> = self
+            .fractional_scale_surfaces
+            .iter()
+            .filter_map(|weak| {
+                let surface = weak.upgrade().ok()?;
+                Some((surface.clone(), self.output_scale_for_surface(&surface)))
+            })
+            .collect();
+        self.fractional_scale_surfaces
+            .retain(|weak| weak.upgrade().is_ok());
+        for (surface, scale) in scales {
             smithay::wayland::compositor::with_states(&surface, |states| {
                 smithay::wayland::fractional_scale::with_fractional_scale(states, |fractional| {
                     fractional.set_preferred_scale(scale);
                 });
             });
-            true
-        });
+        }
     }
 
     /// Schedule exactly one future wake-up for an animated server cursor.

@@ -733,7 +733,7 @@ impl EffectsRenderer {
         let mut unmanaged = Vec::new();
         if layers == SceneLayers::All && !overview {
             for window in state.space.elements() {
-                if (state.output_pair.is_some()
+                if (state.outputs_extended()
                     && state.workspace_for_window(window) != Some(workspace))
                     || windows.iter().any(|entry| entry.0 == *window)
                 {
@@ -1161,7 +1161,7 @@ impl EffectsRenderer {
         largest_live_pane: Option<Geometry>,
     ) -> Result<EffectElement, EffectError> {
         // Each pane texture has the same pixel dimensions as its destination.
-        let scale = state.config.output_scale;
+        let scale = state.workspace_output_scale(workspace);
         let geometry = Rectangle::new(display.loc, size);
         // Key the physical target by the settled size so motion at a fractional
         // output scale does not miss the cache as the displayed location moves.
@@ -1207,12 +1207,8 @@ impl EffectsRenderer {
             if let Some(index) = self.panes.iter().position(same_pane) {
                 return self.cached_pane_element(index, renderer, display, alpha);
             }
-            let location = display
-                .loc
-                .to_physical_precise_round(state.config.output_scale);
-            let size = display
-                .size
-                .to_physical_precise_round(state.config.output_scale);
+            let location = display.loc.to_physical_precise_round(scale);
+            let size = display.size.to_physical_precise_round(scale);
             return Ok(EffectElement::Solid(SolidColorRenderElement::new(
                 Id::new(),
                 Rectangle::new(location, size),

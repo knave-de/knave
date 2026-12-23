@@ -416,7 +416,7 @@ impl CompositorHandler for Villain {
 
 impl FractionalScaleHandler for Villain {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        let scale = self.config.output_scale;
+        let scale = self.output_scale_for_surface(&surface);
         with_states(&surface, |states| {
             with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
         });

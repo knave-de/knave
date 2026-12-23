@@ -8,6 +8,7 @@
 - [Wayland protocols](wayland-protocols.md)
 - [CLI reference](cli.md)
 - [Build and packaging](build-and-packaging.md)
+- [Release pipeline map](release-pipeline.md)
 - [Package versions](versioning.md)
 - [Performance](performance.md)
 - [Change impact](change-impact.md)

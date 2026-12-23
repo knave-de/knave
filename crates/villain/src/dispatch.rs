@@ -286,6 +286,9 @@ impl Villain {
                         .map_err(DispatchError::Config)?;
                 }
                 let output_scale_changed = self.config.output_scale != config.output_scale;
+                let mirror_changed = self.config.output.mirror != config.output.mirror;
+                let output_layout_changed = self.config.output.layout != config.output.layout
+                    || self.config.output.display != config.output.display;
                 self.cancel_swipe(0);
                 self.cancel_workspace_motion();
                 self.release_pointer_buttons();
@@ -296,13 +299,16 @@ impl Villain {
                 if timeout_changed {
                     self.arm_idle();
                 }
+                if mirror_changed {
+                    self.apply_output_mirror(self.config.output.mirror);
+                }
                 self.trim_dynamic_workspaces();
                 if titlebar_changed {
                     self.sync_titlebar_policy();
                 }
-                if output_scale_changed {
-                    self.apply_output_scale(self.config.output_scale);
-                } else if !titlebar_changed {
+                if output_scale_changed || output_layout_changed {
+                    self.apply_output_config();
+                } else if !titlebar_changed && !mirror_changed {
                     self.relayout_active_workspace();
                 }
                 self.request_repaint();
@@ -311,6 +317,7 @@ impl Villain {
                     crate::session::activate(self, false);
                 }
                 self.apply_input_config();
+                self.reset_vrr_state();
                 self.publish_reload_event();
                 tracing::info!("configuration reloaded");
                 Ok(())
@@ -486,7 +493,7 @@ impl Villain {
         self.overview_reopen_pending = false;
         if visible
             && !self.overview_visible
-            && self.output_pair.is_some()
+            && self.outputs_extended()
             && self.overview_mapped()
             && self.overview_output() != self.output_for_workspace(self.active_workspace)
         {

@@ -8,7 +8,7 @@ use smithay::{
             Fourcc,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
-        drm::{DrmDevice, DrmDeviceFd, DrmEvent, GbmBufferedSurface},
+        drm::{DrmDevice, DrmDeviceFd, DrmEvent, GbmBufferedSurface, VrrSupport},
         egl::{EGLContext, EGLDisplay},
         input::{
             AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputEvent, KeyState,
@@ -16,7 +16,15 @@ use smithay::{
             TabletToolEvent, TabletToolTipState, TouchEvent,
         },
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{Bind, damage::OutputDamageTracker, gles::GlesRenderer},
+        renderer::{
+            Bind,
+            damage::OutputDamageTracker,
+            element::{
+                Kind,
+                texture::{TextureBuffer, TextureRenderElement},
+            },
+            gles::{GlesRenderer, GlesTexture},
+        },
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{all_gpus, primary_gpu},
     },
@@ -28,7 +36,8 @@ use smithay::{
     reexports::{
         calloop::EventLoop,
         drm::control::{
-            Device, ModeTypeFlags, connector, crtc, dumbbuffer::DumbBuffer, plane, property,
+            Device, ModeFlags, ModeTypeFlags, connector, crtc, dumbbuffer::DumbBuffer, plane,
+            property,
         },
         input::Libinput,
         rustix::fs::OFlags,
@@ -46,8 +55,12 @@ const MAX_OUTPUTS: usize = 2;
 /// is per output.
 struct DrmOutput {
     surface: BufferedSurface,
+    connector: connector::Handle,
     output: Output,
     damage: OutputDamageTracker,
+    vrr: crate::vrr::VrrState,
+    /// A reload or VT resume requested re-checking the configured DRM mode.
+    mode_check_pending: bool,
     /// A queued flip has not completed yet.
     pending: bool,
     lock_flip: bool,
@@ -66,6 +79,12 @@ impl DrmOutput {
     }
 }
 
+struct MirrorFrame {
+    logical_size: smithay::utils::Size<i32, smithay::utils::Logical>,
+    physical_size: smithay::utils::Size<i32, smithay::utils::Physical>,
+    buffer: TextureBuffer<GlesTexture>,
+}
+
 pub struct Tty {
     // Display resources drop before the event loop's libseat notifier.
     // Index 0 sits at the layout origin.
@@ -75,10 +94,22 @@ pub struct Tty {
     active: bool,
     powered_down: bool,
     pub session: LibSeatSession,
+    mirror_cache: Option<MirrorFrame>,
     input_devices: Vec<smithay::reexports::input::Device>,
 }
 
 impl Tty {
+    pub(crate) fn clear_mirror_cache(&mut self) {
+        self.mirror_cache = None;
+    }
+
+    pub(crate) fn reset_vrr_state(&mut self) {
+        for output in &mut self.outputs {
+            output.vrr.reset_notifications();
+            output.mode_check_pending = true;
+        }
+    }
+
     pub(crate) fn update_keyboard_leds(&mut self, leds: smithay::reexports::input::Led) {
         for device in &mut self.input_devices {
             if device.has_capability(smithay::reexports::input::DeviceCapability::Keyboard) {
@@ -87,32 +118,114 @@ impl Tty {
         }
     }
 
-    /// Rescale every output and re-place them side by side. Returns the
-    /// primary output's logical size.
-    pub(crate) fn set_scale(
+    /// Apply configured per-output scale, transform, and layout/position.
+    /// Returns the primary output's logical size.
+    pub(crate) fn set_layout(
         &mut self,
-        scale: f64,
+        default_scale: f64,
+        config: &knave_config::OutputConfig,
         space: &mut smithay::desktop::Space<smithay::desktop::Window>,
     ) -> Option<smithay::utils::Size<i32, smithay::utils::Logical>> {
-        let mut x = 0;
-        let mut primary = None;
-        for output in self.outputs.iter().map(|drm| &drm.output) {
-            let Some(mode) = output.current_mode() else {
-                continue;
-            };
-            let size = crate::render::output_logical_size(mode.size, scale);
-            output.change_current_state(
-                None,
-                None,
-                Some(Scale::Fractional(scale)),
-                Some((x, 0).into()),
-            );
-            space.map_output(output, (x, 0));
-            x += size.w;
-            primary.get_or_insert(size);
-        }
-        primary
+        self.mirror_cache = None;
+        layout_outputs(&mut self.outputs, default_scale, config, space)
     }
+
+    fn apply_configured_mode(
+        &mut self,
+        index: usize,
+        default_scale: f64,
+        config: &knave_config::OutputConfig,
+        space: &mut smithay::desktop::Space<smithay::desktop::Window>,
+    ) -> Option<smithay::utils::Size<i32, smithay::utils::Logical>> {
+        let (connector, output_name) = {
+            let drm_out = &self.outputs[index];
+            (drm_out.connector, drm_out.output.name())
+        };
+        let info = match self.drm.get_connector(connector, false) {
+            Ok(info) => info,
+            Err(error) => {
+                tracing::warn!(output = %output_name, %error, "could not query connector modes");
+                return None;
+            }
+        };
+        let requested = resolve_output_mode(&config.display, &output_name);
+        let target_mode = select_connector_mode(info.modes(), requested, &output_name)?;
+        let drm_out = &mut self.outputs[index];
+        if target_mode == drm_out.surface.pending_mode() {
+            return None;
+        }
+        if let Err(error) = drm_out.surface.use_mode(target_mode) {
+            tracing::warn!(
+                output = %output_name,
+                mode = ?target_mode.size(),
+                refresh_mhz = mode_refresh_mhz(&target_mode),
+                %error,
+                "could not switch output mode"
+            );
+            return None;
+        }
+        let wl_mode = Mode {
+            size: (
+                i32::from(target_mode.size().0),
+                i32::from(target_mode.size().1),
+            )
+                .into(),
+            refresh: mode_refresh_mhz(&target_mode) as i32,
+        };
+        drm_out
+            .output
+            .change_current_state(Some(wl_mode), None, None, None);
+        drm_out.damage = OutputDamageTracker::from_output(&drm_out.output);
+        drm_out.vrr.reset_notifications();
+        drm_out.dirty = true;
+        tracing::info!(
+            output = %output_name,
+            mode = ?target_mode.size(),
+            refresh_mhz = wl_mode.refresh,
+            "updated output mode"
+        );
+        self.mirror_cache = None;
+        layout_outputs(&mut self.outputs, default_scale, config, space)
+    }
+}
+
+fn layout_outputs(
+    outputs: &mut [DrmOutput],
+    default_scale: f64,
+    config: &knave_config::OutputConfig,
+    space: &mut smithay::desktop::Space<smithay::desktop::Window>,
+) -> Option<smithay::utils::Size<i32, smithay::utils::Logical>> {
+    let specs: Vec<_> = outputs
+        .iter()
+        .filter_map(|drm| {
+            let mode = drm.output.current_mode()?;
+            Some((drm.output.name(), mode.size))
+        })
+        .collect();
+    let spec_refs: Vec<_> = specs
+        .iter()
+        .map(|(name, size)| (name.as_str(), *size))
+        .collect();
+    let placements =
+        crate::output_pair::compute_output_placements(&spec_refs, default_scale, config);
+    let mut primary = None;
+    for (drm, placement) in outputs
+        .iter_mut()
+        .filter(|drm| drm.output.current_mode().is_some())
+        .zip(placements)
+    {
+        drm.output.change_current_state(
+            None,
+            Some(crate::output_pair::smithay_transform(placement.transform)),
+            Some(Scale::Fractional(placement.scale)),
+            Some(placement.location),
+        );
+        space.map_output(&drm.output, placement.location);
+        drm.damage = OutputDamageTracker::from_output(&drm.output);
+        drm.dirty = true;
+        primary.get_or_insert(placement.logical_size);
+    }
+    primary
 }
 
 fn plane_crtc(
@@ -173,7 +286,10 @@ struct Selected {
 }
 
 /// Claim a distinct CRTC for each of the first connected connectors.
-fn select_outputs(drm: &mut DrmDevice) -> Result<Vec<Selected>, Box<dyn Error>> {
+fn select_outputs(
+    drm: &mut DrmDevice,
+    rules: &[knave_config::DisplayConfig],
+) -> Result<Vec<Selected>, Box<dyn Error>> {
     let resources = drm.resource_handles()?;
     let mut selected: Vec<Selected> = Vec::new();
     let mut claimed: Vec<crtc::Handle> = Vec::new();
@@ -185,13 +301,9 @@ fn select_outputs(drm: &mut DrmDevice) -> Result<Vec<Selected>, Box<dyn Error>> 
         if info.state() != connector::State::Connected {
             continue;
         }
-        let Some(mode) = info
-            .modes()
-            .iter()
-            .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
-            .or_else(|| info.modes().first())
-            .copied()
-        else {
+        let output_name = connector_output_name(info.interface(), info.interface_id());
+        let requested = resolve_output_mode(rules, &output_name);
+        let Some(mode) = select_connector_mode(info.modes(), requested, &output_name) else {
             continue;
         };
         let encoders = info.encoders().to_vec();
@@ -225,6 +337,196 @@ fn select_outputs(drm: &mut DrmDevice) -> Result<Vec<Selected>, Box<dyn Error>> 
     Ok(selected)
 }
 
+fn connector_output_name(interface: connector::Interface, interface_id: u32) -> String {
+    format!("{}-{}", interface.as_str(), interface_id)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ModeCandidate {
+    width: u16,
+    height: u16,
+    refresh_mhz: u32,
+    preferred: bool,
+}
+
+fn refresh_mhz_from_timings(
+    clock_khz: u32,
+    htotal: u16,
+    vtotal: u16,
+    vscan: u16,
+    flags: ModeFlags,
+    fallback_vrefresh: u32,
+) -> u32 {
+    let mut num = u64::from(clock_khz).saturating_mul(1_000_000);
+    let mut denom = u64::from(htotal).saturating_mul(u64::from(vtotal));
+    if flags.contains(ModeFlags::INTERLACE) {
+        num = num.saturating_mul(2);
+    }
+    if flags.contains(ModeFlags::DBLSCAN) {
+        denom = denom.saturating_mul(2);
+    }
+    if vscan > 1 {
+        denom = denom.saturating_mul(u64::from(vscan));
+    }
+    if num > 0 && denom > 0 {
+        let mhz = (num + denom / 2) / denom;
+        if let Ok(mhz) = u32::try_from(mhz)
+            && mhz > 0
+        {
+            return mhz;
+        }
+    }
+    fallback_vrefresh.saturating_mul(1000)
+}
+
+fn mode_refresh_mhz(mode: &smithay::reexports::drm::control::Mode) -> u32 {
+    let (_, _, htotal) = mode.hsync();
+    let (_, _, vtotal) = mode.vsync();
+    refresh_mhz_from_timings(
+        mode.clock(),
+        htotal,
+        vtotal,
+        mode.vscan(),
+        mode.flags(),
+        mode.vrefresh(),
+    )
+}
+
+fn resolve_output_mode(
+    rules: &[knave_config::DisplayConfig],
+    output_name: &str,
+) -> Option<knave_config::ParsedOutputMode> {
+    let mut selected = None;
+    for rule in rules {
+        if crate::input_devices::matches(&rule.name, output_name)
+            && let Some(raw) = rule.mode.as_deref()
+        {
+            match knave_config::parse_output_mode(raw) {
+                Ok(parsed) => selected = Some(parsed),
+                Err(error) => {
+                    tracing::warn!(output = %output_name, mode = %raw, %error, "ignoring invalid output mode rule");
+                }
+            }
+        }
+    }
+    selected
+}
+
+/// Choose the index of the best matching mode for `requested`, or the default
+/// preferred/first mode when `requested` is `None`.
+fn select_mode_index(
+    candidates: &[ModeCandidate],
+    requested: Option<knave_config::ParsedOutputMode>,
+) -> Option<usize> {
+    let Some(spec) = requested else {
+        return candidates
+            .iter()
+            .position(|mode| mode.preferred)
+            .or_else(|| (!candidates.is_empty()).then_some(0));
+    };
+    let matching = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, mode)| mode.width == spec.width && mode.height == spec.height);
+    if let Some(target_mhz) = spec.refresh_mhz {
+        // Allow ±1 Hz tolerance so nominal rates like @144 match 143.98 Hz modes.
+        matching
+            .filter(|(_, mode)| mode.refresh_mhz.abs_diff(target_mhz) <= 1_000)
+            .min_by_key(|(_, mode)| (mode.refresh_mhz.abs_diff(target_mhz), !mode.preferred))
+            .map(|(index, _)| index)
+    } else {
+        matching
+            .max_by_key(|(_, mode)| (mode.preferred, mode.refresh_mhz))
+            .map(|(index, _)| index)
+    }
+}
+
+fn select_connector_mode(
+    modes: &[smithay::reexports::drm::control::Mode],
+    requested: Option<knave_config::ParsedOutputMode>,
+    output_name: &str,
+) -> Option<smithay::reexports::drm::control::Mode> {
+    let candidates: Vec<_> = modes
+        .iter()
+        .map(|mode| {
+            let (width, height) = mode.size();
+            ModeCandidate {
+                width,
+                height,
+                refresh_mhz: mode_refresh_mhz(mode),
+                preferred: mode.mode_type().contains(ModeTypeFlags::PREFERRED),
+            }
+        })
+        .collect();
+    if let Some(index) = select_mode_index(&candidates, requested) {
+        return Some(modes[index]);
+    }
+    if let Some(spec) = requested {
+        tracing::warn!(
+            output = %output_name,
+            width = spec.width,
+            height = spec.height,
+            refresh_mhz = ?spec.refresh_mhz,
+            "requested output mode is unavailable; falling back to default mode"
+        );
+    }
+    select_mode_index(&candidates, None).map(|index| modes[index])
+}
+
+fn crtc_vrr_property(
+    drm: &DrmDevice,
+    crtc: crtc::Handle,
+) -> Option<(smithay::reexports::drm::control::property::Handle, u64)> {
+    let props = drm.get_properties(crtc).ok()?;
+    let (ids, vals) = props.as_props_and_values();
+    for (&id, &val) in ids.iter().zip(vals.iter()) {
+        if let Ok(info) = drm.get_property(id)
+            && info.name().to_str() == Ok("VRR_ENABLED")
+        {
+            return Some((id, val));
+        }
+    }
+    None
+}
+
+/// Work around Smithay's `State::current_state` breaking after reading `ACTIVE`
+/// before `VRR_ENABLED`. When the kernel has `VRR_ENABLED = 1` while Smithay's
+/// cache reads `false`, prime `current.vrr = true` and `pending.vrr = false`
+/// using test-only commits so the next frame does an `ALLOW_MODESET` commit
+/// instead of a rejected `page_flip`.
+fn resync_vrr_cache(
+    drm: &DrmDevice,
+    surface: &BufferedSurface,
+    crtc: crtc::Handle,
+    output_name: &str,
+) {
+    let kernel_vrr = crtc_vrr_property(drm, crtc).is_some_and(|(_, value)| value != 0);
+    if kernel_vrr && !surface.vrr_enabled() {
+        if let Err(error) = surface.use_vrr(true).and_then(|()| surface.use_vrr(false)) {
+            tracing::warn!(output = %output_name, ?crtc, %error, "could not resync VRR state");
+        } else {
+            tracing::debug!(output = %output_name, ?crtc, "resynced cached VRR state with kernel");
+        }
+    }
+}
+
+fn query_vrr_support(
+    surface: &BufferedSurface,
+    connector: connector::Handle,
+    output_name: &str,
+) -> VrrSupport {
+    match surface.vrr_supported(connector) {
+        Ok(support) => {
+            tracing::info!(output = %output_name, ?support, "queried output VRR support");
+            support
+        }
+        Err(error) => {
+            tracing::warn!(output = %output_name, %error, "could not query output VRR support");
+            VrrSupport::NotSupported
+        }
+    }
+}
+
 pub(crate) fn device_for_seat(seat: &str) -> std::io::Result<Option<PathBuf>> {
     if let Some(path) = std::env::var_os("VILLAIN_DRM_DEVICE") {
         return Ok(Some(path.into()));
@@ -254,7 +556,7 @@ pub fn init(
     let device_id = fd.dev_id()?;
     tracing::info!(gpu = %path.display(), "initializing DRM device and querying connectors");
     let (mut drm, drm_notifier) = DrmDevice::new(fd.clone(), false)?;
-    let selected = select_outputs(&mut drm)?;
+    let selected = select_outputs(&mut drm, &state.config.output.display)?;
     if selected.is_empty() {
         return Err(
             "No connected display with a usable CRTC; connect a monitor before starting".into(),
@@ -292,14 +594,38 @@ pub fn init(
         .copied()
         .collect::<Vec<_>>();
     let allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
-    let output_scale = state.config.output_scale;
+    let default_scale = state.config.output_scale;
+    let output_config = state.config.output.clone();
+    let specs: Vec<_> = selected
+        .iter()
+        .map(|s| {
+            (
+                connector_output_name(s.connector.interface(), s.connector.interface_id()),
+                smithay::utils::Size::<i32, smithay::utils::Physical>::from((
+                    i32::from(s.mode.size().0),
+                    i32::from(s.mode.size().1),
+                )),
+            )
+        })
+        .collect();
+    let spec_refs: Vec<_> = specs
+        .iter()
+        .map(|(name, size)| (name.as_str(), *size))
+        .collect();
+    let placements =
+        crate::output_pair::compute_output_placements(&spec_refs, default_scale, &output_config);
     let mut outputs = Vec::with_capacity(selected.len());
-    let mut x = 0;
-    for Selected {
-        surface,
-        mode,
-        connector,
-    } in selected
+    for (
+        (
+            Selected {
+                surface,
+                mode,
+                connector,
+            },
+            (output_name, size),
+        ),
+        placement,
+    ) in selected.into_iter().zip(specs).zip(placements)
     {
         tracing::info!(gpu = %path.display(), crtc = ?surface.crtc(), "allocating direct display buffers");
         let crtc = surface.crtc();
@@ -318,9 +644,10 @@ pub fn init(
             Err(error) => return Err(error.into()),
         };
         clear_cursor_planes(surface.surface());
-        let size = (i32::from(mode.size().0), i32::from(mode.size().1));
+        let connector_handle = connector.handle();
         let is_internal = crate::tablet_touch::is_internal_connector(connector.interface());
-        let output_name = format!("{:?}-{}", connector.interface(), connector.interface_id());
+        let vrr_support = query_vrr_support(&surface, connector_handle, &output_name);
+        resync_vrr_cache(&drm, &surface, crtc, &output_name);
         if is_internal {
             state.mark_internal_output(output_name.clone());
         }
@@ -336,23 +663,25 @@ pub fn init(
         );
         output.create_global::<Villain>(&state.display_handle);
         let wl_mode = Mode {
-            size: size.into(),
-            refresh: mode.vrefresh() as i32 * 1000,
+            size,
+            refresh: mode_refresh_mhz(&mode) as i32,
         };
         output.change_current_state(
             Some(wl_mode),
-            Some(Transform::Normal),
-            Some(Scale::Fractional(output_scale)),
-            Some((x, 0).into()),
+            Some(crate::output_pair::smithay_transform(placement.transform)),
+            Some(Scale::Fractional(placement.scale)),
+            Some(placement.location),
         );
         output.set_preferred(wl_mode);
-        state.space.map_output(&output, (x, 0));
-        x += crate::render::output_logical_size(size.into(), output_scale).w;
+        state.space.map_output(&output, placement.location);
         let damage = OutputDamageTracker::from_output(&output);
         outputs.push(DrmOutput {
             surface,
+            connector: connector_handle,
             output,
             damage,
+            vrr: crate::vrr::VrrState::new(vrr_support),
+            mode_check_pending: false,
             pending: false,
             lock_flip: false,
             dirty: true,
@@ -362,18 +691,27 @@ pub fn init(
     }
     let primary = &outputs[0].output;
     let primary_mode = primary.current_mode().ok_or("primary output has no mode")?;
-    state.output_size = crate::render::output_logical_size(primary_mode.size, output_scale);
+    let primary_scale = primary.current_scale().fractional_scale();
+    let primary_transformed = primary
+        .current_transform()
+        .transform_size(primary_mode.size);
+    state.output_size = crate::render::output_logical_size(primary_transformed, primary_scale);
+    let primary_origin = state
+        .space
+        .output_geometry(primary)
+        .map(|g| g.loc)
+        .unwrap_or_default();
     state.pointer_location = (
-        f64::from(state.output_size.w) / 2.0,
-        f64::from(state.output_size.h) / 2.0,
+        f64::from(primary_origin.x) + f64::from(state.output_size.w) / 2.0,
+        f64::from(primary_origin.y) + f64::from(state.output_size.h) / 2.0,
     )
         .into();
     if let [first, second] = outputs.as_slice() {
         // Workspace 1 starts on the left output and workspace 2 on the right.
-        state.output_pair = Some(crate::output_pair::OutputPair::new(
-            first.output.clone(),
-            second.output.clone(),
-        ));
+        let mut pair =
+            crate::output_pair::OutputPair::new(first.output.clone(), second.output.clone());
+        pair.set_mirror(state.config.output.mirror, state.active_workspace);
+        state.output_pair = Some(pair);
     }
     let size = primary_mode.size;
     let output_count = outputs.len();
@@ -384,6 +722,7 @@ pub fn init(
         active: true,
         powered_down: false,
         session: session.clone(),
+        mirror_cache: None,
         input_devices: Vec::new(),
     });
 
@@ -427,6 +766,7 @@ pub fn init(
                         tracing::warn!(%error, "DRM event failed; scheduling a fresh frame");
                         for output in &mut tty.outputs {
                             output.reset();
+                            output.vrr.reset_notifications();
                         }
                         state.request_repaint();
                     }
@@ -460,6 +800,7 @@ pub fn init(
                 state.refresh_pointer(0);
                 if let Some(tty) = state.tty.as_mut() {
                     tty.active = false;
+                    tty.clear_mirror_cache();
                     tty.drm.pause();
                     for output in &mut tty.outputs {
                         // A VT switch can prevent delivery of the last flip event.
@@ -490,6 +831,28 @@ pub fn init(
                 }
                 for output in &mut tty.outputs {
                     output.reset();
+                    // Reload Smithay's cached CRTC state after handoff so a
+                    // VRR_ENABLED reset during VT switch cannot leave current
+                    // and pending out of sync and trigger page_flip EINVALs.
+                    if let Err(error) = output.surface.surface().reset_state() {
+                        tracing::debug!(
+                            output = %output.output.name(),
+                            ?error,
+                            "could not refresh DRM surface state on resume"
+                        );
+                    }
+                    resync_vrr_cache(
+                        &tty.drm,
+                        &output.surface,
+                        output.surface.crtc(),
+                        &output.output.name(),
+                    );
+                    output.vrr.set_support(query_vrr_support(
+                        &output.surface,
+                        output.connector,
+                        &output.output.name(),
+                    ));
+                    output.mode_check_pending = true;
                     output.damage = OutputDamageTracker::from_output(&output.output);
                     clear_cursor_planes(output.surface.surface());
                 }
@@ -514,12 +877,44 @@ impl Tty {
 
     /// Render output `index` into its next buffer and queue a flip if damaged.
     fn render(&mut self, index: usize, state: &mut Villain) -> Result<(), Box<dyn Error>> {
+        if state.outputs_mirrored() {
+            return self.render_mirrored(index, state);
+        }
         let drm = &mut self.outputs[index];
+        let desired_vrr = state.desired_vrr(&drm.output);
+        let mut force_full_damage = false;
+        if drm.vrr.should_sync(desired_vrr, drm.surface.vrr_enabled()) {
+            match drm.surface.use_vrr(desired_vrr) {
+                Ok(()) => {
+                    drm.vrr.record_success(desired_vrr);
+                    // Force a commit/page flip so non-modeset VRR_ENABLED changes
+                    // reach KMS even when no window pixels changed this frame.
+                    force_full_damage = true;
+                    tracing::info!(
+                        output = %drm.output.name(),
+                        crtc = ?drm.surface.crtc(),
+                        enabled = desired_vrr,
+                        support = ?drm.vrr.support(),
+                        "updated output VRR state"
+                    );
+                }
+                Err(error) => {
+                    drm.vrr.record_failure(desired_vrr);
+                    tracing::warn!(
+                        output = %drm.output.name(),
+                        crtc = ?drm.surface.crtc(),
+                        desired = desired_vrr,
+                        %error,
+                        "could not update output VRR state"
+                    );
+                }
+            }
+        }
         let (mut buffer, age) = drm.surface.next_buffer()?;
         let mut framebuffer = self.renderer.bind(&mut buffer)?;
         let now = state.start_time.elapsed();
-        let scale = state.config.output_scale;
-        let paired = state.output_pair.is_some();
+        let scale = state.output_scale_for(&drm.output);
+        let paired = state.outputs_extended();
         let (origin, size) = match state.space.output_geometry(&drm.output) {
             Some(geometry) if paired => (geometry.loc.to_f64(), geometry.size),
             _ => (Default::default(), state.output_size),
@@ -554,7 +949,7 @@ impl Tty {
         let result = drm.damage.render_output(
             &mut self.renderer,
             &mut framebuffer,
-            if state.session_lock.active {
+            if state.session_lock.active || force_full_damage {
                 0
             } else {
                 usize::from(age)
@@ -571,6 +966,129 @@ impl Tty {
             drm.lock_flip = state.session_lock.active;
         }
         state.schedule_frame_callbacks(&drm.output);
+        Ok(())
+    }
+
+    fn render_mirrored(&mut self, index: usize, state: &mut Villain) -> Result<(), Box<dyn Error>> {
+        let primary_output = self.outputs[0].output.clone();
+        let primary_scale = state.output_scale_for(&primary_output);
+        let primary_origin = state
+            .space
+            .output_geometry(&primary_output)
+            .map(|g| g.loc.to_f64())
+            .unwrap_or_default();
+        let primary_size = state.output_size;
+        let primary_phys = primary_size.to_physical_precise_round(primary_scale);
+        if index == 0 || self.mirror_cache.is_none() {
+            let now = state.start_time.elapsed();
+            let texture = if state.session_lock.active {
+                let elements = state.session_lock.elements(
+                    &mut self.renderer,
+                    &primary_output,
+                    (0, 0),
+                    primary_scale,
+                );
+                crate::appearance::render::render_night_texture(
+                    &mut self.renderer,
+                    primary_phys,
+                    primary_scale,
+                    &elements,
+                )?
+            } else {
+                let cursor_elements = state.cursor.render_elements(
+                    &mut self.renderer,
+                    state.pointer_location - primary_origin,
+                    now,
+                    primary_scale,
+                );
+                let elements =
+                    crate::overview_render::elements(state, &mut self.renderer, cursor_elements)?;
+                if state.appearance_renderer.retired_pending() {
+                    state.request_repaint();
+                }
+                let elements = state.night_light.apply(
+                    0,
+                    &mut self.renderer,
+                    primary_size,
+                    primary_scale,
+                    elements,
+                )?;
+                crate::appearance::render::render_night_texture(
+                    &mut self.renderer,
+                    primary_phys,
+                    primary_scale,
+                    &elements,
+                )?
+            };
+            let tex_buffer =
+                TextureBuffer::from_texture(&self.renderer, texture, 1, Transform::Normal, None);
+            self.mirror_cache = Some(MirrorFrame {
+                logical_size: primary_size,
+                physical_size: primary_phys,
+                buffer: tex_buffer,
+            });
+            if index == 0
+                && let Some(secondary) = self.outputs.get_mut(1)
+            {
+                secondary.dirty = true;
+            }
+        }
+        let cached = self.mirror_cache.as_ref().unwrap();
+        let src = smithay::utils::Rectangle::from_size(
+            (
+                f64::from(cached.physical_size.w),
+                f64::from(cached.physical_size.h),
+            )
+                .into(),
+        );
+        let drm = &mut self.outputs[index];
+        let target_scale = drm.output.current_scale().fractional_scale();
+        let target_size = drm
+            .output
+            .current_mode()
+            .map(|mode| {
+                let rotated = drm.output.current_transform().transform_size(mode.size);
+                crate::render::output_logical_size(rotated, target_scale)
+            })
+            .unwrap_or(cached.logical_size);
+        let fit = if index == 0 {
+            smithay::utils::Rectangle::from_size(cached.logical_size)
+        } else {
+            crate::output_pair::mirror_fit(
+                cached.logical_size,
+                smithay::utils::Rectangle::from_size(target_size),
+            )
+        };
+        let element = TextureRenderElement::from_texture_buffer(
+            (f64::from(fit.loc.x), f64::from(fit.loc.y)),
+            &cached.buffer,
+            Some(1.0),
+            Some(src),
+            Some(fit.size),
+            Kind::Unspecified,
+        );
+        let (mut buffer, _age) = drm.surface.next_buffer()?;
+        let mut framebuffer = self.renderer.bind(&mut buffer)?;
+        let result = drm.damage.render_output(
+            &mut self.renderer,
+            &mut framebuffer,
+            0,
+            &[element],
+            [0.0, 0.0, 0.0, 1.0],
+        )?;
+        let sync = result.sync.clone();
+        let damage = result.damage.cloned();
+        drop(framebuffer);
+        if let Some(damage) = damage {
+            drm.surface.queue_buffer(Some(sync), Some(damage), ())?;
+            drm.pending = true;
+            drm.lock_flip = state.session_lock.active;
+        }
+        if index == 0 {
+            state.schedule_frame_callbacks(&primary_output);
+        } else {
+            state.schedule_frame_callbacks(&drm.output);
+        }
         Ok(())
     }
 }
@@ -620,32 +1138,66 @@ pub fn render_if_needed(state: &mut Villain) {
         }
     }
     let mut rendered = false;
+    let mut mode_resized = None;
     for index in 0..tty.outputs.len() {
+        let should_check_mode = {
+            let output = &mut tty.outputs[index];
+            if output.is_internal && state.input_ext.lid_closed {
+                if output.lid_powered_down {
+                    if state.session_lock.active {
+                        state.session_lock.presented(&output.output);
+                        state.ipc_server.poll_lock_waiters();
+                    }
+                    continue;
+                }
+                if (!state.session_lock.active || state.session_lock.confirmed) && !output.pending {
+                    if let Err(error) = output.surface.surface().clear() {
+                        tracing::warn!(%error, "could not disable internal scanout on lid close");
+                    } else {
+                        output.reset();
+                        output.damage = OutputDamageTracker::from_output(&output.output);
+                        output.lid_powered_down = true;
+                        output.dirty = false;
+                    }
+                    continue;
+                }
+                if output.pending {
+                    continue;
+                }
+            } else if output.lid_powered_down {
+                output.lid_powered_down = false;
+                output.dirty = true;
+            }
+            if output.mode_check_pending && !output.pending {
+                output.mode_check_pending = false;
+                true
+            } else {
+                false
+            }
+        };
+        if should_check_mode
+            && let Some(primary_size) = tty.apply_configured_mode(
+                index,
+                state.config.output_scale,
+                &state.config.output,
+                &mut state.space,
+            )
+        {
+            mode_resized = Some(primary_size);
+        }
         let output = &mut tty.outputs[index];
-        if output.is_internal && state.input_ext.lid_closed {
-            if output.lid_powered_down {
-                if state.session_lock.active {
-                    state.session_lock.presented(&output.output);
-                    state.ipc_server.poll_lock_waiters();
-                }
-                continue;
-            }
-            if (!state.session_lock.active || state.session_lock.confirmed) && !output.pending {
-                if let Err(error) = output.surface.surface().clear() {
-                    tracing::warn!(%error, "could not disable internal scanout on lid close");
-                } else {
-                    output.reset();
-                    output.damage = OutputDamageTracker::from_output(&output.output);
-                    output.lid_powered_down = true;
-                    output.dirty = false;
-                }
-                continue;
-            }
-            if output.pending {
-                continue;
-            }
-        } else if output.lid_powered_down {
-            output.lid_powered_down = false;
+        let desired_vrr = state.desired_vrr(&output.output);
+        if output.vrr.take_unsupported_warning(desired_vrr) {
+            tracing::warn!(
+                output = %output.output.name(),
+                crtc = ?output.surface.crtc(),
+                "VRR requested for output, but hardware/driver reports it is not supported"
+            );
+        }
+        if output
+            .vrr
+            .should_sync(desired_vrr, output.surface.vrr_enabled())
+        {
             output.dirty = true;
         }
         if !output.dirty || output.pending {
@@ -664,13 +1216,22 @@ pub fn render_if_needed(state: &mut Villain) {
             output.dirty = true;
         }
     }
+    state.tty = Some(tty);
+    if let Some(size) = mode_resized {
+        state.output_size = size;
+        state.pointer_location = state.clamp_to_outputs(state.pointer_location);
+        state.relayout_active_workspace();
+        crate::screenshot::cancel(state, true);
+        state.overview_panes.clear();
+        state.pending_overview_panes = None;
+        state.request_repaint();
+    }
     if rendered {
         let delay = state
             .cursor
             .next_animation_delay(state.start_time.elapsed());
         state.schedule_cursor_frame(delay);
     }
-    state.tty = Some(tty);
 }
 
 fn process_input(event: InputEvent<LibinputInputBackend>, state: &mut Villain) {
@@ -1226,5 +1787,146 @@ mod tests {
         assert!(!should_clear_cursor_plane(Some(Some(other)), crtc));
         assert!(!should_clear_cursor_plane(Some(None), crtc));
         assert!(should_clear_cursor_plane(None, crtc));
+    }
+
+    #[test]
+    fn connector_output_names_use_standard_drm_prefixes() {
+        assert_eq!(
+            connector_output_name(connector::Interface::EmbeddedDisplayPort, 1),
+            "eDP-1"
+        );
+        assert_eq!(
+            connector_output_name(connector::Interface::DisplayPort, 2),
+            "DP-2"
+        );
+        assert_eq!(
+            connector_output_name(connector::Interface::HDMIA, 1),
+            "HDMI-A-1"
+        );
+        assert_eq!(
+            connector_output_name(connector::Interface::HDMIB, 3),
+            "HDMI-B-3"
+        );
+    }
+    #[test]
+    fn mode_selection_preserves_default_and_matches_resolution_and_refresh() {
+        let modes = [
+            ModeCandidate {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: 60_000,
+                preferred: false,
+            },
+            ModeCandidate {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: 143_980,
+                preferred: false,
+            },
+            ModeCandidate {
+                width: 2560,
+                height: 1440,
+                refresh_mhz: 59_950,
+                preferred: true,
+            },
+            ModeCandidate {
+                width: 2560,
+                height: 1440,
+                refresh_mhz: 165_000,
+                preferred: false,
+            },
+            ModeCandidate {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: 59_940,
+                preferred: false,
+            },
+        ];
+
+        // Default always selects preferred mode (or first if none preferred).
+        assert_eq!(select_mode_index(&modes, None), Some(2));
+        assert_eq!(select_mode_index(&modes[..2], None), Some(0));
+        assert_eq!(select_mode_index(&[], None), None);
+
+        // Resolution only: picks highest refresh when none of that size is preferred.
+        let req_1080 = knave_config::parse_output_mode("1920x1080").unwrap();
+        assert_eq!(select_mode_index(&modes, Some(req_1080)), Some(1));
+
+        // Resolution only: picks preferred mode when one of that size is preferred.
+        let req_1440 = knave_config::parse_output_mode("2560x1440").unwrap();
+        assert_eq!(select_mode_index(&modes, Some(req_1440)), Some(2));
+
+        // Resolution + nominal refresh matches 143.98 Hz within ±1 Hz tolerance.
+        let req_144 = knave_config::parse_output_mode("1920x1080@144").unwrap();
+        assert_eq!(select_mode_index(&modes, Some(req_144)), Some(1));
+
+        // Closer refresh rate wins between 59.94 and 60.00 Hz.
+        let req_5994 = knave_config::parse_output_mode("1920x1080@59.94").unwrap();
+        assert_eq!(select_mode_index(&modes, Some(req_5994)), Some(4));
+        let req_60 = knave_config::parse_output_mode("1920x1080@60").unwrap();
+        assert_eq!(select_mode_index(&modes, Some(req_60)), Some(0));
+
+        // Unavailable mode returns None so caller logs and falls back to default.
+        let req_missing = knave_config::parse_output_mode("3840x2160@120").unwrap();
+        assert_eq!(select_mode_index(&modes, Some(req_missing)), None);
+        let req_bad_hz = knave_config::parse_output_mode("1920x1080@240").unwrap();
+        assert_eq!(select_mode_index(&modes, Some(req_bad_hz)), None);
+    }
+
+    #[test]
+    fn mode_rules_layer_independently_of_vrr() {
+        let rules = [
+            knave_config::DisplayConfig {
+                name: "DP-*".into(),
+                mode: Some("2560x1440@165".into()),
+                vrr: Some(knave_config::VrrMode::On),
+                transform: None,
+                scale: None,
+                position: None,
+            },
+            knave_config::DisplayConfig {
+                name: "DP-1".into(),
+                mode: None,
+                vrr: Some(knave_config::VrrMode::Fullscreen),
+                transform: None,
+                scale: None,
+                position: None,
+            },
+        ];
+        assert_eq!(
+            resolve_output_mode(&rules, "DP-1"),
+            Some(knave_config::ParsedOutputMode {
+                width: 2560,
+                height: 1440,
+                refresh_mhz: Some(165_000),
+            })
+        );
+        assert_eq!(resolve_output_mode(&rules, "eDP-1"), None);
+    }
+
+    #[test]
+    fn mode_refresh_mhz_uses_drm_timings() {
+        assert_eq!(
+            refresh_mhz_from_timings(148_352, 2200, 1125, 0, ModeFlags::empty(), 60),
+            59_940
+        );
+        // Interlaced doubles refresh; doublescan and vscan divide it.
+        assert_eq!(
+            refresh_mhz_from_timings(74_250, 2200, 1125, 0, ModeFlags::INTERLACE, 30),
+            60_000
+        );
+        assert_eq!(
+            refresh_mhz_from_timings(148_500, 2200, 1125, 0, ModeFlags::DBLSCAN, 60),
+            30_000
+        );
+        assert_eq!(
+            refresh_mhz_from_timings(148_500, 2200, 1125, 2, ModeFlags::empty(), 60),
+            30_000
+        );
+        // Missing timing metadata falls back to integer vrefresh * 1000.
+        assert_eq!(
+            refresh_mhz_from_timings(0, 0, 0, 0, ModeFlags::empty(), 144),
+            144_000
+        );
     }
 }

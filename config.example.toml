@@ -60,6 +60,24 @@ skip_empty = false
 [compositor.titlebar]
 enabled = true
 
+# Mirror the primary output onto the secondary output, set the default
+# multi-monitor arrangement ("horizontal" or "vertical"), and optionally apply
+# per-monitor overrides under [[compositor.output.display]].
+# Live-reloadable via `knave reload`.
+[compositor.output]
+mirror = false
+layout = "horizontal"
+
+# Matched case-insensitively against the DRM/Wayland output name (e.g. "eDP-1",
+# "DP-1", "HDMI-A-1"). `mode` and `vrr` also support `*` and `?` wildcards.
+# [[compositor.output.display]]
+# name = "DP-1"
+# mode = "2560x1440@144" # DRM/TTY backend; omit to keep preferred mode
+# vrr = "fullscreen"     # DRM/TTY backend: "off" (default), "on", or "fullscreen"
+# transform = "90"       # normal, 90, 180, 270, flipped, flipped-90, flipped-180, flipped-270
+# scale = 1.5            # finite, 1.0..=4.0 (rounded to 1/120)
+# position = [1920, 0]   # explicit logical [x, y] origin
+
 [compositor.keyboard]
 # Example: layout = "us,de", variant = ",nodeadkeys", options = "grp:alt_shift_toggle"
 layout = ""

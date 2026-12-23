@@ -46,6 +46,7 @@ pub struct RuntimeConfig {
     pub workspace: knave_config::CompositorWorkspaceConfig,
     pub appearance: knave_config::WindowAppearance,
     pub titlebar: knave_config::TitlebarConfig,
+    pub output: knave_config::OutputConfig,
     pub(crate) theme_focused_shadows: Vec<knave_config::appearance::Shadow>,
     pub(crate) theme_focused_outline: Option<knave_config::appearance::EdgeColors>,
     pub(crate) decoration_palette: crate::appearance::palette::DecorationPalette,
@@ -253,6 +254,7 @@ impl RuntimeConfig {
             workspace: compositor.workspace,
             appearance,
             titlebar: compositor.titlebar,
+            output: compositor.output.clone(),
             theme_focused_shadows,
             theme_focused_outline,
             decoration_palette: crate::appearance::palette::DecorationPalette::load(
@@ -626,6 +628,68 @@ stay_on_top = true
     }
 
     #[test]
+    fn output_vrr_rules_are_projected_and_reloaded() {
+        let directory =
+            std::env::temp_dir().join(format!("villain-output-vrr-config-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.toml");
+        fs::write(
+            &path,
+            r#"[compositor]
+modkey = "Super"
+
+[[compositor.output.display]]
+name = "eDP-1"
+mode = "1920x1080@120"
+vrr = "on"
+
+[[compositor.output.display]]
+name = "DP-1"
+vrr = "fullscreen"
+"#,
+        )
+        .unwrap();
+
+        let config = RuntimeConfig::load_from(path.clone()).unwrap();
+        assert_eq!(config.output.display.len(), 2);
+        assert_eq!(config.output.display[0].name, "eDP-1");
+        assert_eq!(
+            config.output.display[0].mode.as_deref(),
+            Some("1920x1080@120")
+        );
+        assert_eq!(
+            config.output.display[0].vrr,
+            Some(knave_config::VrrMode::On)
+        );
+        assert_eq!(config.output.display[1].name, "DP-1");
+        assert_eq!(config.output.display[1].mode, None);
+        assert_eq!(
+            config.output.display[1].vrr,
+            Some(knave_config::VrrMode::Fullscreen)
+        );
+
+        fs::write(
+            &path,
+            r#"[compositor]
+modkey = "Super"
+
+[[compositor.output.display]]
+name = "eDP-1"
+vrr = "off"
+"#,
+        )
+        .unwrap();
+        let reloaded = config.reload().unwrap();
+        assert_eq!(reloaded.output.display.len(), 1);
+        assert_eq!(
+            reloaded.output.display[0].vrr,
+            Some(knave_config::VrrMode::Off)
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn device_rules_are_projected_from_the_knave_configuration() {
         let directory =
             std::env::temp_dir().join(format!("villain-device-config-{}", std::process::id()));
@@ -697,6 +761,48 @@ scroll_method = "two_finger"
         fs::write(&path, "[compositor.titlebar]\nenabled = true\n").unwrap();
         let enabled = disabled.reload().unwrap();
         assert!(enabled.titlebar.enabled);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn output_mirror_policy_is_projected_and_reloaded() {
+        let directory =
+            std::env::temp_dir().join(format!("villain-output-mirror-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.toml");
+        fs::write(&path, "[compositor]\nmodkey = \"Super\"\n").unwrap();
+
+        let default_config = RuntimeConfig::load_from(path.clone()).unwrap();
+        assert!(!default_config.output.mirror);
+        assert_eq!(
+            default_config.output.layout,
+            knave_config::OutputLayout::Horizontal
+        );
+        assert!(default_config.output.display.is_empty());
+
+        fs::write(
+            &path,
+            "[compositor.output]\nmirror = true\nlayout = \"vertical\"\n\n[[compositor.output.display]]\nname = \"DP-1\"\ntransform = \"90\"\nscale = 1.5\nposition = [0, 1080]\n",
+        )
+        .unwrap();
+        let enabled = default_config.reload().unwrap();
+        assert!(enabled.output.mirror);
+        assert_eq!(enabled.output.layout, knave_config::OutputLayout::Vertical);
+        let dp1 = enabled.output.resolved_display("dp-1");
+        assert_eq!(dp1.transform, Some(knave_config::OutputTransform::Rotate90));
+        assert_eq!(dp1.scale, Some(1.5));
+        assert_eq!(dp1.position, Some([0, 1080]));
+
+        fs::write(&path, "[compositor.output]\nmirror = false\n").unwrap();
+        let disabled = enabled.reload().unwrap();
+        assert!(!disabled.output.mirror);
+        assert_eq!(
+            disabled.output.layout,
+            knave_config::OutputLayout::Horizontal
+        );
+        assert!(disabled.output.display.is_empty());
 
         fs::remove_dir_all(directory).unwrap();
     }

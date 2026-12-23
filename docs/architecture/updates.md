@@ -35,7 +35,7 @@ message.
 | Channel | Source | Newer when |
 | --- | --- | --- |
 | stable | `releases/stable` (one `X.Y.Z` line) | the version is greater than the recorded release, compared numerically |
-| nightly | `nightly.toml` (`[release] version`, `date`) | the version differs from the recorded one and the date is later |
+| nightly | `nightly.toml` on the `nightly` pointer release (`[release] version`, `tag`, `date`) | the version differs from the recorded one and the date is later |
 
 A nightly record without a date accepts any different dated build. A manifest
 without a date counts as oldest.

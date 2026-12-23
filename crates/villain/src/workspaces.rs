@@ -1712,14 +1712,18 @@ impl Villain {
             self.release_pointer_buttons();
         }
         let source = self.active_workspace;
-        let switching_output = self.output_pair.is_some()
+        let switching_output = self.outputs_extended()
             && self
                 .visible_workspaces()
                 .any(|workspace| workspace == index);
         if switching_output && source != index && self.overview_visible {
             self.set_overview_visible(false);
         }
-        if let Some(outputs) = &mut self.output_pair {
+        if let Some(outputs) = self
+            .output_pair
+            .as_mut()
+            .filter(|outputs| !outputs.is_mirrored())
+        {
             outputs.select(source, index);
             if source != index {
                 for entry in &self.workspaces[source].windows {
@@ -1794,7 +1798,7 @@ impl Villain {
     pub(crate) fn map_active_workspace(&mut self) {
         self.normalize_stack_weights();
         self.arrange_layers();
-        if self.output_pair.is_none() {
+        if !self.outputs_extended() {
             for entry in self
                 .workspaces
                 .iter()
@@ -2661,12 +2665,12 @@ impl Villain {
     ) -> Option<(Window, Point<i32, smithay::utils::Logical>)> {
         // Match rendered bounds while a client retains an old or oversized buffer.
         let pointer_location = location;
-        let workspace = if self.output_pair.is_some() {
+        let workspace = if self.outputs_extended() {
             self.workspace_at(pointer_location)?
         } else {
             self.active_workspace
         };
-        let animating = if self.output_pair.is_some() {
+        let animating = if self.outputs_extended() {
             self.output_for_workspace(workspace)
                 .is_some_and(|output| self.output_animating(output))
         } else {
@@ -2684,7 +2688,7 @@ impl Villain {
             {
                 continue;
             }
-            if self.output_pair.is_some() && self.workspace_for_window(window) != Some(workspace) {
+            if self.outputs_extended() && self.workspace_for_window(window) != Some(workspace) {
                 continue;
             }
             let location = self.space.element_location(window)?;
@@ -2717,12 +2721,12 @@ impl Villain {
         &self,
         location: Point<f64, smithay::utils::Logical>,
     ) -> Option<(Window, Point<i32, smithay::utils::Logical>)> {
-        let workspace = if self.output_pair.is_some() {
+        let workspace = if self.outputs_extended() {
             self.workspace_at(location)?
         } else {
             self.active_workspace
         };
-        let animating = if self.output_pair.is_some() {
+        let animating = if self.outputs_extended() {
             self.output_for_workspace(workspace)
                 .is_some_and(|output| self.output_animating(output))
         } else {
@@ -2733,7 +2737,7 @@ impl Villain {
         }
         let layout = self.workspace_layout(workspace);
         for window in self.space.elements().rev() {
-            if self.output_pair.is_some() && self.workspace_for_window(window) != Some(workspace) {
+            if self.outputs_extended() && self.workspace_for_window(window) != Some(workspace) {
                 continue;
             }
             let win_location = self.space.element_location(window)?;

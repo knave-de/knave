@@ -190,8 +190,11 @@ impl Dispatch<manager::ExtImageCopyCaptureManagerV1, ()> for Villain {
                 };
                 let mut size = output
                     .as_ref()
-                    .and_then(Output::current_mode)
-                    .map(|m| Size::<i32, Buffer>::from((m.size.w, m.size.h)))
+                    .and_then(|output| {
+                        let mode = output.current_mode()?;
+                        let rotated = output.current_transform().transform_size(mode.size);
+                        Some(Size::<i32, Buffer>::from((rotated.w, rotated.h)))
+                    })
                     .unwrap_or_default();
                 if let CaptureSource::Window(id) = target {
                     size = state
@@ -579,6 +582,7 @@ fn render_with(
     let mut target = Offscreen::<GlesRenderbuffer>::create_buffer(renderer, Fourcc::Abgr8888, size)
         .map_err(|e| e.to_string())?;
     let mut framebuffer = renderer.bind(&mut target).map_err(|e| e.to_string())?;
+    let output_scale = state.output_scale_for(output);
     let cursors = if cursor {
         state.cursor.render_elements(
             renderer,
@@ -589,17 +593,81 @@ fn render_with(
                     .map(|geometry| geometry.loc.to_f64())
                     .unwrap_or_default(),
             state.start_time.elapsed(),
-            state.config.output_scale,
+            output_scale,
         )
     } else {
         Vec::new()
     };
     let elements = match source {
         CaptureSource::Output(_)
+            if state.outputs_mirrored()
+                && state
+                    .output_pair
+                    .as_ref()
+                    .is_some_and(|outputs| outputs.secondary == *output) =>
+        {
+            use crate::overview_render::OverviewRenderElement;
+            use smithay::{
+                backend::renderer::element::{
+                    Kind,
+                    texture::{TextureBuffer, TextureRenderElement},
+                },
+                utils::{Rectangle, Transform},
+            };
+            let scale = state
+                .output_pair
+                .as_ref()
+                .map_or(state.config.output_scale, |pair| {
+                    state.output_scale_for(&pair.primary)
+                });
+            let primary_size = state.output_size;
+            let primary_phys = primary_size.to_physical_precise_round(scale);
+            let target_size = state
+                .space
+                .output_geometry(output)
+                .map(|geometry| geometry.size)
+                .unwrap_or(primary_size);
+            let primary_cursors = if cursor {
+                state.cursor.render_elements(
+                    renderer,
+                    state.pointer_location,
+                    state.start_time.elapsed(),
+                    scale,
+                )
+            } else {
+                Vec::new()
+            };
+            let primary_elements =
+                crate::overview_render::elements(state, renderer, primary_cursors)
+                    .map_err(|error| error.to_string())?;
+            let texture = crate::appearance::render::render_night_texture(
+                renderer,
+                primary_phys,
+                scale,
+                &primary_elements,
+            )
+            .map_err(|error| error.to_string())?;
+            let buffer = TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None);
+            let fit =
+                crate::output_pair::mirror_fit(primary_size, Rectangle::from_size(target_size));
+            let src =
+                Rectangle::from_size((f64::from(primary_phys.w), f64::from(primary_phys.h)).into());
+            vec![OverviewRenderElement::Mirror(
+                TextureRenderElement::from_texture_buffer(
+                    (f64::from(fit.loc.x), f64::from(fit.loc.y)),
+                    &buffer,
+                    Some(1.0),
+                    Some(src),
+                    Some(fit.size),
+                    Kind::Unspecified,
+                ),
+            )]
+        }
+        CaptureSource::Output(_)
             if state
                 .output_pair
                 .as_ref()
-                .is_some_and(|outputs| outputs.secondary == *output) =>
+                .is_some_and(|outputs| !outputs.is_mirrored() && outputs.secondary == *output) =>
         {
             use crate::overview_render::OverviewRenderElement;
             let mut elements: Vec<_> = cursors
@@ -635,7 +703,7 @@ fn render_with(
                 renderer,
                 state.workspace_on_output(output),
                 crate::appearance::render::SceneLayers::None,
-                state.config.output_scale,
+                output_scale,
             );
             state.appearance_renderer = effects;
             let mut elements: Vec<_> = cursors
@@ -715,7 +783,8 @@ pub(crate) fn screenshot_output_frame(
     let mode = output
         .current_mode()
         .ok_or_else(|| "output has no active mode".to_owned())?;
-    let size = Size::<i32, Buffer>::from((mode.size.w, mode.size.h));
+    let rotated = output.current_transform().transform_size(mode.size);
+    let size = Size::<i32, Buffer>::from((rotated.w, rotated.h));
     if size.w <= 0 || size.h <= 0 || i64::from(size.w) * i64::from(size.h) > MAX_PIXELS {
         return Err("output exceeds the 8 Mi pixel screenshot limit".into());
     }

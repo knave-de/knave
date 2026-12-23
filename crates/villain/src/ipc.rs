@@ -1159,7 +1159,9 @@ impl Villain {
                 DesktopQuery::Workspaces => DesktopResponse::Workspaces(self.workspace_info()),
                 DesktopQuery::Devices => DesktopResponse::Devices(self.device_info()),
                 DesktopQuery::Keybinds => {
-                    DesktopResponse::Keybinds(self.config.keybinds.summaries())
+                    let mut info = self.config.keybinds.summaries();
+                    info.global_shortcuts = self.global_keybinds.global_summaries();
+                    DesktopResponse::Keybinds(info)
                 }
                 DesktopQuery::ActiveWindow => {
                     DesktopResponse::ActiveWindow(self.active_window_info())
@@ -1238,15 +1240,11 @@ impl Villain {
         match self
             .config
             .keybinds
-            .conflicts_with(&self.global_keybinds, &trigger, "Super")
+            .describe_conflict(&self.global_keybinds, &trigger, "Super")
         {
-            Ok(true) => {
-                return invalid_request(
-                    "global shortcut trigger conflicts with an existing binding".into(),
-                );
-            }
+            Ok(Some(conflict)) => return invalid_request(conflict),
             Err(error) => return invalid_request(error),
-            Ok(false) => {}
+            Ok(None) => {}
         }
         match self.global_keybinds.register_global(
             app_id,
