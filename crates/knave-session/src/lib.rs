@@ -1,6 +1,7 @@
 //! Owns Knave compositor and shell process lifecycle.
 
 pub mod notifications;
+pub mod plugins;
 pub mod quick_settings;
 pub mod updates;
 
@@ -117,10 +118,13 @@ fn supervise(
     let settings = gtk_settings::Policy::start(&runtime, config.effective_gtk_button_layout())?;
     let profile = Some(settings.profile());
     let gtk_config_dirs = Some(settings.gtk_config_dirs());
+    let events = plugins::Events::new();
+    let recovered = startup.as_ref().is_some_and(ConfigDocument::recovered);
     let _notifications = if config.notifications.enabled {
         match notifications::NotificationService::start_session(
             config.clone(),
-            startup.as_ref().is_some_and(ConfigDocument::recovered),
+            recovered,
+            events.clone(),
         ) {
             Ok(service) => Some(service),
             Err(error) => {
@@ -145,6 +149,20 @@ fn supervise(
         gtk_config_dirs,
         graphics,
     )?;
+    let start_plugins = |display: &SessionDisplay| match plugins::Service::start(
+        &runtime,
+        &display.name,
+        desktop_socket(&runtime, display),
+        events.clone(),
+        recovered,
+    ) {
+        Ok(service) => Some(service),
+        Err(error) => {
+            eprintln!("knave-session: plugins unavailable: {error}");
+            None
+        }
+    };
+    let mut plugin_service = start_plugins(&display);
     let mut started = Instant::now();
     reloads.retarget(&display.name);
     let quick_settings = start_quick_settings(&config, &runtime, &display);
@@ -229,7 +247,9 @@ fn supervise(
             )?;
             compositor = new_compositor;
             started = Instant::now();
+            drop(plugin_service.take());
             display = new_display;
+            plugin_service = start_plugins(&display);
             shells = new_shells;
             // The reload subscription follows the possibly new display.
             reloads.retarget(&display.name);

@@ -77,6 +77,7 @@ pub enum HostRequest {
     ToggleNotifications,
     ToggleQuickSettings,
     Applet(u64),
+    PluginItem(u64),
     Copy(String),
     Paste(knave_ui::toolkit::ElementId),
     Desktop(knave_desktop_api::DesktopCommand),
@@ -150,6 +151,7 @@ pub trait Application {
     fn notifications_enabled(&mut self, _enabled: bool) {}
     fn system_status(&mut self, _status: knave_shell_ui::status_icons::SystemStatus) {}
     fn applets(&mut self, _applets: &[knave_shell_ui::status_bar::Applet]) {}
+    fn plugin_items(&mut self, _items: &[knave_shell_ui::status_bar::PluginItem]) {}
     /// Opt into the host's bounded desktop snapshot, preview and action workers.
     fn uses_desktop(&self) -> bool {
         false
@@ -385,6 +387,9 @@ impl super::Runtime {
             }
             Some(HostRequest::Applet(id)) => {
                 self.dispatch_ui_action(slot_index, knave_shell_ui::UiAction::Applet(id))
+            }
+            Some(HostRequest::PluginItem(id)) => {
+                self.dispatch_ui_action(slot_index, knave_shell_ui::UiAction::PluginItem(id))
             }
             Some(HostRequest::Copy(text)) => self.copy_text(slot_index, text, qh),
             Some(HostRequest::Paste(target)) => self.request_paste(slot_index, target, qh),

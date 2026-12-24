@@ -2,6 +2,7 @@
 //! External tools use the `knave` CLI; these wire shapes are not a public API.
 
 pub mod notifications;
+pub mod plugin_bar;
 pub mod quick_settings;
 
 use std::{

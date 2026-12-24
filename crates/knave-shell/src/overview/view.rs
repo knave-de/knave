@@ -848,6 +848,13 @@ impl Overview {
                     .find(|item| item.id == id)
                     .map(|item| item.title.clone());
             }
+            if let knave_shell_ui::UiAction::PluginItem(id) = action {
+                button.tooltip = self
+                    .plugin_items
+                    .iter()
+                    .find(|entry| entry.item.id == id)
+                    .and_then(|entry| entry.item.tooltip.clone());
+            }
             button.enabled = !self.pending;
             bar.children.push(button);
         }
