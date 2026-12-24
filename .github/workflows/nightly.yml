@@ -193,7 +193,7 @@ jobs:
   # Consumers are built from their master (or a dry-run branch) with every
   # knave-de/knave dependency pinned to the knave commit above. The pin is
   # rewritten in this checkout only and never committed, which is also why the
-  # per-repo tag-pin policy checks are not run here.
+  # per-repo dependency policy checks are not run here.
   component:
     name: ${{ matrix.name }}
     needs: plan
