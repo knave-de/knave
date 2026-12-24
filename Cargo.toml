@@ -37,8 +37,8 @@ knave-shell = { path = "crates/knave-shell" }
 villain = { path = "crates/villain" }
 
 # Standalone UI toolkit and renderer, published on crates.io.
-knave-ui = "0.0.3"
-knave-renderer = "0.0.3"
+knave-ui = "0.0.4"
+knave-renderer = "0.0.4"
 
 base64 = "0.22"
 libc = "0.2"
