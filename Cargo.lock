@@ -1358,9 +1358,9 @@ dependencies = [
 
 [[package]]
 name = "knave-renderer"
-version = "0.0.3"
+version = "0.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a88ddd67ba142faf0cc35c893af69defaac5eb5c2c877c8be373424cd6e677c8"
+checksum = "0b91547109b66a8f0220069f8fbc7805ded681eaa613f6a5c508ff0c9bffe2cc"
 dependencies = [
  "bytemuck",
  "glyphon",
@@ -1437,9 +1437,9 @@ dependencies = [
 
 [[package]]
 name = "knave-ui"
-version = "0.0.3"
+version = "0.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be87636bf6427f93178520fd9c2acfc95d2c4339fb97b46de783d0c3f0f77a8b"
+checksum = "306dae38582fd0b3e9ee8b259ba3816d9c80222576d47d431077ca17e41082b7"
 dependencies = [
  "log",
  "resvg 0.45.1",
