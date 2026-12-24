@@ -174,25 +174,38 @@ class PlanTests(unittest.TestCase):
 class PinTests(unittest.TestCase):
     rev = "1" * 40
 
-    def test_pin_rewrites_tags_only_on_knave_git_lines(self):
+    def test_pin_rewrites_tag_or_rev_only_on_knave_git_lines(self):
+        old_rev = "2" * 40
         text = (
             '[dependencies]\n'
             'knave-config = { git = "https://github.com/knave-de/knave.git", tag = "v0.0.1" }\n'
             'knave-portal-api = { git = "https://github.com/knave-de/knave.git", tag = "v0.0.1", features = ["client"] }\n'
+            f'knave-apps = {{ git = "https://github.com/knave-de/knave.git", rev = "{old_rev}" }}\n'
             'other = { git = "https://github.com/someone/else.git", tag = "v1.0.0" }\n'
+            f'other-rev = {{ git = "https://github.com/someone/else.git", rev = "{old_rev}" }}\n'
             'serde = "1"\n'
         )
         out, count = nightly.pin_manifest_text(text, self.rev)
-        self.assertEqual(count, 2)
+        self.assertEqual(count, 3)
         self.assertIn(f'git = "https://github.com/knave-de/knave.git", rev = "{self.rev}" }}', out)
         self.assertIn(f'rev = "{self.rev}", features = ["client"]', out)
         self.assertIn('tag = "v1.0.0"', out)
+        self.assertIn(f'rev = "{old_rev}" }}', out)
         self.assertNotIn('tag = "v0.0.1"', out)
+        self.assertNotIn(old_rev, out.split("knave-apps")[1].splitlines()[0])
 
     def test_pin_refuses_an_untagged_knave_dependency(self):
         with self.assertRaises(nightly.NightlyError):
             nightly.pin_manifest_text(
                 'knave-config = { git = "https://github.com/knave-de/knave.git" }\n', self.rev
+            )
+
+    def test_pin_refuses_a_knave_dependency_with_both_tag_and_rev(self):
+        with self.assertRaises(nightly.NightlyError):
+            nightly.pin_manifest_text(
+                'knave-config = { git = "https://github.com/knave-de/knave.git", '
+                f'tag = "v0.0.1", rev = "{"2" * 40}" }}\n',
+                self.rev,
             )
 
     def test_check_lock(self):

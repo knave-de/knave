@@ -6,7 +6,7 @@ Subcommands (all print machine-readable output on stdout, errors on stderr):
   plan      resolve every component's commit and nightly version, and decide
             whether a scheduled run can be skipped (see `build_plan`)
   body      render the release notes recorded on the nightly release
-  pin       rewrite knave-de/knave `tag = "..."` dependencies to `rev = "..."`
+  pin       rewrite knave-de/knave `tag` or `rev` dependencies to `rev`
             in a consumer checkout (CI-local; never committed)
   check-lock  prove a consumer's Cargo.lock resolves knave-* crates to one rev
   lock-crates  list the knave-* crates a consumer takes from knave-de/knave
@@ -432,20 +432,20 @@ def cmd_body(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------- pin / lock
 
 KNAVE_GIT_RE = re.compile(r'git\s*=\s*"https://github\.com/knave-de/knave(?:\.git)?"')
-TAG_RE = re.compile(r'\btag\s*=\s*"[^"]*"')
+PIN_RE = re.compile(r'\b(?:tag|rev)\s*=\s*"[^"]*"')
 
 
 def pin_manifest_text(text: str, rev: str, origin: str = "Cargo.toml") -> tuple[str, int]:
-    """Replace `tag = ".."` with `rev = ".."` on knave-de/knave git dependency lines."""
+    """Replace a `tag` or `rev` pin with `rev = ".."` on knave-de/knave dependency lines."""
     count = 0
     out = []
     for number, line in enumerate(text.splitlines(keepends=True), 1):
         if KNAVE_GIT_RE.search(line) and not line.lstrip().startswith("#"):
-            line, n = TAG_RE.subn(f'rev = "{rev}"', line)
+            line, n = PIN_RE.subn(f'rev = "{rev}"', line)
             if n != 1:
                 raise NightlyError(
                     f"{origin}:{number}: knave git dependency must be a one-line "
-                    "table with a tag pin"
+                    "table with a tag or rev pin"
                 )
             count += 1
         out.append(line)
