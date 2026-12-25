@@ -37,7 +37,9 @@ impl WlrLayerShellHandler for Villain {
             .and_then(|o| Output::from_resource(&o))
             .filter(|o| self.space.outputs().any(|candidate| candidate == o))
             .or_else(|| {
-                if namespace == "knave-shell-overview" && self.overview_visible {
+                if (namespace == "knave-shell-overview" && self.overview_visible)
+                    || namespace == knave_desktop_api::notifications::CENTER_LAYER_NAMESPACE
+                {
                     self.output_for_workspace(self.active_workspace).cloned()
                 } else {
                     self.space.outputs().next().cloned()
@@ -100,19 +102,12 @@ impl Villain {
         let mapped =
             with_renderer_surface_state(surface, |s| s.buffer().is_some()).unwrap_or(false);
         let entry = &mut self.shell_surfaces[index];
-        if mapped && let Some(panel_output) = &entry.panel_output {
-            let output = if entry.layer.namespace() == "knave-shell-notifications"
-                && entry.layer.cached_state().keyboard_interactivity == KeyboardInteractivity::None
-            {
-                // Banners share the center's surface but keep their primary-output placement.
-                self.space.outputs().next().unwrap_or(&entry.output)
-            } else {
-                panel_output
-            };
-            if entry.output != *output {
-                layer_map_for_output(&entry.output).unmap_layer(&entry.layer);
-                entry.output = output.clone();
-            }
+        if mapped
+            && let Some(panel_output) = &entry.panel_output
+            && entry.output != *panel_output
+        {
+            layer_map_for_output(&entry.output).unmap_layer(&entry.layer);
+            entry.output = panel_output.clone();
         }
         let workspace = self.workspace_on_output(&self.shell_surfaces[index].output);
         let old_area = self.workspace_usable_area(workspace);
@@ -225,7 +220,7 @@ impl Villain {
             .ok_or("panel output is unavailable")?;
         let namespace = match panel {
             ShellPanel::QuickSettings => "knave-shell-quick-settings",
-            ShellPanel::Notifications => "knave-shell-notifications",
+            ShellPanel::Notifications => knave_desktop_api::notifications::CENTER_LAYER_NAMESPACE,
         };
         let entry = self
             .shell_surfaces
@@ -341,11 +336,36 @@ impl Villain {
             .any(|entry| entry.mapped && entry.layer.namespace() == "knave-shell-overview")
     }
 
+    pub(crate) fn notification_banner_allowed(&self, output: &Output) -> bool {
+        let outputs: Vec<Output> = if let Some(layout) = &self.output_layout {
+            layout.outputs().to_vec()
+        } else {
+            self.space.outputs().cloned().collect()
+        };
+        let names: Vec<String> = outputs
+            .iter()
+            .filter(|candidate| !self.is_output_disabled_by_lid(candidate))
+            .map(Output::name)
+            .collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let focused = self
+            .output_for_workspace(self.active_workspace)
+            .map(Output::name);
+        let target = output.name();
+        self.config
+            .notifications
+            .resolve_banner_outputs(&refs, focused.as_deref(), self.outputs_mirrored())
+            .into_iter()
+            .any(|allowed| allowed == target)
+    }
+
     pub fn layer_surface_visible(&self, surface: &WlSurface) -> bool {
         let hidden = |entry: &ShellSurface| {
-            self.workspace_has_fullscreen(self.workspace_on_output(&entry.output))
-                && (entry.layer.layer() == Layer::Top
-                    || entry.layer.namespace() == "knave-shell-bar")
+            (entry.layer.namespace() == knave_desktop_api::notifications::BANNER_LAYER_NAMESPACE
+                && !self.notification_banner_allowed(&entry.output))
+                || (self.workspace_has_fullscreen(self.workspace_on_output(&entry.output))
+                    && (entry.layer.layer() == Layer::Top
+                        || entry.layer.namespace() == "knave-shell-bar"))
         };
 
         // Rendering and hit-testing call this while iterating a locked LayerMap.

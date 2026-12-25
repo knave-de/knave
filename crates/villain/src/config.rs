@@ -47,6 +47,7 @@ pub struct RuntimeConfig {
     pub appearance: knave_config::WindowAppearance,
     pub titlebar: knave_config::TitlebarConfig,
     pub output: knave_config::OutputConfig,
+    pub notifications: knave_config::notifications::NotificationConfig,
     pub(crate) theme_focused_shadows: Vec<knave_config::appearance::Shadow>,
     pub(crate) theme_focused_outline: Option<knave_config::appearance::EdgeColors>,
     pub(crate) decoration_palette: crate::appearance::palette::DecorationPalette,
@@ -255,6 +256,7 @@ impl RuntimeConfig {
             appearance,
             titlebar: compositor.titlebar,
             output: compositor.output.clone(),
+            notifications: document.config().notifications.clone(),
             theme_focused_shadows,
             theme_focused_outline,
             decoration_palette: crate::appearance::palette::DecorationPalette::load(

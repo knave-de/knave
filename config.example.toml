@@ -299,6 +299,24 @@ mode = "system" # system, dark, or light
 contrast = "standard" # standard or high
 chroma = "full-color" # full-color or monochrome for UI chrome
 
+[notifications]
+enabled = true
+history_limit = 200
+history_days = 7
+banner_timeout_ms = 6000
+max_banners = 3
+critical_in_dnd = false
+# Which monitor(s) show passive notification banners:
+# "primary" (default), "focused", "all", or "outputs" (uses `banner_outputs`).
+# Mirror mode always displays banners on the primary output.
+# Clicking a bar's bell icon opens the notification center on that bar's output.
+banner_monitor = "primary"
+# Output names or case-insensitive `*`/`?` wildcards when `banner_monitor = "outputs"`.
+# If no configured output is connected, banners fall back to the primary output.
+# banner_outputs = ["DP-1", "HDMI-A-1"]
+# Optional limit on how many monitors display passive banners simultaneously (1..=16).
+# max_banner_outputs = 1
+
 [updates]
 # An installed Knave checks for a newer release a few minutes after login and
 # every six hours, and notifies once per version. The channel (stable or

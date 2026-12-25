@@ -64,27 +64,42 @@ pub fn run(args: &[String]) -> Result<(), String> {
             };
             wallpapers.push(crate::wallpaper::spawn(&settings, output)?);
         }
+        let shared_notifications = roles
+            .contains(&HostRole::Notifications)
+            .then(crate::notifications::SharedNotifications::new);
         let surfaces: Vec<_> = roles
             .into_iter()
-            .filter_map(|role| {
-                Some(match role {
-                    HostRole::Bar => HostSurface::role(ShellRole::Bar, OutputTarget::Compositor),
-                    HostRole::BarSecondary => {
-                        HostSurface::role(ShellRole::Bar, OutputTarget::Secondary)
-                    }
-                    HostRole::BarOn(index) => {
-                        HostSurface::role(ShellRole::Bar, OutputTarget::Index(index))
-                    }
-                    HostRole::Overview => {
-                        crate::overview::host_surface(theme, settings.shell.pinned_apps.clone())
-                    }
-                    HostRole::QuickSettings => crate::quick_settings::host_surface(theme),
-                    HostRole::Notifications => crate::notifications::host_surface(theme),
-                    HostRole::PolkitAgent => crate::polkit::host_surface(theme),
-                    HostRole::Wallpaper
-                    | HostRole::WallpaperSecondary
-                    | HostRole::WallpaperOn(_) => return None,
-                })
+            .flat_map(|role| match role {
+                HostRole::Bar => vec![HostSurface::role(ShellRole::Bar, OutputTarget::Compositor)],
+                HostRole::BarSecondary => {
+                    vec![HostSurface::role(ShellRole::Bar, OutputTarget::Secondary)]
+                }
+                HostRole::BarOn(index) => {
+                    vec![HostSurface::role(
+                        ShellRole::Bar,
+                        OutputTarget::Index(index),
+                    )]
+                }
+                HostRole::Overview => {
+                    vec![crate::overview::host_surface(
+                        theme,
+                        settings.shell.pinned_apps.clone(),
+                    )]
+                }
+                HostRole::QuickSettings => vec![crate::quick_settings::host_surface(theme)],
+                HostRole::Notifications => {
+                    let shared = shared_notifications
+                        .clone()
+                        .expect("shared notification state created");
+                    vec![
+                        crate::notifications::center_surface(theme, std::rc::Rc::clone(&shared)),
+                        crate::notifications::banner_surfaces(theme, shared),
+                    ]
+                }
+                HostRole::PolkitAgent => vec![crate::polkit::host_surface(theme)],
+                HostRole::Wallpaper | HostRole::WallpaperSecondary | HostRole::WallpaperOn(_) => {
+                    Vec::new()
+                }
             })
             .collect();
         if surfaces.is_empty() {

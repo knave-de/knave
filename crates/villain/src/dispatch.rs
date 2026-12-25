@@ -305,6 +305,7 @@ impl Villain {
                 self.appearance_renderer.clear();
                 let timeout_changed = self.config.idle_lock_seconds != config.idle_lock_seconds;
                 let titlebar_changed = self.config.titlebar != config.titlebar;
+                let notifications_changed = self.config.notifications != config.notifications;
                 self.config = config;
                 if timeout_changed {
                     self.arm_idle();
@@ -320,6 +321,9 @@ impl Villain {
                     self.apply_output_config();
                 } else if !titlebar_changed && !mirror_changed {
                     self.relayout_active_workspace();
+                }
+                if notifications_changed {
+                    self.refresh_pointer(0);
                 }
                 self.request_repaint();
                 crate::session::prepare_environment(self);

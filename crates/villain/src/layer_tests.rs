@@ -643,3 +643,77 @@ fn layer_lifecycle_focus_and_workspace_independence() {
     }
     thread.join().unwrap();
 }
+
+#[test]
+fn notification_banner_policy_respects_mode_focus_caps_and_mirroring() {
+    use knave_config::notifications::BannerMonitor;
+
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut state = Villain::new(
+        &mut event_loop,
+        Display::new().unwrap(),
+        crate::config::RuntimeConfig::load().unwrap(),
+    );
+    let mut make_output = |name: &str, x: i32| {
+        let output = Output::new(
+            name.into(),
+            smithay::output::PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: smithay::output::Subpixel::Unknown,
+                make: "test".into(),
+                model: "test".into(),
+                serial_number: String::new(),
+            },
+        );
+        output.change_current_state(
+            Some(smithay::output::Mode {
+                size: (800, 600).into(),
+                refresh: 60_000,
+            }),
+            None,
+            None,
+            Some((x, 0).into()),
+        );
+        state.space.map_output(&output, (x, 0));
+        output
+    };
+    let primary = make_output("DP-1", 0);
+    let secondary = make_output("HDMI-A-1", 800);
+    state.output_layout = Some(crate::output_layout::OutputLayout::new(
+        primary.clone(),
+        secondary.clone(),
+    ));
+    state.active_workspace = 1; // secondary output focused
+
+    state.config.notifications.banner_monitor = BannerMonitor::Primary;
+    assert!(state.notification_banner_allowed(&primary));
+    assert!(!state.notification_banner_allowed(&secondary));
+
+    state.config.notifications.banner_monitor = BannerMonitor::Focused;
+    assert!(!state.notification_banner_allowed(&primary));
+    assert!(state.notification_banner_allowed(&secondary));
+
+    state.config.notifications.banner_monitor = BannerMonitor::All;
+    state.config.notifications.max_banner_outputs = None;
+    assert!(state.notification_banner_allowed(&primary));
+    assert!(state.notification_banner_allowed(&secondary));
+
+    state.config.notifications.max_banner_outputs = Some(1);
+    assert!(state.notification_banner_allowed(&primary));
+    assert!(!state.notification_banner_allowed(&secondary));
+
+    state.config.notifications.banner_monitor = BannerMonitor::Outputs;
+    state.config.notifications.banner_outputs = vec!["hdmi-*".into()];
+    state.config.notifications.max_banner_outputs = None;
+    assert!(!state.notification_banner_allowed(&primary));
+    assert!(state.notification_banner_allowed(&secondary));
+
+    // Mirror mode always constrains banners to the primary output.
+    state
+        .output_layout
+        .as_mut()
+        .unwrap()
+        .set_mirror(true, state.active_workspace);
+    assert!(state.notification_banner_allowed(&primary));
+    assert!(!state.notification_banner_allowed(&secondary));
+}
