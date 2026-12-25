@@ -37,7 +37,7 @@ struct CursorFrame {
 pub struct CursorState {
     image: CursorImageStatus,
     drag_icon: Option<(WlSurface, Point<i32, smithay::utils::Logical>)>,
-    split_override: bool,
+    split_override: Option<CursorIcon>,
     interaction_override: Option<CursorIcon>,
     screenshot_override: bool,
     image_since: Duration,
@@ -61,7 +61,7 @@ impl CursorState {
         Self {
             image: CursorImageStatus::default_named(),
             drag_icon: None,
-            split_override: false,
+            split_override: None,
             interaction_override: None,
             screenshot_override: false,
             image_since: Duration::ZERO,
@@ -134,8 +134,8 @@ impl CursorState {
     pub(crate) fn set_interaction_override(&mut self, icon: Option<CursorIcon>) {
         self.interaction_override = icon;
     }
-    pub fn set_split_override(&mut self, active: bool) {
-        self.split_override = active;
+    pub fn set_split_override(&mut self, icon: Option<CursorIcon>) {
+        self.split_override = icon;
     }
 
     pub fn set_screenshot_override(&mut self, active: bool) {
@@ -147,8 +147,8 @@ impl CursorState {
             CursorImageStatus::Named(CursorIcon::Crosshair)
         } else if let Some(icon) = self.interaction_override {
             CursorImageStatus::Named(icon)
-        } else if self.split_override {
-            CursorImageStatus::Named(CursorIcon::ColResize)
+        } else if let Some(icon) = self.split_override {
+            CursorImageStatus::Named(icon)
         } else {
             self.image.clone()
         }

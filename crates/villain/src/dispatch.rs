@@ -3,8 +3,8 @@
 use std::{fmt, io};
 
 use knave_desktop_api::{
-    DesktopCommand, OverviewWindowAction, ResizeEdge, ShellPanel, WindowId, WindowTarget,
-    WorkspaceId,
+    DesktopCommand, MasterPosition, OverviewWindowAction, ResizeEdge, ShellPanel, WindowId,
+    WindowTarget, WorkspaceId,
 };
 
 use crate::{state::Villain, workspace_navigation::Direction};
@@ -39,6 +39,10 @@ pub enum Dispatch {
     ReloadConfig,
     ResizeMaster(i16),
     ResetMaster,
+    SetMasterPosition(MasterPosition),
+    CycleMasterPosition(FocusCycleStep),
+    PromoteMaster,
+    ResetLayout,
     CloseFocused,
     MinimizeFocused,
     MaximizeFocused,
@@ -94,6 +98,12 @@ impl From<DesktopCommand> for Dispatch {
             DesktopCommand::FocusNextMonitor => Self::FocusNextMonitor,
             DesktopCommand::FocusPreviousMonitor => Self::FocusPreviousMonitor,
             DesktopCommand::ResizeMaster { delta } => Self::ResizeMaster(delta),
+            DesktopCommand::SetMasterPosition { position } => Self::SetMasterPosition(position),
+            DesktopCommand::CycleMasterPosition { direction } => {
+                Self::CycleMasterPosition(direction)
+            }
+            DesktopCommand::PromoteMaster => Self::PromoteMaster,
+            DesktopCommand::ResetLayout => Self::ResetLayout,
             DesktopCommand::ToggleOverview => Self::ToggleOverview,
             DesktopCommand::PreviousWorkspace => Self::PreviousWorkspace,
             DesktopCommand::NextWorkspace => Self::NextWorkspace,
@@ -329,6 +339,29 @@ impl Villain {
             }
             Dispatch::ResetMaster => {
                 self.resize_master(None);
+                Ok(())
+            }
+            Dispatch::SetMasterPosition(position) => {
+                self.set_master_position(match position {
+                    MasterPosition::Left => knave_config::MasterPosition::Left,
+                    MasterPosition::Right => knave_config::MasterPosition::Right,
+                    MasterPosition::Top => knave_config::MasterPosition::Top,
+                    MasterPosition::Bottom => knave_config::MasterPosition::Bottom,
+                });
+                Ok(())
+            }
+            Dispatch::CycleMasterPosition(direction) => {
+                let current = self.master_position(self.active_workspace);
+                let next = match direction {
+                    FocusCycleStep::Next => current.next(),
+                    FocusCycleStep::Previous => current.previous(),
+                };
+                self.set_master_position(next);
+                Ok(())
+            }
+            Dispatch::PromoteMaster => self.promote_master(),
+            Dispatch::ResetLayout => {
+                self.reset_layout();
                 Ok(())
             }
             Dispatch::CloseFocused => self
@@ -612,6 +645,20 @@ mod tests {
                 DesktopCommand::ResizeMaster { delta: -80 },
                 Dispatch::ResizeMaster(-80),
             ),
+            (
+                DesktopCommand::SetMasterPosition {
+                    position: MasterPosition::Bottom,
+                },
+                Dispatch::SetMasterPosition(MasterPosition::Bottom),
+            ),
+            (
+                DesktopCommand::CycleMasterPosition {
+                    direction: FocusCycleDirection::Previous,
+                },
+                Dispatch::CycleMasterPosition(FocusCycleDirection::Previous),
+            ),
+            (DesktopCommand::PromoteMaster, Dispatch::PromoteMaster),
+            (DesktopCommand::ResetLayout, Dispatch::ResetLayout),
             (DesktopCommand::ToggleOverview, Dispatch::ToggleOverview),
             (
                 DesktopCommand::PreviousWorkspace,

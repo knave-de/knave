@@ -5,8 +5,17 @@
 modkey = "Alt"
 # Logical-to-buffer output scale, rounded by Wayland to 1/120ths (1..4).
 scale = 1.0
-# Initial master width in percent; stack receives the remainder (10..90).
+# Master-and-stack tiling defaults.
+# Live-reloadable via `knave reload`.
+[compositor.layout]
+# Initial master size in percent; stack receives the remainder (10..90).
 master_percent = 50
+# Side occupied by the master window: "left", "right", "top", or "bottom".
+# Stack windows run vertically for left/right and horizontally for top/bottom.
+master_position = "left"
+# Where new tiled windows are inserted in layout order:
+# "master", "stack_start", "stack_end", "before_focused", or "after_focused".
+new_window = "stack_end"
 # Order focus-switching shortcuts cycle a workspace's windows in:
 # "layout" walks master then stack top to bottom, "mru" walks
 # most-recently-focused windows first.

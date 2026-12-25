@@ -4,6 +4,7 @@ use crate::{
     focus::KeyboardFocus,
     state::Villain,
 };
+use knave_config::{MasterPosition, NewWindowPlacement};
 use knave_desktop_api::{
     WindowId, WindowSummary as WindowInfo, WorkspaceId, WorkspaceSummary as WorkspaceInfo,
 };
@@ -35,6 +36,7 @@ pub struct Workspace {
     fullscreen: Option<WindowId>,
     maximized: Option<WindowId>,
     master_ratio: Option<u16>,
+    master_position: Option<MasterPosition>,
 }
 
 struct WorkspaceWindow {
@@ -66,6 +68,8 @@ fn master_stack_layout(
     output: Size<i32, smithay::utils::Logical>,
     window_count: usize,
     ratio: u16,
+    position: MasterPosition,
+    stack_weights: &[u32],
 ) -> Vec<(
     Point<i32, smithay::utils::Logical>,
     Size<i32, smithay::utils::Logical>,
@@ -74,28 +78,99 @@ fn master_stack_layout(
         0 => Vec::new(),
         1 => vec![((0, 0).into(), output)],
         _ => {
-            let master_width = master_width(output.w, ratio);
-            let stack_width = output.w - master_width;
-            let stack_count = window_count as i32 - 1;
-            let stack_height = output.h / stack_count;
+            let stack_count = window_count - 1;
+            let equal_weights;
+            let weights = if stack_weights.len() == stack_count {
+                stack_weights
+            } else {
+                equal_weights = vec![10000; stack_count];
+                &equal_weights
+            };
             let mut result = Vec::with_capacity(window_count);
-            result.push(((0, 0).into(), (master_width, output.h).into()));
-            for index in 0..stack_count {
-                let y = index * stack_height;
-                let height = if index + 1 == stack_count {
-                    output.h - y
-                } else {
-                    stack_height
+            if position.is_horizontal_split() {
+                let master_w = master_size(output.w, ratio);
+                let stack_w = output.w - master_w;
+                let (master_x, stack_x) = match position {
+                    MasterPosition::Left => (0, master_w),
+                    MasterPosition::Right => (stack_w, 0),
+                    _ => unreachable!(),
                 };
-                result.push(((master_width, y).into(), (stack_width, height).into()));
+                result.push(((master_x, 0).into(), (master_w, output.h).into()));
+                let mut y = 0;
+                for height in weighted_heights(output.h, weights) {
+                    result.push(((stack_x, y).into(), (stack_w, height).into()));
+                    y += height;
+                }
+            } else {
+                let master_h = master_size(output.h, ratio);
+                let stack_h = output.h - master_h;
+                let (master_y, stack_y) = match position {
+                    MasterPosition::Top => (0, master_h),
+                    MasterPosition::Bottom => (stack_h, 0),
+                    _ => unreachable!(),
+                };
+                result.push(((0, master_y).into(), (output.w, master_h).into()));
+                let mut x = 0;
+                for width in weighted_heights(output.w, weights) {
+                    result.push(((x, stack_y).into(), (width, stack_h).into()));
+                    x += width;
+                }
             }
             result
         }
     }
 }
 
-pub(crate) fn master_width(width: i32, ratio: u16) -> i32 {
-    ((i64::from(width) * i64::from(ratio.clamp(1000, 9000))) / 10000) as i32
+pub(crate) fn master_size(extent: i32, ratio: u16) -> i32 {
+    ((i64::from(extent) * i64::from(ratio.clamp(1000, 9000))) / 10000) as i32
+}
+
+pub(crate) fn master_split_boundary(area: Geometry, ratio: u16, position: MasterPosition) -> i32 {
+    match position {
+        MasterPosition::Left => area.loc.x + master_size(area.size.w, ratio),
+        MasterPosition::Right => area.loc.x + (area.size.w - master_size(area.size.w, ratio)),
+        MasterPosition::Top => area.loc.y + master_size(area.size.h, ratio),
+        MasterPosition::Bottom => area.loc.y + (area.size.h - master_size(area.size.h, ratio)),
+    }
+}
+
+fn insertion_index(
+    workspace: &Workspace,
+    policy: NewWindowPlacement,
+    focused_id: Option<WindowId>,
+) -> usize {
+    let tiled_positions: Vec<(usize, WindowId)> = workspace
+        .windows
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            !entry.minimized && !workspace.hidden_by_parent(entry) && entry.floating.is_none()
+        })
+        .map(|(pos, entry)| (pos, entry.id))
+        .collect();
+    match policy {
+        NewWindowPlacement::StackEnd => workspace.windows.len(),
+        NewWindowPlacement::Master => tiled_positions
+            .first()
+            .map_or(workspace.windows.len(), |(pos, _)| *pos),
+        NewWindowPlacement::StackStart => tiled_positions
+            .first()
+            .map_or(workspace.windows.len(), |(pos, _)| pos + 1),
+        NewWindowPlacement::BeforeFocused => focused_id
+            .and_then(|id| {
+                tiled_positions
+                    .iter()
+                    .find(|(_, candidate)| *candidate == id)
+            })
+            .map_or(workspace.windows.len(), |(pos, _)| *pos),
+        NewWindowPlacement::AfterFocused => focused_id
+            .and_then(|id| {
+                tiled_positions
+                    .iter()
+                    .find(|(_, candidate)| *candidate == id)
+            })
+            .map_or(workspace.windows.len(), |(pos, _)| pos + 1),
+    }
 }
 
 fn center_of(rect: &Rectangle<i32, smithay::utils::Logical>) -> (f64, f64) {
@@ -136,6 +211,7 @@ fn nearest_center_in_direction(
 pub(crate) struct SplitContext {
     pub workspace: usize,
     pub area: Geometry,
+    pub position: MasterPosition,
     windows: Vec<WindowId>,
 }
 
@@ -382,7 +458,69 @@ impl Villain {
     pub(crate) fn master_ratio(&self, index: usize) -> u16 {
         self.workspaces[index]
             .master_ratio
-            .unwrap_or(u16::from(self.config.master_percent) * 100)
+            .unwrap_or(u16::from(self.config.layout.master_percent) * 100)
+    }
+    pub(crate) fn master_position(&self, index: usize) -> MasterPosition {
+        self.workspaces[index]
+            .master_position
+            .unwrap_or(self.config.layout.master_position)
+    }
+    pub(crate) fn set_master_position(&mut self, position: MasterPosition) {
+        let before = self.master_position(self.active_workspace);
+        self.workspaces[self.active_workspace].master_position = Some(position);
+        if position != before {
+            self.desktop_state_dirty = true;
+            self.relayout_active_workspace();
+        }
+    }
+    pub(crate) fn promote_master(&mut self) -> Result<(), crate::dispatch::DispatchError> {
+        use crate::dispatch::DispatchError;
+        let focused = self
+            .focused_window()
+            .ok_or(DispatchError::NoFocusedWindow)?;
+        let index = self.active_workspace;
+        let placements = self.workspace_layout(index);
+        let Some((_, _, fullscreen, maximized, tiled, visible)) =
+            placements.iter().find(|entry| entry.0 == focused)
+        else {
+            return Err(DispatchError::NoFocusedWindow);
+        };
+        if !*tiled || *fullscreen || *maximized || !*visible {
+            return Err(DispatchError::Interaction("focused window is not tiled"));
+        }
+        let tiled_windows: Vec<_> = self.workspaces[index]
+            .windows
+            .iter()
+            .filter(|entry| {
+                !entry.minimized
+                    && !self.workspaces[index].hidden_by_parent(entry)
+                    && entry.floating.is_none()
+            })
+            .map(|entry| entry.window.clone())
+            .collect();
+        if tiled_windows.len() < 2 {
+            return Ok(());
+        }
+        let master = &tiled_windows[0];
+        let partner = if focused == *master {
+            &tiled_windows[1]
+        } else {
+            master
+        };
+        self.swap_tiles(&focused, partner);
+        self.relayout_active_workspace();
+        Ok(())
+    }
+    pub(crate) fn reset_layout(&mut self) {
+        let index = self.active_workspace;
+        let workspace = &mut self.workspaces[index];
+        workspace.master_ratio = None;
+        workspace.master_position = None;
+        for entry in &mut workspace.windows {
+            entry.stack_weight = 10000;
+        }
+        self.desktop_state_dirty = true;
+        self.relayout_active_workspace();
     }
 
     pub(crate) fn split_context(&self) -> Option<SplitContext> {
@@ -391,7 +529,13 @@ impl Villain {
         } else {
             self.usable_area()
         };
-        if area.size.w < 10 || area.size.h < 1 {
+        let position = self.master_position(self.active_workspace);
+        let too_small = if position.is_horizontal_split() {
+            area.size.w < 10 || area.size.h < 1
+        } else {
+            area.size.h < 10 || area.size.w < 1
+        };
+        if too_small {
             return None;
         }
         let workspace = &self.workspaces[self.active_workspace];
@@ -417,6 +561,7 @@ impl Villain {
         (windows.len() >= 2).then_some(SplitContext {
             workspace: self.active_workspace,
             area,
+            position,
             windows,
         })
     }
@@ -435,8 +580,15 @@ impl Villain {
         } else {
             self.usable_area()
         };
-        let x = area.loc.x + master_width(area.size.w, self.master_ratio(self.active_workspace));
-        if (self.pointer_location.x - f64::from(x)).abs() > 5.0
+        let position = self.master_position(self.active_workspace);
+        let boundary =
+            master_split_boundary(area, self.master_ratio(self.active_workspace), position);
+        let coord = if position.is_horizontal_split() {
+            self.pointer_location.x
+        } else {
+            self.pointer_location.y
+        };
+        if (coord - f64::from(boundary)).abs() > 5.0
             || !area.to_f64().contains(self.pointer_location)
         {
             return None;
@@ -711,14 +863,13 @@ impl Villain {
             .skip(1)
             .map(|entry| entry.stack_weight)
             .collect();
-        let mut layout = master_stack_layout(area.size, count, self.master_ratio(index));
-        let heights = weighted_heights(area.size.h, &weights);
-        let mut y = 0;
-        for (tile, height) in layout.iter_mut().skip(1).zip(heights) {
-            tile.0.y = y;
-            tile.1.h = height;
-            y += height;
-        }
+        let layout = master_stack_layout(
+            area.size,
+            count,
+            self.master_ratio(index),
+            self.master_position(index),
+            &weights,
+        );
         let mut tiles = layout.into_iter();
         let mut result = Vec::new();
         for entry in &workspace.windows {
@@ -1289,24 +1440,43 @@ impl Villain {
         self.desktop_state_dirty = true;
         let id = WindowId(self.next_window_id);
         self.next_window_id += 1;
-        self.workspaces[index].windows.push(WorkspaceWindow {
-            committed_size: None,
-            pid,
-            id,
-            stacking_order: id.0,
-            window: window.clone(),
-            minimized: false,
-            initial_focus_pending: true,
-            parent: None,
-            floating: None,
-            stack_weight: 10000,
-            floating_override: None,
-            stay_on_top: false,
-            center_override: None,
-            initial_rules_applied: false,
-            saved_floating: None,
-            compositor_titlebar: has_compositor_titlebar(&window, self.config.titlebar.enabled),
-        });
+        let focused_id = if index == self.active_workspace {
+            self.focused_window().and_then(|focused| {
+                self.workspaces[index]
+                    .windows
+                    .iter()
+                    .find(|entry| entry.window == focused)
+                    .map(|entry| entry.id)
+            })
+        } else {
+            self.workspaces[index].focus_history.last().copied()
+        };
+        let insert_at = insertion_index(
+            &self.workspaces[index],
+            self.config.layout.new_window,
+            focused_id,
+        );
+        self.workspaces[index].windows.insert(
+            insert_at,
+            WorkspaceWindow {
+                committed_size: None,
+                pid,
+                id,
+                stacking_order: id.0,
+                window: window.clone(),
+                minimized: false,
+                initial_focus_pending: true,
+                parent: None,
+                floating: None,
+                stack_weight: 10000,
+                floating_override: None,
+                stay_on_top: false,
+                center_override: None,
+                initial_rules_applied: false,
+                saved_floating: None,
+                compositor_titlebar: has_compositor_titlebar(&window, self.config.titlebar.enabled),
+            },
+        );
         self.trim_dynamic_workspaces();
         self.refresh_window_hints(&window);
         tracing::info!(window = id.0, workspace = index + 1, "window opened");
@@ -2984,7 +3154,17 @@ impl Villain {
         if std::mem::take(&mut self.interaction_cleanup_pending) {
             self.release_pointer_buttons();
         }
-        let split_cursor = self.split_drag_active || self.split_under_pointer().is_some();
+        let split_cursor =
+            (self.split_drag_active || self.split_under_pointer().is_some()).then(|| {
+                if self
+                    .master_position(self.active_workspace)
+                    .is_horizontal_split()
+                {
+                    smithay::input::pointer::CursorIcon::ColResize
+                } else {
+                    smithay::input::pointer::CursorIcon::RowResize
+                }
+            });
         self.cursor.set_split_override(split_cursor);
         self.update_interaction_cursor();
     }
@@ -3080,20 +3260,20 @@ mod tests {
     #[test]
     fn master_stack_layouts_zero_to_three_windows() {
         let output = (800, 600).into();
-        assert!(master_stack_layout(output, 0, 5000).is_empty());
+        assert!(master_stack_layout(output, 0, 5000, MasterPosition::Left, &[]).is_empty());
         assert_eq!(
-            master_stack_layout(output, 1, 5000),
+            master_stack_layout(output, 1, 5000, MasterPosition::Left, &[]),
             vec![((0, 0).into(), (800, 600).into())]
         );
         assert_eq!(
-            master_stack_layout(output, 2, 5000),
+            master_stack_layout(output, 2, 5000, MasterPosition::Left, &[]),
             vec![
                 ((0, 0).into(), (400, 600).into()),
                 ((400, 0).into(), (400, 600).into()),
             ]
         );
         assert_eq!(
-            master_stack_layout(output, 3, 5000),
+            master_stack_layout(output, 3, 5000, MasterPosition::Left, &[]),
             vec![
                 ((0, 0).into(), (400, 600).into()),
                 ((400, 0).into(), (400, 300).into()),
@@ -3103,24 +3283,69 @@ mod tests {
     }
 
     #[test]
+    fn master_stack_layouts_support_all_four_positions() {
+        let output = (800, 600).into();
+        assert_eq!(
+            master_stack_layout(output, 3, 5000, MasterPosition::Right, &[]),
+            vec![
+                ((400, 0).into(), (400, 600).into()),
+                ((0, 0).into(), (400, 300).into()),
+                ((0, 300).into(), (400, 300).into()),
+            ]
+        );
+        assert_eq!(
+            master_stack_layout(output, 3, 5000, MasterPosition::Top, &[]),
+            vec![
+                ((0, 0).into(), (800, 300).into()),
+                ((0, 300).into(), (400, 300).into()),
+                ((400, 300).into(), (400, 300).into()),
+            ]
+        );
+        assert_eq!(
+            master_stack_layout(output, 3, 5000, MasterPosition::Bottom, &[]),
+            vec![
+                ((0, 300).into(), (800, 300).into()),
+                ((0, 0).into(), (400, 300).into()),
+                ((400, 0).into(), (400, 300).into()),
+            ]
+        );
+    }
+
+    #[test]
     fn ratios_preserve_coverage_and_single_window_ignores_split() {
         for width in [10, 801, 1920] {
             for ratio in [1000, 3333, 6000, 9000] {
-                let layout = master_stack_layout((width, 601).into(), 4, ratio);
-                assert_eq!(layout[0].1.w + layout[1].1.w, width);
-                assert_eq!(layout[1].0.x, layout[0].1.w);
-                assert_eq!(layout[1..].iter().map(|(_, size)| size.h).sum::<i32>(), 601);
-                assert_eq!(
-                    master_stack_layout((width, 601).into(), 1, ratio)[0].1.w,
-                    width
-                );
+                for position in [
+                    MasterPosition::Left,
+                    MasterPosition::Right,
+                    MasterPosition::Top,
+                    MasterPosition::Bottom,
+                ] {
+                    let layout = master_stack_layout((width, 601).into(), 4, ratio, position, &[]);
+                    if position.is_horizontal_split() {
+                        assert_eq!(layout[0].1.w + layout[1].1.w, width);
+                        assert_eq!(layout[1..].iter().map(|(_, size)| size.h).sum::<i32>(), 601);
+                    } else {
+                        assert_eq!(layout[0].1.h + layout[1].1.h, 601);
+                        assert_eq!(
+                            layout[1..].iter().map(|(_, size)| size.w).sum::<i32>(),
+                            width
+                        );
+                    }
+                    assert_eq!(
+                        master_stack_layout((width, 601).into(), 1, ratio, position, &[])[0]
+                            .1
+                            .w,
+                        width
+                    );
+                }
             }
         }
     }
 
     #[test]
     fn stack_absorbs_integer_remainders() {
-        let layout = master_stack_layout((801, 601).into(), 4, 5000);
+        let layout = master_stack_layout((801, 601).into(), 4, 5000, MasterPosition::Left, &[]);
         assert_eq!(layout[0], ((0, 0).into(), (400, 601).into()));
         assert_eq!(layout[3], ((400, 400).into(), (401, 201).into()));
     }
@@ -3220,7 +3445,16 @@ mod tests {
 #[path = "window_tests.rs"]
 mod request_tests;
 
-pub(crate) fn stack_slot_heights(state: &Villain, weights: &[(WindowId, u32)]) -> Vec<i32> {
-    let height = state.split_context().map(|c| c.area.size.h).unwrap_or(1);
-    weighted_heights(height, &weights.iter().map(|(_, w)| *w).collect::<Vec<_>>())
+pub(crate) fn stack_slot_sizes(state: &Villain, weights: &[(WindowId, u32)]) -> Vec<i32> {
+    let extent = state
+        .split_context()
+        .map(|c| {
+            if c.position.is_horizontal_split() {
+                c.area.size.h
+            } else {
+                c.area.size.w
+            }
+        })
+        .unwrap_or(1);
+    weighted_heights(extent, &weights.iter().map(|(_, w)| *w).collect::<Vec<_>>())
 }

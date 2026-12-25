@@ -1,6 +1,6 @@
 use std::io::{self, Write};
 
-use knave_desktop_api::{CardinalDirection, ClientError, FocusCycleDirection};
+use knave_desktop_api::{CardinalDirection, ClientError, FocusCycleDirection, MasterPosition};
 use knave_desktop_api::{
     DesktopClient, DesktopCommand, DesktopQuery, DesktopRequest, DesktopResponse,
     DesktopSubscription, ResizeEdge, WindowId, WindowTarget, WorkspaceId,
@@ -27,11 +27,15 @@ fn usage() -> &'static str {
   knave dispatch focus-next-monitor
   knave dispatch focus-previous-monitor
   knave dispatch resize-master <delta>
+  knave dispatch set-master-position <left|right|top|bottom>
+  knave dispatch cycle-master-position [next|previous]
+  knave dispatch promote-master
   knave dispatch toggle-overview
   knave dispatch previous-workspace
   knave dispatch next-workspace
   knave dispatch last-workspace
   knave dispatch reset-master
+  knave dispatch reset-layout
   knave dispatch focus-next
   knave dispatch focus-previous
   knave dispatch focus-left
@@ -193,9 +197,37 @@ fn parse_request(mut args: impl Iterator<Item = String>) -> Result<DesktopReques
                 ensure_no_args(&mut args, "dispatch last-workspace")?;
                 Ok(DesktopRequest::Dispatch(DesktopCommand::LastWorkspace))
             }
+            Some("set-master-position") => {
+                let position: MasterPosition = args
+                    .next()
+                    .ok_or("missing master position (left, right, top, or bottom)")?
+                    .parse()?;
+                ensure_no_args(&mut args, "dispatch set-master-position")?;
+                Ok(DesktopRequest::Dispatch(
+                    DesktopCommand::SetMasterPosition { position },
+                ))
+            }
+            Some("cycle-master-position") => {
+                let direction = match args.next() {
+                    Some(value) => value.parse()?,
+                    None => FocusCycleDirection::Next,
+                };
+                ensure_no_args(&mut args, "dispatch cycle-master-position")?;
+                Ok(DesktopRequest::Dispatch(
+                    DesktopCommand::CycleMasterPosition { direction },
+                ))
+            }
+            Some("promote-master") => {
+                ensure_no_args(&mut args, "dispatch promote-master")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::PromoteMaster))
+            }
             Some("reset-master") => {
                 ensure_no_args(&mut args, "dispatch reset-master")?;
                 Ok(DesktopRequest::Dispatch(DesktopCommand::ResetMaster))
+            }
+            Some("reset-layout") => {
+                ensure_no_args(&mut args, "dispatch reset-layout")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::ResetLayout))
             }
             Some("focus-next") => {
                 ensure_no_args(&mut args, "dispatch focus-next")?;
@@ -599,6 +631,44 @@ mod tests {
             ),
             ("last-workspace", DesktopCommand::LastWorkspace),
             ("reset-master", DesktopCommand::ResetMaster),
+            ("reset-layout", DesktopCommand::ResetLayout),
+            ("promote-master", DesktopCommand::PromoteMaster),
+            (
+                "set-master-position left",
+                DesktopCommand::SetMasterPosition {
+                    position: MasterPosition::Left,
+                },
+            ),
+            (
+                "set-master-position right",
+                DesktopCommand::SetMasterPosition {
+                    position: MasterPosition::Right,
+                },
+            ),
+            (
+                "set-master-position top",
+                DesktopCommand::SetMasterPosition {
+                    position: MasterPosition::Top,
+                },
+            ),
+            (
+                "set-master-position bottom",
+                DesktopCommand::SetMasterPosition {
+                    position: MasterPosition::Bottom,
+                },
+            ),
+            (
+                "cycle-master-position next",
+                DesktopCommand::CycleMasterPosition {
+                    direction: FocusCycleDirection::Next,
+                },
+            ),
+            (
+                "cycle-master-position previous",
+                DesktopCommand::CycleMasterPosition {
+                    direction: FocusCycleDirection::Previous,
+                },
+            ),
             (
                 "focus-next",
                 DesktopCommand::FocusCycle {
@@ -663,6 +733,12 @@ mod tests {
             assert_eq!(parse(line).unwrap(), DesktopRequest::Dispatch(command));
             assert!(parse(&format!("{line} extra")).is_err());
         }
+        assert_eq!(
+            parse("cycle-master-position").unwrap(),
+            DesktopRequest::Dispatch(DesktopCommand::CycleMasterPosition {
+                direction: FocusCycleDirection::Next,
+            })
+        );
         for line in [
             "screenshot bad save",
             "screenshot region bad",
@@ -674,6 +750,9 @@ mod tests {
             "resize-master 81",
             "resize-master -81",
             "resize-master abc",
+            "set-master-position",
+            "set-master-position center",
+            "cycle-master-position sideways",
         ] {
             assert!(parse(line).is_err());
         }

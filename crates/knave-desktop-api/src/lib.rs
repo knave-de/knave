@@ -270,6 +270,27 @@ impl std::str::FromStr for FocusCycleDirection {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
+pub enum MasterPosition {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+impl std::str::FromStr for MasterPosition {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, String> {
+        match value {
+            "left" => Ok(Self::Left),
+            "right" => Ok(Self::Right),
+            "top" => Ok(Self::Top),
+            "bottom" => Ok(Self::Bottom),
+            _ => Err(format!("expected left, right, top, or bottom, got {value}")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CardinalDirection {
     Left,
     Right,
@@ -315,6 +336,14 @@ pub enum DesktopCommand {
     ResizeMaster {
         delta: i16,
     },
+    SetMasterPosition {
+        position: MasterPosition,
+    },
+    CycleMasterPosition {
+        direction: FocusCycleDirection,
+    },
+    PromoteMaster,
+    ResetLayout,
     ToggleOverview,
     PreviousWorkspace,
     NextWorkspace,
@@ -808,6 +837,17 @@ mod tests {
             DesktopCommand::FocusNextMonitor,
             DesktopCommand::FocusPreviousMonitor,
             DesktopCommand::ResizeMaster { delta: -80 },
+            DesktopCommand::SetMasterPosition {
+                position: MasterPosition::Top,
+            },
+            DesktopCommand::CycleMasterPosition {
+                direction: FocusCycleDirection::Next,
+            },
+            DesktopCommand::CycleMasterPosition {
+                direction: FocusCycleDirection::Previous,
+            },
+            DesktopCommand::PromoteMaster,
+            DesktopCommand::ResetLayout,
             DesktopCommand::ToggleOverview,
             DesktopCommand::PreviousWorkspace,
             DesktopCommand::NextWorkspace,

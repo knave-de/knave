@@ -61,12 +61,16 @@ If multiple sessions are live, set `WAYLAND_DISPLAY` or `KNAVE_SOCKET` to select
 | `knave dispatch move-to-previous-monitor` | Move the focused window to the previous enabled monitor and follow focus. |
 | `knave dispatch focus-next-monitor` | Focus the next enabled monitor and move the cursor onto it. |
 | `knave dispatch focus-previous-monitor` | Focus the previous enabled monitor and move the cursor onto it. |
-| `knave dispatch resize-master <delta>` | Adjust the master width by -80 to -1 or 1 to 80 percentage points. |
+| `knave dispatch resize-master <delta>` | Adjust the master size by -80 to -1 or 1 to 80 percentage points (positive always grows the master). |
+| `knave dispatch set-master-position <left\|right\|top\|bottom>` | Set the active workspace's master window position. |
+| `knave dispatch cycle-master-position [next\|previous]` | Cycle the active workspace's master window position clockwise (or counter-clockwise). |
+| `knave dispatch promote-master` | Swap the focused tiled window with master (or with the first stack window when master is focused). |
 | `knave dispatch toggle-overview` | Toggle Overview. |
 | `knave dispatch previous-workspace` | Visit the previous workspace. |
 | `knave dispatch next-workspace` | Visit the next workspace. |
 | `knave dispatch last-workspace` | Return to the last active workspace. |
-| `knave dispatch reset-master` | Reset the master width. |
+| `knave dispatch reset-master` | Reset the active workspace's master ratio to the configured default. |
+| `knave dispatch reset-layout` | Reset the active workspace's master ratio, master position, and stack weights to defaults. |
 | `knave dispatch focus-next` | Cycle focus forward. |
 | `knave dispatch focus-previous` | Cycle focus backward. |
 | `knave dispatch focus-left` | Move focus left. |

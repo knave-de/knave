@@ -260,6 +260,7 @@ impl KeybindRegistry {
             spec("MOD+CTRL+LEFT", "resize-master", &["-5"]),
             spec("MOD+CTRL+RIGHT", "resize-master", &["5"]),
             spec("MOD+CTRL+R", "reset-master", &[]),
+            spec("MOD+SHIFT+RETURN", "promote-master", &[]),
             spec("XF86AudioPlay", "exec", &["playerctl", "play-pause"]),
             spec("XF86AudioPause", "exec", &["playerctl", "pause"]),
             spec("XF86AudioNext", "exec", &["playerctl", "next"]),
@@ -710,6 +711,20 @@ fn parse_dispatch(spec: &BindSpec) -> Result<Dispatch, String> {
         "resize-master" => Err("resize-master requires exactly one argument".into()),
         "reset-master" if spec.args.is_empty() => Ok(Dispatch::ResetMaster),
         "reset-master" => Err("reset-master does not accept arguments".into()),
+        "reset-layout" if spec.args.is_empty() => Ok(Dispatch::ResetLayout),
+        "reset-layout" => Err("reset-layout does not accept arguments".into()),
+        "promote-master" if spec.args.is_empty() => Ok(Dispatch::PromoteMaster),
+        "promote-master" => Err("promote-master does not accept arguments".into()),
+        "set-master-position" if spec.args.len() == 1 => {
+            let position = spec.args[0].parse()?;
+            Ok(Dispatch::SetMasterPosition(position))
+        }
+        "set-master-position" => Err("set-master-position requires exactly one argument".into()),
+        "cycle-master-position" => match spec.args.as_slice() {
+            [] => Ok(Dispatch::CycleMasterPosition(FocusCycleStep::Next)),
+            [value] => Ok(Dispatch::CycleMasterPosition(value.parse()?)),
+            _ => Err("cycle-master-position accepts at most one argument".into()),
+        },
         "toggle-floating" if spec.args.is_empty() => Ok(Dispatch::ToggleFloatingFocused),
         "close" if spec.args.is_empty() => Ok(Dispatch::CloseFocused),
         "maximize" if spec.args.is_empty() => Ok(Dispatch::MaximizeFocused),
@@ -1283,6 +1298,28 @@ mod tests {
             parse_dispatch(&spec("MOD+R", "reset-master", &[])).unwrap(),
             Dispatch::ResetMaster
         );
+        assert_eq!(
+            parse_dispatch(&spec("MOD+R", "reset-layout", &[])).unwrap(),
+            Dispatch::ResetLayout
+        );
+        assert_eq!(
+            parse_dispatch(&spec("MOD+SHIFT+RETURN", "promote-master", &[])).unwrap(),
+            Dispatch::PromoteMaster
+        );
+        assert_eq!(
+            parse_dispatch(&spec("MOD+T", "set-master-position", &["top"])).unwrap(),
+            Dispatch::SetMasterPosition(knave_desktop_api::MasterPosition::Top)
+        );
+        assert_eq!(
+            parse_dispatch(&spec("MOD+C", "cycle-master-position", &[])).unwrap(),
+            Dispatch::CycleMasterPosition(FocusCycleStep::Next)
+        );
+        assert_eq!(
+            parse_dispatch(&spec("MOD+C", "cycle-master-position", &["previous"])).unwrap(),
+            Dispatch::CycleMasterPosition(FocusCycleStep::Previous)
+        );
+        assert!(parse_dispatch(&spec("MOD+T", "set-master-position", &["center"])).is_err());
+        assert!(parse_dispatch(&spec("MOD+C", "cycle-master-position", &["invalid"])).is_err());
         assert_eq!(
             parse_dispatch(&spec("MOD+H", "resize-master", &["-2"])).unwrap(),
             Dispatch::ResizeMaster(-2)

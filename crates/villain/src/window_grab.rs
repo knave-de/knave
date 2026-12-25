@@ -347,14 +347,17 @@ impl Villain {
         let context = self.split_context().ok_or(DispatchError::Interaction(
             "there is no tiled split to resize",
         ))?;
-        let offset = self.pointer_location.x
-            - f64::from(
-                context.area.loc.x
-                    + crate::workspaces::master_width(
-                        context.area.size.w,
-                        self.master_ratio(self.active_workspace),
-                    ),
-            );
+        let boundary = crate::workspaces::master_split_boundary(
+            context.area,
+            self.master_ratio(self.active_workspace),
+            context.position,
+        );
+        let coord = if context.position.is_horizontal_split() {
+            self.pointer_location.x
+        } else {
+            self.pointer_location.y
+        };
+        let offset = coord - f64::from(boundary);
         Ok(Operation::Master {
             context,
             initial: self.master_override(),
@@ -559,17 +562,43 @@ impl Villain {
                     edges: Some(edges), ..
                 } => edges.cursor(),
                 Operation::Floating { .. } | Operation::Tile { .. } => CursorIcon::Grabbing,
-                Operation::Master { .. } => CursorIcon::ColResize,
-                Operation::Stack { .. } => CursorIcon::RowResize,
+                Operation::Master { context, .. } => {
+                    if context.position.is_horizontal_split() {
+                        CursorIcon::ColResize
+                    } else {
+                        CursorIcon::RowResize
+                    }
+                }
+                Operation::Stack { context, .. } => {
+                    if context.position.is_horizontal_split() {
+                        CursorIcon::RowResize
+                    } else {
+                        CursorIcon::ColResize
+                    }
+                }
             })
         } else if self.can_start_interaction() {
+            let position = self.master_position(self.active_workspace);
             self.floating_edge_under_pointer()
                 .map(|(_, edges)| edges.cursor())
                 .or_else(|| {
-                    self.stack_divider_under_pointer()
-                        .map(|_| CursorIcon::RowResize)
+                    self.stack_divider_under_pointer().map(|_| {
+                        if position.is_horizontal_split() {
+                            CursorIcon::RowResize
+                        } else {
+                            CursorIcon::ColResize
+                        }
+                    })
                 })
-                .or_else(|| self.split_under_pointer().map(|_| CursorIcon::ColResize))
+                .or_else(|| {
+                    self.split_under_pointer().map(|_| {
+                        if position.is_horizontal_split() {
+                            CursorIcon::ColResize
+                        } else {
+                            CursorIcon::RowResize
+                        }
+                    })
+                })
         } else {
             None
         };
@@ -649,8 +678,27 @@ impl Villain {
                     self.cancel_window_interaction();
                     return;
                 }
-                let width = location.x - *offset - f64::from(context.area.loc.x);
-                let ratio = (width * 10000.0 / f64::from(context.area.size.w))
+                let (size, extent) = match context.position {
+                    knave_config::MasterPosition::Left => (
+                        location.x - *offset - f64::from(context.area.loc.x),
+                        context.area.size.w,
+                    ),
+                    knave_config::MasterPosition::Right => (
+                        f64::from(context.area.loc.x + context.area.size.w)
+                            - (location.x - *offset),
+                        context.area.size.w,
+                    ),
+                    knave_config::MasterPosition::Top => (
+                        location.y - *offset - f64::from(context.area.loc.y),
+                        context.area.size.h,
+                    ),
+                    knave_config::MasterPosition::Bottom => (
+                        f64::from(context.area.loc.y + context.area.size.h)
+                            - (location.y - *offset),
+                        context.area.size.h,
+                    ),
+                };
+                let ratio = (size * 10000.0 / f64::from(extent))
                     .round()
                     .clamp(1000.0, 9000.0) as u16;
                 self.apply_master_ratio(Some(ratio));
@@ -667,12 +715,17 @@ impl Villain {
                     self.cancel_window_interaction();
                     return;
                 }
-                let total_height = *upper + *lower;
-                let minimum = 64.min(total_height / 2).max(1);
-                let height = (*upper + drag.delta.y).clamp(minimum, total_height - minimum);
+                let total_size = *upper + *lower;
+                let minimum = 64.min(total_size / 2).max(1);
+                let delta = if context.position.is_horizontal_split() {
+                    drag.delta.y
+                } else {
+                    drag.delta.x
+                };
+                let size = (*upper + delta).clamp(minimum, total_size - minimum);
                 let mut next = weights.clone();
                 let total_weight = u64::from(weights[*pair].1) + u64::from(weights[*pair + 1].1);
-                let first = (total_weight * height as u64 / total_height as u64)
+                let first = (total_weight * size as u64 / total_size as u64)
                     .clamp(1, total_weight - 1) as u32;
                 next[*pair].1 = first;
                 next[*pair + 1].1 = (total_weight - u64::from(first)) as u32;
@@ -721,7 +774,7 @@ impl Villain {
             _ => {}
         }
         self.split_drag_active = false;
-        self.cursor.set_split_override(false);
+        self.cursor.set_split_override(None);
         self.cursor.set_interaction_override(None);
         self.request_repaint();
     }

@@ -709,11 +709,11 @@ border.width = { top = 0, right = 0, bottom = 0, left = 0 }
             // Defaults reload without overwriting a workspace's manual choice.
             let path = knave_config::ConfigDocument::default_path().unwrap();
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "[compositor]\nmaster_percent = 60\n").unwrap();
+            std::fs::write(&path, "[compositor.layout]\nmaster_percent = 60\n").unwrap();
             s.dispatch(Dispatch::ReloadConfig).unwrap();
             assert_eq!(s.master_ratio(0), 6000);
             s.dispatch(Dispatch::ResizeMaster(5)).unwrap();
-            std::fs::write(&path, "[compositor]\nmaster_percent = 70\n").unwrap();
+            std::fs::write(&path, "[compositor.layout]\nmaster_percent = 70\n").unwrap();
             s.dispatch(Dispatch::ReloadConfig).unwrap();
             assert_eq!(s.master_ratio(0), 6500);
             s.dispatch(Dispatch::ResetMaster).unwrap();
@@ -2469,6 +2469,458 @@ fn xdg_decoration_titlebar_policy_and_live_reload() {
             Instant::now() < deadline,
             "titlebar policy live reload test timed out"
         );
+        event_loop
+            .dispatch(Duration::from_millis(2), &mut state)
+            .unwrap();
+        while let Ok(inspect) = requests.try_recv() {
+            inspect(&mut state);
+        }
+        state.space.refresh();
+        state.display_handle.flush_clients().unwrap();
+    }
+    thread.join().unwrap();
+}
+
+#[test]
+#[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
+fn granular_master_stack_orientation_promote_reset_and_reload() {
+    use crate::dispatch::{Dispatch, FocusCycleStep};
+    const LAYOUT_BASE: &str = "[compositor.appearance]\ngaps.outer = { top = 0, right = 0, bottom = 0, left = 0 }\ngaps.inner = { top = 0, right = 0, bottom = 0, left = 0 }\nborder.width = { top = 0, right = 0, bottom = 0, left = 0 }\n";
+    let config_file = ConfigFileGuard::new();
+    config_file.write(&format!(
+        "{LAYOUT_BASE}[compositor.layout]\nmaster_percent = 50\nmaster_position = \"left\"\nnew_window = \"stack_end\"\n"
+    ));
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut state = Villain::new(
+        &mut event_loop,
+        Display::new().unwrap(),
+        crate::config::RuntimeConfig::load().unwrap(),
+    );
+    let (server, client) = UnixStream::pair().unwrap();
+    state
+        .display_handle
+        .insert_client(server, Arc::new(crate::state::ClientState::default()))
+        .unwrap();
+    let (sender, requests) = mpsc::channel::<Inspect>();
+    let thread = std::thread::spawn(move || {
+        let conn = Connection::from_socket(client).unwrap();
+        let (globals, mut queue) = registry_queue_init::<Client>(&conn).unwrap();
+        let qh = queue.handle();
+        let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 1..=4, ()).unwrap();
+        let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
+        let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
+        let mut client = Client::default();
+        let create = |client: &mut Client,
+                      queue: &mut wayland_client::EventQueue<Client>,
+                      id: usize,
+                      app: &str| {
+            let surface = compositor.create_surface(&qh, ());
+            let xdg = wm.get_xdg_surface(&surface, &qh, ());
+            let top = xdg.get_toplevel(&qh, id);
+            top.set_app_id(app.into());
+            top.set_title(app.into());
+            surface.commit();
+            queue.roundtrip(client).unwrap();
+            let path = std::env::temp_dir()
+                .join(format!("villain-layout-buffer-{}-{id}", std::process::id()));
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .unwrap();
+            std::fs::remove_file(path).unwrap();
+            file.set_len(4).unwrap();
+            let pool = shm.create_pool(file.as_fd(), 4, &qh, ());
+            let buffer = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Argb8888, &qh, ());
+            surface.attach(Some(&buffer), 0, 0);
+            surface.commit();
+            queue.roundtrip(client).unwrap();
+            queue.roundtrip(client).unwrap();
+            (surface, xdg, top, pool, buffer)
+        };
+        let _w1 = create(&mut client, &mut queue, 1, "one");
+        let _w2 = create(&mut client, &mut queue, 2, "two");
+        let _w3 = create(&mut client, &mut queue, 3, "three");
+        inspect(&sender, |s| {
+            // Default stack_end order: [one, two, three]
+            let ids = |s: &Villain| {
+                s.workspaces[0]
+                    .windows
+                    .iter()
+                    .map(|e| e.id.0)
+                    .collect::<Vec<_>>()
+            };
+            let initial_ids = ids(s);
+            assert_eq!(initial_ids.len(), 3);
+
+            // Cycle forward clockwise: left -> top -> right -> bottom -> left
+            s.dispatch(Dispatch::CycleMasterPosition(FocusCycleStep::Next))
+                .unwrap();
+            assert_eq!(s.master_position(0), knave_config::MasterPosition::Top);
+            let top_slots = s.tiled_slots();
+            assert_eq!(
+                top_slots[0].1,
+                Rectangle::new((0, 0).into(), (800, 300).into())
+            );
+            assert_eq!(
+                top_slots[1].1,
+                Rectangle::new((0, 300).into(), (400, 300).into())
+            );
+            assert_eq!(
+                top_slots[2].1,
+                Rectangle::new((400, 300).into(), (400, 300).into())
+            );
+
+            // Horizontal stack divider sits at x=400, y in [300, 600)
+            s.host_focused = true;
+            s.pointer_location = (400.0, 450.0).into();
+            assert!(s.stack_divider_under_pointer().is_some());
+            // Master divider sits at y=300
+            s.pointer_location = (200.0, 300.0).into();
+            assert!(s.split_under_pointer().is_some());
+
+            // Resize master positive always grows master (even on Bottom / Right)
+            s.dispatch(Dispatch::SetMasterPosition(
+                knave_desktop_api::MasterPosition::Bottom,
+            ))
+            .unwrap();
+            s.dispatch(Dispatch::ResizeMaster(10)).unwrap();
+            assert_eq!(s.master_ratio(0), 6000);
+            let bottom_slots = s.tiled_slots();
+            assert_eq!(
+                bottom_slots[0].1,
+                Rectangle::new((0, 240).into(), (800, 360).into())
+            );
+
+            s.dispatch(Dispatch::SetMasterPosition(
+                knave_desktop_api::MasterPosition::Right,
+            ))
+            .unwrap();
+            let right_slots = s.tiled_slots();
+            assert_eq!(
+                right_slots[0].1,
+                Rectangle::new((320, 0).into(), (480, 600).into())
+            );
+
+            // Cycle previous: right -> top
+            s.dispatch(Dispatch::CycleMasterPosition(FocusCycleStep::Previous))
+                .unwrap();
+            assert_eq!(s.master_position(0), knave_config::MasterPosition::Top);
+
+            // Promote focused stack window ("three") into master (swaps slots 0 and 2)
+            let w3 = s.workspaces[0].windows[2].window.clone();
+            s.focus_managed_window(&w3);
+            s.dispatch(Dispatch::PromoteMaster).unwrap();
+            assert_eq!(ids(s), vec![initial_ids[2], initial_ids[1], initial_ids[0]]);
+            // Master is focused now; promote swaps master with first stack window (slots 0 and 1)
+            s.dispatch(Dispatch::PromoteMaster).unwrap();
+            assert_eq!(ids(s), vec![initial_ids[1], initial_ids[2], initial_ids[0]]);
+
+            // Reload preserves per-workspace overrides
+            let path = knave_config::ConfigDocument::default_path().unwrap();
+            std::fs::write(
+                &path,
+                format!(
+                    "{LAYOUT_BASE}[compositor.layout]\nmaster_percent = 40\nmaster_position = \"right\"\n"
+                ),
+            )
+            .unwrap();
+            s.dispatch(Dispatch::ReloadConfig).unwrap();
+            assert_eq!(s.master_ratio(0), 6000);
+            assert_eq!(s.master_position(0), knave_config::MasterPosition::Top);
+
+            // reset-master resets only ratio
+            s.workspaces[0].windows[1].stack_weight = 20000;
+            s.dispatch(Dispatch::ResetMaster).unwrap();
+            assert_eq!(s.master_ratio(0), 4000);
+            assert_eq!(s.master_position(0), knave_config::MasterPosition::Top);
+            assert_ne!(s.workspaces[0].windows[1].stack_weight, 10000);
+
+            // reset-layout resets ratio, position, and stack weights
+            s.dispatch(Dispatch::ResizeMaster(15)).unwrap();
+            s.dispatch(Dispatch::ResetLayout).unwrap();
+            assert_eq!(s.master_ratio(0), 4000);
+            assert_eq!(s.master_position(0), knave_config::MasterPosition::Right);
+            assert!(
+                s.workspaces[0]
+                    .windows
+                    .iter()
+                    .all(|entry| entry.stack_weight == 10000)
+            );
+
+            // Gap 6: Negative resize-master and 10%/90% clamping on Right, Top, Bottom.
+            for position in [
+                knave_desktop_api::MasterPosition::Right,
+                knave_desktop_api::MasterPosition::Top,
+                knave_desktop_api::MasterPosition::Bottom,
+            ] {
+                s.dispatch(Dispatch::SetMasterPosition(position)).unwrap();
+                for _ in 0..20 {
+                    s.dispatch(Dispatch::ResizeMaster(-10)).unwrap();
+                }
+                assert_eq!(s.master_ratio(0), 1000);
+                let min_slots = s.tiled_slots();
+                match position {
+                    knave_desktop_api::MasterPosition::Right => {
+                        assert_eq!(min_slots[0].1.size.w, 80);
+                    }
+                    knave_desktop_api::MasterPosition::Top
+                    | knave_desktop_api::MasterPosition::Bottom => {
+                        assert_eq!(min_slots[0].1.size.h, 60);
+                    }
+                    _ => unreachable!(),
+                }
+                for _ in 0..20 {
+                    s.dispatch(Dispatch::ResizeMaster(10)).unwrap();
+                }
+                assert_eq!(s.master_ratio(0), 9000);
+                let max_slots = s.tiled_slots();
+                match position {
+                    knave_desktop_api::MasterPosition::Right => {
+                        assert_eq!(max_slots[0].1.size.w, 720);
+                    }
+                    knave_desktop_api::MasterPosition::Top
+                    | knave_desktop_api::MasterPosition::Bottom => {
+                        assert_eq!(max_slots[0].1.size.h, 540);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+
+            // Gap 1: Interactive divider dragging on Right, Top, Bottom + Escape cancel.
+            use smithay::backend::input::ButtonState::{Pressed, Released};
+            s.dispatch(Dispatch::ResetLayout).unwrap();
+            s.apply_master_ratio(Some(5000));
+            s.host_focused = true;
+
+            // Right master divider at x=400: dragging left (to x=300) grows master to 500px.
+            s.dispatch(Dispatch::SetMasterPosition(
+                knave_desktop_api::MasterPosition::Right,
+            ))
+            .unwrap();
+            drag_tests::motion(s, 400.0, 200.0);
+            drag_tests::button(s, 0x110, Pressed);
+            assert!(s.interaction.is_some());
+            drag_tests::motion(s, 300.0, 200.0);
+            assert_eq!(s.tiled_slots()[0].1.size.w, 500);
+            // Cancel reverts ratio back to 5000 (400px).
+            s.finish_interaction_key(false);
+            assert_eq!(s.master_ratio(0), 5000);
+            assert_eq!(s.tiled_slots()[0].1.size.w, 400);
+            // Commit keeps the resized master.
+            drag_tests::motion(s, 400.0, 200.0);
+            drag_tests::button(s, 0x110, Pressed);
+            drag_tests::motion(s, 320.0, 200.0);
+            drag_tests::button(s, 0x110, Released);
+            assert_eq!(s.tiled_slots()[0].1.size.w, 480);
+
+            // Top master divider at y=360 (ratio 6000): drag down to y=420 grows master.
+            s.dispatch(Dispatch::SetMasterPosition(
+                knave_desktop_api::MasterPosition::Top,
+            ))
+            .unwrap();
+            assert_eq!(s.tiled_slots()[0].1.size.h, 360);
+            drag_tests::motion(s, 200.0, 360.0);
+            drag_tests::button(s, 0x110, Pressed);
+            drag_tests::motion(s, 200.0, 420.0);
+            drag_tests::button(s, 0x110, Released);
+            assert_eq!(s.tiled_slots()[0].1.size.h, 420);
+
+            // Horizontal stack divider on Top at x=400, y=500: drag right widens first stack slot.
+            drag_tests::motion(s, 400.0, 500.0);
+            drag_tests::button(s, 0x110, Pressed);
+            assert!(s.interaction.is_some());
+            drag_tests::motion(s, 520.0, 500.0);
+            let slots = s.tiled_slots();
+            assert_eq!(slots[1].1.size.w, 520);
+            assert_eq!(slots[2].1.size.w, 280);
+            // Escape cancel restores equal widths.
+            s.finish_interaction_key(false);
+            let slots = s.tiled_slots();
+            assert_eq!(slots[1].1.size.w, 400);
+            assert_eq!(slots[2].1.size.w, 400);
+            // Commit horizontal stack drag on Bottom.
+            s.dispatch(Dispatch::SetMasterPosition(
+                knave_desktop_api::MasterPosition::Bottom,
+            ))
+            .unwrap();
+            // Bottom master divider at y=180 (ratio 7000): drag down to y=300 shrinks master to 300px.
+            drag_tests::motion(s, 200.0, 180.0);
+            drag_tests::button(s, 0x110, Pressed);
+            drag_tests::motion(s, 200.0, 300.0);
+            drag_tests::button(s, 0x110, Released);
+            assert_eq!(s.tiled_slots()[0].1.size.h, 300);
+            // Horizontal stack divider on Bottom at x=400, y=150: drag right to x=560 commits 70/30.
+            drag_tests::motion(s, 400.0, 150.0);
+            drag_tests::button(s, 0x110, Pressed);
+            drag_tests::motion(s, 560.0, 150.0);
+            drag_tests::button(s, 0x110, Released);
+            let bottom_stack = s.tiled_slots();
+            assert_eq!(bottom_stack[1].1.size.w, 560);
+            assert_eq!(bottom_stack[2].1.size.w, 240);
+
+            // Gap 5: Custom stack weights follow the stack axis when switching Bottom -> Left.
+            s.dispatch(Dispatch::SetMasterPosition(
+                knave_desktop_api::MasterPosition::Left,
+            ))
+            .unwrap();
+            let left_stack = s.tiled_slots();
+            assert_eq!(left_stack[1].1.size.h, 420);
+            assert_eq!(left_stack[2].1.size.h, 180);
+        });
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !thread.is_finished() {
+        assert!(Instant::now() < deadline, "granular layout test timed out");
+        event_loop
+            .dispatch(Duration::from_millis(2), &mut state)
+            .unwrap();
+        while let Ok(inspect) = requests.try_recv() {
+            inspect(&mut state);
+        }
+        state.space.refresh();
+        state.display_handle.flush_clients().unwrap();
+    }
+    thread.join().unwrap();
+}
+
+#[test]
+#[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
+fn new_window_insertion_policies_place_windows_in_layout_order() {
+    let config_file = ConfigFileGuard::new();
+    config_file.write("[compositor.layout]\nnew_window = \"master\"\n");
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut state = Villain::new(
+        &mut event_loop,
+        Display::new().unwrap(),
+        crate::config::RuntimeConfig::load().unwrap(),
+    );
+    let (server, client) = UnixStream::pair().unwrap();
+    state
+        .display_handle
+        .insert_client(server, Arc::new(crate::state::ClientState::default()))
+        .unwrap();
+    let (sender, requests) = mpsc::channel::<Inspect>();
+    let thread = std::thread::spawn(move || {
+        let conn = Connection::from_socket(client).unwrap();
+        let (globals, mut queue) = registry_queue_init::<Client>(&conn).unwrap();
+        let qh = queue.handle();
+        let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 1..=4, ()).unwrap();
+        let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
+        let mut client = Client::default();
+        let create = |client: &mut Client,
+                      queue: &mut wayland_client::EventQueue<Client>,
+                      id: usize,
+                      app: &str| {
+            let surface = compositor.create_surface(&qh, ());
+            let xdg = wm.get_xdg_surface(&surface, &qh, ());
+            let top = xdg.get_toplevel(&qh, id);
+            top.set_app_id(app.into());
+            top.set_title(app.into());
+            surface.commit();
+            queue.roundtrip(client).unwrap();
+            queue.roundtrip(client).unwrap();
+            (surface, xdg, top)
+        };
+        let titles = |s: &Villain| {
+            s.workspaces[0]
+                .windows
+                .iter()
+                .map(|e| window_identity(&e.window).unwrap().1)
+                .collect::<Vec<_>>()
+        };
+        let _w1 = create(&mut client, &mut queue, 1, "one");
+        let _w2 = create(&mut client, &mut queue, 2, "two");
+        inspect(&sender, move |s| {
+            // new_window = master: two demotes one to stack_start
+            assert_eq!(titles(s), vec!["two", "one"]);
+            s.config.layout.new_window = knave_config::NewWindowPlacement::StackStart;
+        });
+        let _w3 = create(&mut client, &mut queue, 3, "three");
+        inspect(&sender, move |s| {
+            assert_eq!(titles(s), vec!["two", "three", "one"]);
+            // Focus master ("two") and insert before_focused -> new window takes master
+            let master = s.workspaces[0].windows[0].window.clone();
+            s.focus_managed_window(&master);
+            s.config.layout.new_window = knave_config::NewWindowPlacement::BeforeFocused;
+        });
+        let _w4 = create(&mut client, &mut queue, 4, "four");
+        inspect(&sender, move |s| {
+            assert_eq!(titles(s), vec!["four", "two", "three", "one"]);
+            // Focus "three" (index 2) and insert after_focused -> lands at index 3
+            let three = s.workspaces[0].windows[2].window.clone();
+            s.focus_managed_window(&three);
+            s.config.layout.new_window = knave_config::NewWindowPlacement::AfterFocused;
+        });
+        let _w5 = create(&mut client, &mut queue, 5, "five");
+        inspect(&sender, move |s| {
+            assert_eq!(titles(s), vec!["four", "two", "three", "five", "one"]);
+            // With no focused window, before_focused falls back to stack_end
+            s.keyboard
+                .clone()
+                .set_focus(s, None, SERIAL_COUNTER.next_serial());
+            s.config.layout.new_window = knave_config::NewWindowPlacement::BeforeFocused;
+        });
+        let _w6 = create(&mut client, &mut queue, 6, "six");
+        inspect(&sender, move |s| {
+            assert_eq!(
+                titles(s),
+                vec!["four", "two", "three", "five", "one", "six"]
+            );
+            // Gap 3: Focus stack window "five" (index 3) and insert before_focused -> lands at index 3.
+            let five = s.workspaces[0].windows[3].window.clone();
+            s.focus_managed_window(&five);
+            s.config.layout.new_window = knave_config::NewWindowPlacement::BeforeFocused;
+        });
+        let _w7 = create(&mut client, &mut queue, 7, "seven");
+        inspect(&sender, move |s| {
+            assert_eq!(
+                titles(s),
+                vec!["four", "two", "three", "seven", "five", "one", "six"]
+            );
+            // Gap 4: Float master ("four") and minimize "two" so visible tiled order is
+            // [three, seven, five, one, six].
+            let four = s.workspaces[0].windows[0].window.clone();
+            s.toggle_window_floating(&four).unwrap();
+            let two = s.workspaces[0].windows[1].window.clone();
+            s.apply_window_action(&two, crate::workspaces::WindowAction::Minimize);
+            // stack_start must insert right after the first visible tiled window ("three"),
+            // skipping floating/minimized entries cleanly.
+            s.config.layout.new_window = knave_config::NewWindowPlacement::StackStart;
+        });
+        let _w8 = create(&mut client, &mut queue, 8, "eight");
+        inspect(&sender, move |s| {
+            let visible_tiled: Vec<_> = s.workspaces[0]
+                .windows
+                .iter()
+                .filter(|e| e.floating.is_none() && !e.minimized)
+                .map(|e| window_identity(&e.window).unwrap().1)
+                .collect();
+            assert_eq!(
+                visible_tiled,
+                vec!["three", "eight", "seven", "five", "one", "six"]
+            );
+            // master must insert right before "three", skipping floating/minimized entries.
+            s.config.layout.new_window = knave_config::NewWindowPlacement::Master;
+        });
+        let _w9 = create(&mut client, &mut queue, 9, "nine");
+        inspect(&sender, move |s| {
+            let visible_tiled: Vec<_> = s.workspaces[0]
+                .windows
+                .iter()
+                .filter(|e| e.floating.is_none() && !e.minimized)
+                .map(|e| window_identity(&e.window).unwrap().1)
+                .collect();
+            assert_eq!(
+                visible_tiled,
+                vec!["nine", "three", "eight", "seven", "five", "one", "six"]
+            );
+        });
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !thread.is_finished() {
+        assert!(Instant::now() < deadline, "insertion policy test timed out");
         event_loop
             .dispatch(Duration::from_millis(2), &mut state)
             .unwrap();
