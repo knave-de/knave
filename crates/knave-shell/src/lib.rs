@@ -2,6 +2,7 @@
 pub mod overview;
 
 pub mod background_permission;
+pub mod color_picker;
 pub mod input_permission;
 
 pub mod portal;
