@@ -38,12 +38,18 @@ pub(crate) fn process_event(state: &mut Villain, event: InputEvent<VirtualKeyboa
         InputEvent::Keyboard { event } => {
             let device = event.device();
             activate(state, &device);
-            crate::keybinds::handle_keyboard_key_from_source(
+            let bypass_ime_grab = {
+                use smithay::wayland::input_method::InputMethodSeat;
+                let grab_client = state.seat.input_method().keyboard_grab_client();
+                grab_client.is_some() && device.client() == grab_client
+            };
+            crate::keybinds::handle_keyboard_key_from_source_ex(
                 state,
                 device.source(),
                 event.key_code(),
                 event.state(),
                 event.time().millis(),
+                bypass_ime_grab,
             );
         }
         InputEvent::Special(VirtualKeyboardSpecialEvent::Modifiers {

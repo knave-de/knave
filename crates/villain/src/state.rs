@@ -72,6 +72,19 @@ pub struct Villain {
     pub(crate) toplevel_managers: Vec<crate::foreign_toplevel::Subscription>,
     pub(crate) foreign_toplevel_state:
         smithay::wayland::foreign_toplevel_list::ForeignToplevelListState,
+    pub(crate) ext_workspace: crate::ext_workspace::ExtWorkspaceState,
+    pub(crate) output_mgmt: crate::output_management::OutputManagementState,
+    pub(crate) output_power: crate::output_power::OutputPowerState,
+    pub(crate) gamma_control: crate::gamma_control::GammaControlState,
+    pub(crate) security_context: crate::security_context::SecurityContextTracker,
+    pub(crate) input_method: crate::input_method::InputMethodState,
+    pub(crate) xdg_foreign_state: smithay::wayland::xdg_foreign::XdgForeignState,
+    pub(crate) xdg_activation_state: smithay::wayland::xdg_activation::XdgActivationState,
+    #[allow(dead_code)]
+    pub(crate) xdg_dialog_state: smithay::wayland::shell::xdg::dialog::XdgDialogState,
+    #[allow(dead_code)]
+    pub(crate) xdg_toplevel_icon_state: smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager,
+    pub(crate) drm_syncobj_state: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
     pub tty: Option<crate::tty::Tty>,
     pub winit: Option<crate::render::Winit>,
     pub dmabuf_state: smithay::wayland::dmabuf::DmabufState,
@@ -191,12 +204,12 @@ impl Villain {
         let wlr_data_control_state = wlr_data_control::DataControlState::new::<Self, _>(
             &display_handle,
             Some(&primary_selection_state),
-            |_| true,
+            crate::security_context::is_untrusted_allowed,
         );
         let ext_data_control_state = ext_data_control::DataControlState::new::<Self, _>(
             &display_handle,
             Some(&primary_selection_state),
-            |_| true,
+            crate::security_context::is_untrusted_allowed,
         );
         let virtual_keyboard_allowed =
             Arc::new(AtomicBool::new(config.input.allow_virtual_keyboard));
@@ -204,14 +217,20 @@ impl Villain {
         let virtual_keyboard_manager_state =
             smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState::new::<Self, _>(
                 &display_handle,
-                move |_| virtual_keyboard_policy.load(Ordering::Relaxed),
+                move |client| {
+                    crate::security_context::is_untrusted_allowed(client)
+                        && virtual_keyboard_policy.load(Ordering::Relaxed)
+                },
             );
         let virtual_pointer_allowed = Arc::new(AtomicBool::new(config.input.allow_virtual_pointer));
         let virtual_pointer_policy = Arc::clone(&virtual_pointer_allowed);
         let virtual_pointer_manager_state =
             smithay::wayland::virtual_pointer::VirtualPointerManagerState::new::<Self, _>(
                 &display_handle,
-                move |_| virtual_pointer_policy.load(Ordering::Relaxed),
+                move |client| {
+                    crate::security_context::is_untrusted_allowed(client)
+                        && virtual_pointer_policy.load(Ordering::Relaxed)
+                },
             );
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&display_handle, "villain");
@@ -236,9 +255,23 @@ impl Villain {
             session_lock: crate::session_lock::Lock::new(&display_handle),
             toplevel_managers: Vec::new(),
             foreign_toplevel_state:
-                smithay::wayland::foreign_toplevel_list::ForeignToplevelListState::new::<Self>(
+                smithay::wayland::foreign_toplevel_list::ForeignToplevelListState::new_with_filter::<
+                    Self,
+                >(
                     &display_handle,
+                    crate::security_context::is_untrusted_allowed,
                 ),
+            ext_workspace: crate::ext_workspace::ExtWorkspaceState::new(&display_handle),
+            output_mgmt: crate::output_management::OutputManagementState::new(&display_handle),
+            output_power: crate::output_power::OutputPowerState::new(&display_handle),
+            gamma_control: crate::gamma_control::GammaControlState::new(&display_handle),
+            security_context: crate::security_context::SecurityContextTracker::new(&display_handle),
+            input_method: crate::input_method::InputMethodState::new(&display_handle),
+            xdg_foreign_state: crate::xdg_foreign::init(&display_handle),
+            xdg_activation_state: crate::xdg_activation::init(&display_handle),
+            xdg_dialog_state: crate::xdg_dialog::init(&display_handle),
+            xdg_toplevel_icon_state: crate::xdg_toplevel_icon::init(&display_handle),
+            drm_syncobj_state: None,
             appearance_renderer: Default::default(),
             night_light: Default::default(),
 
@@ -260,9 +293,11 @@ impl Villain {
             global_keybinds: crate::keybinds::KeybindRegistry::empty(),
             space: Space::default(),
             compositor_state: CompositorState::new::<Self>(&display_handle),
-            layer_shell_state: smithay::wayland::shell::wlr_layer::WlrLayerShellState::new::<Self>(
-                &display_handle,
-            ),
+            layer_shell_state:
+                smithay::wayland::shell::wlr_layer::WlrLayerShellState::new_with_filter::<Self, _>(
+                    &display_handle,
+                    crate::security_context::is_untrusted_allowed,
+                ),
             shell_surfaces: Vec::new(),
             drag_marker_ids: std::array::from_fn(|_| {
                 smithay::backend::renderer::element::Id::new()
@@ -397,6 +432,7 @@ impl Villain {
     }
 
     pub fn apply_output_config(&mut self) {
+        self.output_mgmt.clear_overrides();
         let scale = self.config.output_scale;
         let output_config = self.config.output.clone();
         let logical_size = if let Some(winit) = self.winit.as_mut() {
@@ -427,6 +463,7 @@ impl Villain {
             self.overview_panes.clear();
             self.pending_overview_panes = None;
             self.publish_output_scale();
+            crate::output_management::notify_changed(self);
             self.request_repaint();
         }
     }
@@ -613,6 +650,7 @@ impl smithay::input::tablet::TabletSeatHandler for Villain {
 #[derive(Default)]
 pub struct ClientState {
     pub(crate) locker: bool,
+    pub(crate) security_context: Option<smithay::wayland::security_context::SecurityContext>,
     pub compositor_state: CompositorClientState,
 }
 

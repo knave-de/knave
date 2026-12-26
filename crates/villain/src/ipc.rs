@@ -1063,6 +1063,7 @@ impl Villain {
             windows: self.window_info(),
         };
         crate::foreign_toplevel::publish(self, &snapshot.windows);
+        crate::ext_workspace::publish(self, &snapshot.workspaces);
         self.ipc_server.publish_snapshot(snapshot);
     }
 

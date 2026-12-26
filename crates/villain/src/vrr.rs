@@ -113,6 +113,9 @@ impl Villain {
     }
 
     pub(crate) fn desired_vrr(&self, output: &Output) -> bool {
+        if let Some(override_enabled) = self.output_mgmt.adaptive_sync_override(&output.name()) {
+            return override_enabled;
+        }
         let mode = self.output_vrr_mode(output);
         let fullscreen_active = !self.session_lock.active
             && !self.overview_visible

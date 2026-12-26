@@ -288,8 +288,14 @@ impl CompositorHandler for Villain {
         // has not finished. The previous state stays current meanwhile and the
         // event loop keeps serving input and other clients.
         add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
-            let dmabuf = with_states(surface, |states| {
-                match states
+            let (dmabuf, has_syncobj) = with_states(surface, |states| {
+                let has_syncobj = states
+                    .cached_state
+                    .get::<smithay::wayland::drm_syncobj::DrmSyncobjCachedState>()
+                    .pending()
+                    .acquire_point
+                    .is_some();
+                let dmabuf = match states
                     .cached_state
                     .get::<SurfaceAttributes>()
                     .pending()
@@ -298,8 +304,12 @@ impl CompositorHandler for Villain {
                 {
                     Some(BufferAssignment::NewBuffer(buffer)) => get_dmabuf(buffer).cloned().ok(),
                     _ => None,
-                }
+                };
+                (dmabuf, has_syncobj)
             });
+            if has_syncobj {
+                return;
+            }
             let (Some(dmabuf), Some(client)) = (dmabuf, surface.client()) else {
                 return;
             };
@@ -329,6 +339,10 @@ impl CompositorHandler for Villain {
             .iter()
             .any(|(_, s)| s.wl_surface() == surface)
         {
+            self.request_repaint();
+            return;
+        }
+        if self.input_method.has_surface(surface) {
             self.request_repaint();
             return;
         }
@@ -406,6 +420,7 @@ impl CompositorHandler for Villain {
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
+        self.input_method.cleanup_dead();
         if self.cursor.remove_drag_icon(surface) {
             self.request_repaint();
         }
@@ -1001,6 +1016,12 @@ impl Villain {
         {
             toplevel.send_pending_configure();
         }
+    }
+}
+
+impl smithay::wayland::drm_syncobj::DrmSyncobjHandler for Villain {
+    fn drm_syncobj_state(&mut self) -> Option<&mut smithay::wayland::drm_syncobj::DrmSyncobjState> {
+        self.drm_syncobj_state.as_mut()
     }
 }
 

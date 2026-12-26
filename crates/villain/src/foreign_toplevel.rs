@@ -186,6 +186,10 @@ impl GlobalDispatch<Manager, ()> for Villain {
         let windows = state.window_info();
         publish(state, &windows);
     }
+
+    fn can_view(client: Client, _: &()) -> bool {
+        crate::security_context::is_untrusted_allowed(&client)
+    }
 }
 
 impl Dispatch<Manager, ()> for Villain {

@@ -65,6 +65,7 @@ struct DrmOutput {
     dirty: bool,
     is_internal: bool,
     lid_powered_down: bool,
+    runtime_powered_down: bool,
 }
 
 impl DrmOutput {
@@ -72,6 +73,7 @@ impl DrmOutput {
         self.pending = false;
         self.lock_flip = false;
         self.lid_powered_down = false;
+        self.runtime_powered_down = false;
         self.surface.reset_buffers();
     }
 }
@@ -98,6 +100,97 @@ pub struct Tty {
 impl Tty {
     pub(crate) fn clear_mirror_cache(&mut self) {
         self.mirror_cache = None;
+    }
+
+    pub(crate) fn refresh_damage(&mut self) {
+        self.mirror_cache = None;
+        for output in &mut self.outputs {
+            output.damage = OutputDamageTracker::from_output(&output.output);
+            output.dirty = true;
+        }
+    }
+
+    /// Switch an output's DRM mode at runtime for `zwlr_output_management_v1`.
+    pub(crate) fn set_runtime_mode(&mut self, output_name: &str, mode: Mode) -> bool {
+        let Some(drm_out) = self
+            .outputs
+            .iter_mut()
+            .find(|entry| entry.output.name() == output_name)
+        else {
+            return false;
+        };
+        let Ok(info) = self.drm.get_connector(drm_out.connector, false) else {
+            return false;
+        };
+        let Some(target_mode) = info.modes().iter().copied().find(|candidate| {
+            i32::from(candidate.size().0) == mode.size.w
+                && i32::from(candidate.size().1) == mode.size.h
+                && mode_refresh_mhz(candidate) as i32 == mode.refresh
+        }) else {
+            return false;
+        };
+        if target_mode == drm_out.surface.pending_mode() {
+            return true;
+        }
+        if let Err(error) = drm_out.surface.use_mode(target_mode) {
+            tracing::warn!(output = %output_name, %error, "could not apply runtime DRM mode");
+            return false;
+        }
+        drm_out
+            .output
+            .change_current_state(Some(mode), None, None, None);
+        drm_out.damage = OutputDamageTracker::from_output(&drm_out.output);
+        drm_out.vrr.reset_notifications();
+        drm_out.dirty = true;
+        self.mirror_cache = None;
+        true
+    }
+
+    pub(crate) fn query_gamma(
+        &self,
+        output_name: &str,
+    ) -> Option<(u32, Option<crate::gamma_control::GammaRamp>)> {
+        let drm_out = self
+            .outputs
+            .iter()
+            .find(|entry| entry.output.name() == output_name)?;
+        let crtc = drm_out.surface.crtc();
+        let info = self.drm.get_crtc(crtc).ok()?;
+        let size = info.gamma_length();
+        if size == 0 {
+            return None;
+        }
+        let mut r = vec![0u16; size as usize];
+        let mut g = vec![0u16; size as usize];
+        let mut b = vec![0u16; size as usize];
+        let original = self
+            .drm
+            .get_gamma(crtc, &mut r, &mut g, &mut b)
+            .ok()
+            .map(|()| (r, g, b));
+        Some((size, original))
+    }
+
+    pub(crate) fn set_gamma(
+        &mut self,
+        output_name: &str,
+        red: &[u16],
+        green: &[u16],
+        blue: &[u16],
+    ) -> bool {
+        let Some(drm_out) = self
+            .outputs
+            .iter()
+            .find(|entry| entry.output.name() == output_name)
+        else {
+            return false;
+        };
+        let crtc = drm_out.surface.crtc();
+        if let Err(error) = self.drm.set_gamma(crtc, red, green, blue) {
+            tracing::warn!(output = %output_name, ?crtc, %error, "could not set CRTC gamma ramp");
+            return false;
+        }
+        true
     }
 
     pub(crate) fn reset_vrr_state(&mut self) {
@@ -581,6 +674,15 @@ pub fn init(
     state
         .dmabuf_state
         .create_global_with_default_feedback::<Villain>(&state.display_handle, &feedback);
+    let syncobj_fd = drm.device_fd().clone();
+    if smithay::wayland::drm_syncobj::supports_syncobj_eventfd(&syncobj_fd) {
+        tracing::info!("advertising wp_linux_drm_syncobj_v1 explicit sync");
+        state.drm_syncobj_state = Some(smithay::wayland::drm_syncobj::DrmSyncobjState::new::<
+            Villain,
+        >(&state.display_handle, syncobj_fd));
+    } else {
+        tracing::debug!("DRM device lacks syncobj_eventfd; not advertising linux-drm-syncobj-v1");
+    }
     let formats = renderer
         .egl_context()
         .dmabuf_render_formats()
@@ -681,6 +783,7 @@ pub fn init(
             dirty: true,
             is_internal,
             lid_powered_down: false,
+            runtime_powered_down: false,
         });
     }
     let primary = &outputs[0].output;
@@ -942,9 +1045,13 @@ impl Tty {
         if state.appearance_renderer.retired_pending() {
             state.request_repaint();
         }
-        let elements = state
-            .night_light
-            .apply(index, &mut self.renderer, size, scale, elements)?;
+        let elements = if state.gamma_control.is_active(&drm.output.name()) {
+            elements
+        } else {
+            state
+                .night_light
+                .apply(index, &mut self.renderer, size, scale, elements)?
+        };
         let result = drm.damage.render_output(
             &mut self.renderer,
             &mut framebuffer,
@@ -1005,13 +1112,17 @@ impl Tty {
                 if state.appearance_renderer.retired_pending() {
                     state.request_repaint();
                 }
-                let elements = state.night_light.apply(
-                    0,
-                    &mut self.renderer,
-                    primary_size,
-                    primary_scale,
-                    elements,
-                )?;
+                let elements = if state.gamma_control.is_active(&primary_output.name()) {
+                    elements
+                } else {
+                    state.night_light.apply(
+                        0,
+                        &mut self.renderer,
+                        primary_size,
+                        primary_scale,
+                        elements,
+                    )?
+                };
                 crate::appearance::render::render_night_texture(
                     &mut self.renderer,
                     primary_phys,
@@ -1165,6 +1276,25 @@ pub fn render_if_needed(state: &mut Villain) {
                 }
             } else if output.lid_powered_down {
                 output.lid_powered_down = false;
+                output.dirty = true;
+            }
+            if state.output_power.is_powered_off(&output.output.name()) {
+                if output.runtime_powered_down {
+                    continue;
+                }
+                if (!state.session_lock.active || state.session_lock.confirmed) && !output.pending {
+                    if let Err(error) = output.surface.surface().clear() {
+                        tracing::warn!(%error, "could not disable output scanout for DPMS off");
+                    } else {
+                        output.reset();
+                        output.damage = OutputDamageTracker::from_output(&output.output);
+                        output.runtime_powered_down = true;
+                        output.dirty = false;
+                    }
+                }
+                continue;
+            } else if output.runtime_powered_down {
+                output.runtime_powered_down = false;
                 output.dirty = true;
             }
             if output.mode_check_pending && !output.pending {

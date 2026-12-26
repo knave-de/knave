@@ -180,7 +180,7 @@ impl RuntimeConfig {
         Self::load_from(self.path.clone())
     }
 
-    fn load_from(path: PathBuf) -> Result<Self, ConfigError> {
+    pub(crate) fn load_from(path: PathBuf) -> Result<Self, ConfigError> {
         let document = ConfigDocument::load_session_path(&path)
             .map_err(|error| ConfigError(error.to_string()))?;
         Self::from_document(document)
