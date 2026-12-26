@@ -3,6 +3,7 @@
 - [Component boundaries and desktop IPC](component-boundaries.md)
 - [Session lifecycle and service ownership](session.md)
 - [Configuration contracts](configuration.md)
+- [Plugin system decision](plugins.md)
 - [Update checks and one-click updates](updates.md)
 - [Window appearance and decorations](window-appearance.md)
 - [Wayland protocols](wayland-protocols.md)

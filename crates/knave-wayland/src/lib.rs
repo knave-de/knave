@@ -8,6 +8,7 @@ mod gpu;
 mod harness_ready;
 mod ime;
 pub mod notifications;
+mod plugin_bar;
 pub mod quick_settings;
 mod shm_layer;
 mod snapshot;
@@ -819,6 +820,7 @@ pub(crate) fn run_host_runtime(
             scene: UiScene::new(0),
             render_list: RenderList::default(),
             scene_dirty: true,
+            hovered_plugin: None,
             width: 1,
             height: 1,
             revision: 0,
@@ -892,6 +894,10 @@ pub(crate) fn run_host_runtime(
         tray_client: tray_bar.then(|| tray::TrayClient::start(Waker::new(wake_sender.clone()))),
         system_status: Default::default(),
         applets: Vec::new(),
+        plugin_bar: tray_bar
+            .then(|| plugin_bar::Client::start(Waker::new(wake_sender.clone())))
+            .flatten(),
+        plugin_items: Vec::new(),
         snapshot_worker: any_desktop.then(|| SnapshotWorker::start(wake_sender.clone())),
         focused_icon_worker: tray_bar
             .then(|| focused_app::Worker::start(Waker::new(wake_sender.clone()))),
@@ -981,6 +987,7 @@ struct SurfaceSlot {
     scene: UiScene,
     render_list: RenderList,
     scene_dirty: bool,
+    hovered_plugin: Option<u64>,
     width: u32,
     height: u32,
     revision: u64,
@@ -1123,6 +1130,8 @@ struct Runtime {
     tray_client: Option<tray::TrayClient>,
     system_status: knave_shell_ui::status_icons::SystemStatus,
     applets: Vec<knave_shell_ui::status_bar::Applet>,
+    plugin_bar: Option<plugin_bar::Client>,
+    plugin_items: Vec<knave_shell_ui::status_bar::PluginItem>,
     snapshot_worker: Option<SnapshotWorker>,
     focused_icon_worker: Option<focused_app::Worker>,
     action_worker: Option<ActionWorker>,
@@ -1428,6 +1437,17 @@ impl Runtime {
             }
         }
 
+        if let Some(items) = self.plugin_bar.as_ref().and_then(plugin_bar::Client::take) {
+            self.plugin_items = items;
+            for slot in &mut self.slots {
+                if !slot.closed && slot.is_status_bar() {
+                    if let Some(app) = &mut slot.app {
+                        app.plugin_items(&self.plugin_items);
+                    }
+                    slot.scene_dirty = true;
+                }
+            }
+        }
         if let Some(update) = self.tray_client.as_ref().and_then(tray::TrayClient::latest) {
             self.applets = match update {
                 Ok(items) => items,
@@ -1694,7 +1714,7 @@ impl Runtime {
         if slot.app.is_none() && slot.scene_dirty {
             if slot.role == ShellRole::Bar {
                 let output_name = slot.surface_output_name(&self.output_state);
-                let mut bar = knave_shell_ui::status_bar::StatusBar::with_config(
+                let mut bar = knave_shell_ui::status_bar::StatusBar::with_plugins(
                     slot.revision,
                     slot.width as f32,
                     slot.height as f32,
@@ -1709,6 +1729,8 @@ impl Runtime {
                     ),
                     self.system_status,
                     &self.bar_config,
+                    &self.plugin_items,
+                    slot.hovered_plugin,
                 );
                 bar.set_user_policy(self.theme_policy, &self.user_theme_css)
                     .expect("bundled shell theme stylesheet is valid");
@@ -2093,6 +2115,12 @@ impl Runtime {
             return;
         };
         let command = match action {
+            UiAction::PluginItem(id) => {
+                if let Some(client) = &self.plugin_bar {
+                    client.click(id, BTN_LEFT);
+                }
+                return;
+            }
             UiAction::Applet(id) => {
                 if let Some((bounds, _)) = slot
                     .scene
@@ -2447,6 +2475,30 @@ impl PointerHandler for Runtime {
                     slot.bar_hovered = hovered;
                     apply_bar(&slot.layer, &self.bar_config, slot.secondary, hovered);
                     slot.layer.commit();
+                }
+            }
+            if slot.is_legacy_bar() {
+                let hovered = if matches!(event.kind, PointerEventKind::Leave { .. }) {
+                    None
+                } else if let Some(UiAction::PluginItem(id)) = slot.scene.hit_test(p[0], p[1]) {
+                    Some(id)
+                } else {
+                    None
+                };
+                if slot.hovered_plugin != hovered {
+                    slot.hovered_plugin = hovered;
+                    slot.scene_dirty = true;
+                    if !dirty_slots.contains(&slot_index) {
+                        dirty_slots.push(slot_index);
+                    }
+                }
+                if let Some(id) = hovered {
+                    if let PointerEventKind::Press { button, .. } = event.kind
+                        && let Some(client) = &self.plugin_bar
+                    {
+                        client.click(id, button);
+                    }
+                    continue;
                 }
             }
             let applet = if let Some(app) = &slot.app {

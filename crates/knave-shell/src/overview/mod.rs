@@ -71,6 +71,7 @@ pub struct Overview {
     bar_config: knave_config::bar::BarConfig,
     system_status: knave_shell_ui::status_icons::SystemStatus,
     applets: Vec<knave_shell_ui::status_bar::Applet>,
+    plugin_items: Vec<knave_shell_ui::status_bar::PluginItem>,
     focused_icon: Option<knave_ui::UiImage>,
     theme: knave_ui::toolkit::Theme,
     notifications_enabled: bool,
@@ -141,7 +142,7 @@ impl Overview {
         }
     }
     fn status_bar_component(&self, width: f32) -> StatusBar {
-        let mut bar = StatusBar::with_config(
+        let mut bar = StatusBar::with_plugins(
             0,
             width,
             self.bar_height(),
@@ -153,6 +154,8 @@ impl Overview {
             knave_shell_ui::status_bar::CurrentWorkspace::Focused,
             self.system_status,
             &self.bar_config,
+            &self.plugin_items,
+            None,
         );
         bar.set_user_policy(
             self.scene.theme_policy(),
@@ -176,6 +179,7 @@ impl Overview {
             bar_config: Default::default(),
             system_status: Default::default(),
             applets: Vec::new(),
+            plugin_items: Vec::new(),
             focused_icon: None,
             theme,
             notifications_enabled: true,
@@ -363,6 +367,9 @@ impl Overview {
             }
             Some(Target::StatusBar(knave_shell_ui::UiAction::Applet(id))) => {
                 self.request = Some(HostRequest::Applet(id));
+            }
+            Some(Target::StatusBar(knave_shell_ui::UiAction::PluginItem(id))) => {
+                self.request = Some(HostRequest::PluginItem(id));
             }
             Some(Target::StatusBar(_)) => {}
             Some(Target::WindowControl(window, control))
@@ -767,6 +774,10 @@ impl Application for Overview {
     }
     fn applets(&mut self, applets: &[knave_shell_ui::status_bar::Applet]) {
         self.applets = applets.to_vec();
+        self.dirty = true;
+    }
+    fn plugin_items(&mut self, items: &[knave_shell_ui::status_bar::PluginItem]) {
+        self.plugin_items = items.to_vec();
         self.dirty = true;
     }
     fn bar_config_changed(&mut self, config: &knave_config::bar::BarConfig) {

@@ -8,6 +8,7 @@ fn usage() -> &'static str {
   knave session start|check
   knave config path|init|check|print
   knave update [--check]
+  knave plugin <command> [args...]
   knave reload
   knave snapshot|windows|workspaces|devices|keybinds|watch|active-window|active-workspace|desktop-version
   knave dispatch <command> [args...]"
@@ -63,6 +64,9 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             _ => return Err(usage().into()),
         },
+        ("plugin", args) => {
+            return knave_session::plugins::cli(args).map_err(|error| error.to_string());
+        }
         ("update", []) => println!(
             "{}",
             knave_session::updates::update().map_err(|e| e.to_string())?
