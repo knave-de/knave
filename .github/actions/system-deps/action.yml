@@ -19,6 +19,7 @@ runs:
           libglib2.0-dev \
           libgles2-mesa-dev \
           libinput-dev \
+          libpam0g-dev \
           libpolkit-agent-1-dev \
           libpolkit-gobject-1-dev \
           libseat-dev \

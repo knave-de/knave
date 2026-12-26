@@ -59,6 +59,7 @@ pub(super) fn merge(
     section!(quick_settings);
     section!(notifications);
     section!(updates);
+    section!(lock);
     section!(portal);
     section!(appearance);
     section!(compositor);

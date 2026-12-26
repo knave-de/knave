@@ -63,6 +63,7 @@ If multiple sessions are live, set `WAYLAND_DISPLAY` or `KNAVE_SOCKET` to select
 | `knave dispatch focus-previous-monitor` | Focus the previous enabled monitor and move the cursor onto it. |
 | `knave dispatch resize-master <delta>` | Adjust the master size by -80 to -1 or 1 to 80 percentage points (positive always grows the master). |
 | `knave dispatch set-master-position <left\|right\|top\|bottom>` | Set the active workspace's master window position. |
+| `knave lock` | Lock the session and show the native Knave lock screen. |
 | `knave dispatch cycle-master-position [next\|previous]` | Cycle the active workspace's master window position clockwise (or counter-clockwise). |
 | `knave dispatch promote-master` | Swap the focused tiled window with master (or with the first stack window when master is focused). |
 | `knave dispatch toggle-overview` | Toggle Overview. |

@@ -108,8 +108,12 @@ running installer. See [updates](updates.md).
 
 ## Lock ownership
 
-Villain grants `ext-session-lock-v1` on the foreground Swaylock connection.
-Swaylock owns PAM authentication. Villain blocks desktop input and capture
+`knave lock` requests a lock over the desktop control socket. Villain starts
+a dedicated `knave lock` process and grants `ext-session-lock-v1` on its private
+Wayland connection. Knave Shell draws the lock UI and checks the account
+through PAM and fprintd. Password authentication uses the system
+`knave-lock` PAM service when present and otherwise uses `login`. Villain
+blocks desktop input and capture
 while locked and confirms the lock after presentation on every output.
 If the locker dies, the desktop remains covered and physical keyboard input
 can start a replacement. A lock marker makes the supervisor end the session

@@ -14,14 +14,20 @@ use smithay::{
     },
     input::keyboard::{GrabStartData, KeyboardGrab, KeyboardInnerHandle, Keycode, ModifiersState},
     output::Output,
-    reexports::wayland_server::{DisplayHandle, protocol::wl_output::WlOutput},
+    reexports::{
+        calloop::{Interest, Mode, PostAction, generic::Generic},
+        wayland_server::{DisplayHandle, protocol::wl_output::WlOutput},
+    },
     utils::{SERIAL_COUNTER, Serial},
     wayland::session_lock::{
         LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
     },
 };
 use std::{
-    os::unix::net::UnixStream,
+    os::{
+        fd::{FromRawFd, OwnedFd},
+        unix::net::UnixStream,
+    },
     process::{Command, Stdio},
     sync::Arc,
 };
@@ -127,50 +133,47 @@ impl Villain {
                 ..Default::default()
             }),
         )?;
-        let mut command = Command::new("swaylock");
+        // Locking must still work after an update replaces the executable on disk.
+        let mut command = Command::new("/proc/self/exe");
         crate::unrestrict_application_egl(&mut command);
-        if let Some(image) = knave_config::DataDirectories::from_environment()
-            .0
-            .into_iter()
-            .map(|root| root.join("knave/themes/knave/wallpapers/dark-monochrome.png"))
-            .find(|path| path.is_file())
-        {
-            command.arg("--image").arg(image);
-        }
         let child = command
-            .args([
-                "--config",
-                "/dev/null",
-                "--color",
-                "132938",
-                "--show-failed-attempts",
-                "--indicator-idle-visible",
-                "--indicator-radius",
-                "68",
-                "--indicator-thickness",
-                "5",
-                "--inside-color",
-                "102432ee",
-                "--ring-color",
-                "65c8ea",
-                "--key-hl-color",
-                "ffffff",
-                "--line-color",
-                "102432",
-                "--text-color",
-                "ffffff",
-            ])
+            .arg("lock")
             .envs(self.application_environment())
             .env("WAYLAND_SOCKET", "0")
             .stdin(Stdio::from(std::os::fd::OwnedFd::from(client)))
             .spawn()?;
         tracing::info!(pid = child.id(), "started the lock screen");
-        self.session_lock.pid = Some(child.id());
+        let pid = child.id();
+        self.session_lock.pid = Some(pid);
         self.children.push((self.active_workspace, child));
+        self.watch_locker_exit(pid);
         if !self.session_lock.active {
             self.shield_desktop();
         }
         Ok(())
+    }
+
+    fn watch_locker_exit(&mut self, pid: u32) {
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_int, 0) };
+        if fd < 0 {
+            let error = std::io::Error::last_os_error();
+            tracing::warn!(pid, %error, "could not watch lock screen exit via pidfd");
+            return;
+        }
+        let pidfd = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
+        if let Err(error) = self.loop_handle.insert_source(
+            Generic::new(pidfd, Interest::READ, Mode::OneShot),
+            |_, _, state| {
+                // Reap immediately on locker death so the compositor clears stale pixels to black.
+                state.reap_children();
+                if state.session_lock.active {
+                    state.request_repaint();
+                }
+                Ok(PostAction::Remove)
+            },
+        ) {
+            tracing::warn!(pid, %error, "could not register lock screen exit watcher");
+        }
     }
 
     fn shield_desktop(&mut self) {

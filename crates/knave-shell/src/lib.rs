@@ -14,6 +14,7 @@ pub mod wallpaper_reload;
 
 pub mod quick_settings;
 
+pub mod lock;
 pub mod polkit;
 
 /// Resolve the toolkit stylesheet selection for Knave's effective theme, so

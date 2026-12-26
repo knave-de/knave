@@ -291,14 +291,15 @@ fingerprint reader require separate verification.
 ## Session lock
 
 Build the debug workspace. Install the normal harness dependencies, ImageMagick,
-Swaylock and pam_wrapper (including pam_matrix). Run with a fresh directory.
+and pam_wrapper (including pam_matrix). Run with a fresh directory.
 
 ```sh
 python scripts/desktop-lock-smoke.py /tmp/knave-lock-test --display 131
 ```
 
-Use `--locker`, `--wrapper` and `--matrix` for nonstandard absolute paths.
-Only the nested locker loads the disposable PAM fixture. The script exercises
+Use `--wrapper` and `--matrix` for nonstandard absolute paths, and `--config`
+to exercise a different appearance. The nested harness uses a disposable PAM
+fixture. The script exercises
 two outputs, rejected and accepted test credentials, locker crash and recovery,
 blocked quit, shortcut, CLI, power menu and idle reload. Inspect the screenshots
 and session-lock.mp4. Never enter real credentials into a recorded desktop.
