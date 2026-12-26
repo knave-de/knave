@@ -20,7 +20,7 @@ fn configured_theme() -> Result<knave_ui::toolkit::Theme, String> {
 }
 
 fn usage() -> &'static str {
-    "usage: knave --internal shell [--check] [bar|bar-secondary|overview|quick-settings|notifications|host <roles...>|portal-picker|shortcut-assignment|background-permission|polkit-cache]"
+    "usage: knave --internal shell [--check] [bar|bar-secondary|overview|quick-settings|notifications|host <roles...>|portal-picker|color-picker|shortcut-assignment|background-permission|polkit-cache]"
 }
 
 fn check(role: ShellRole) {
@@ -149,6 +149,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if args.iter().map(String::as_str).eq(["portal-picker"]) {
         return crate::portal::run_with_theme(configured_theme()?);
+    }
+    if args.iter().map(String::as_str).eq(["color-picker"]) {
+        return crate::color_picker::run();
     }
     if args.iter().map(String::as_str).eq(["shortcut-assignment"]) {
         return crate::shortcut_assignment::run_with_theme(configured_theme()?);
