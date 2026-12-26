@@ -20,7 +20,7 @@ fn configured_theme() -> Result<knave_ui::toolkit::Theme, String> {
 }
 
 fn usage() -> &'static str {
-    "usage: knave --internal shell [--check] [bar|bar-secondary|overview|quick-settings|notifications|host <roles...>|portal-picker|shortcut-assignment|background-permission|polkit-cache]"
+    "usage: knave --internal shell [--check] [bar|bar-secondary|overview|quick-settings|notifications|host <roles...>|portal-picker|shortcut-assignment|background-permission|input-permission|polkit-cache]"
 }
 
 fn check(role: ShellRole) {
@@ -159,6 +159,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .eq(["background-permission"])
     {
         return crate::background_permission::run_with_theme(configured_theme()?);
+    }
+    if args.iter().map(String::as_str).eq(["input-permission"]) {
+        return crate::input_permission::run_with_theme(configured_theme()?);
     }
     let mut check_only = false;
     let mut role = ShellRole::Bar;
