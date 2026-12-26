@@ -19,6 +19,13 @@ desktop contract. In direct sessions the Shell host also runs the native
 Polkit agent for the current logind session, so the agent restarts with the
 host.
 
+The agent displays prompts, errors and informational messages from the Polkit
+PAM conversation. A PAM policy with `pam_fprintd` can present scan instructions,
+retry messages and a subsequent password prompt in the same dialog. The PAM
+policy controls fingerprint timeouts, retry limits and password fallback.
+Knave's installer leaves the host PAM policy in place. The current session
+locker uses Swaylock and has its own PAM policy.
+
 Helpers share a process when they share a lifetime and failure domain. Each
 extra process costs about 2.5 MiB of private memory for relocated code,
 allocator state and stacks. Keep a helper separate only when it must outlive

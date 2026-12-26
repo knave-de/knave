@@ -15,9 +15,10 @@ struct State {
     retention: Option<bool>,
     prompt: Option<(String, bool)>,
     notice: String,
+    prompt_revision: u64,
 }
 enum Command {
-    Response(u64, Zeroizing<String>),
+    Response(u64, u64, Zeroizing<String>),
     Cancel(u64),
 }
 #[derive(Default)]
@@ -45,7 +46,8 @@ struct Agent {
     worker: Option<std::thread::JoinHandle<()>>,
     state: State,
     secret: Zeroizing<String>,
-    selected_all: bool,
+    caret: usize,
+    anchor: usize,
     scene: Scene,
     dirty: bool,
     focus_field: bool,
@@ -63,17 +65,70 @@ impl Agent {
             worker: None,
             state: State::default(),
             secret: Zeroizing::new(String::new()),
-            selected_all: false,
+            caret: 0,
+            anchor: 0,
             scene,
             dirty: true,
             focus_field: false,
         }
     }
+    fn field_focused(&self) -> bool {
+        self.state.prompt.is_some() && self.scene.focus() == Some(FIELD)
+    }
+    fn clear_response(&mut self) {
+        self.secret.zeroize();
+        self.caret = 0;
+        self.anchor = 0;
+    }
+    fn move_caret(&mut self, key: Key, extend: bool) {
+        self.caret = match key {
+            Key::Home => 0,
+            Key::End => self.secret.len(),
+            Key::Left if !extend && self.caret != self.anchor => self.caret.min(self.anchor),
+            Key::Right if !extend && self.caret != self.anchor => self.caret.max(self.anchor),
+            Key::Left => self.secret[..self.caret]
+                .char_indices()
+                .next_back()
+                .map_or(0, |(offset, _)| offset),
+            Key::Right => {
+                self.caret
+                    + self.secret[self.caret..]
+                        .chars()
+                        .next()
+                        .map_or(0, char::len_utf8)
+            }
+            _ => self.caret,
+        };
+        if !extend {
+            self.anchor = self.caret;
+        }
+        self.dirty = true;
+    }
+    fn replace_selection(&mut self, input: &str) {
+        let start = self.caret.min(self.anchor);
+        let end = self.caret.max(self.anchor);
+        let inserted = input.chars().filter(|c| !c.is_control());
+        let bytes = inserted.clone().map(char::len_utf8).sum::<usize>();
+        let length = self.secret.len() - (end - start) + bytes;
+        if length > 4096 {
+            return;
+        }
+
+        // Allocate once so editing cannot leave a reallocated copy of the response.
+        let mut response = Zeroizing::new(String::with_capacity(length));
+        response.push_str(&self.secret[..start]);
+        response.extend(inserted);
+        response.push_str(&self.secret[end..]);
+        self.secret = response;
+        self.caret = start + bytes;
+        self.anchor = self.caret;
+        self.dirty = true;
+    }
     fn send(&mut self, command: Command) {
         if let Some(sender) = &self.commands {
             // At most one reply is outstanding. Disable the controls until backend progress.
             if sender.try_send(command).is_ok() {
-                self.secret.zeroize();
+                self.clear_response();
                 self.state.prompt = None;
                 self.dirty = true;
             }
@@ -82,7 +137,13 @@ impl Agent {
     fn confirm(&mut self) {
         if self.state.prompt.is_some() {
             let response = std::mem::replace(&mut self.secret, Zeroizing::new(String::new()));
-            self.send(Command::Response(self.state.generation, response));
+            self.clear_response();
+            self.dirty = true;
+            self.send(Command::Response(
+                self.state.generation,
+                self.state.prompt_revision,
+                response,
+            ));
         }
     }
     fn compose(&self) -> Element {
@@ -107,28 +168,51 @@ impl Agent {
                 gap: 12.0,
                 ..Default::default()
             });
-        let heading = self
-            .state
-            .prompt
-            .as_ref()
-            .map_or("Enter password", |(prompt, _)| {
+        let heading = self.state.prompt.as_ref().map_or(
+            if self.state.notice.is_empty() {
+                "Authenticating…"
+            } else {
+                "Authentication required"
+            },
+            |(prompt, _)| {
                 if prompt.to_ascii_lowercase().contains("password") {
                     "Enter password"
                 } else {
                     prompt.trim()
                 }
-            });
+            },
+        );
         let heading = self.state.other_user.as_ref().map_or_else(
             || heading.to_owned(),
             |user| format!("{heading} for {user}"),
         );
         content.children.push(text(1, heading));
-        if let Some((_, echo)) = &self.state.prompt {
-            let value = if *echo {
-                self.secret.to_string()
-            } else {
-                "•".repeat(self.secret.chars().count())
-            };
+        if let Some((_, echo)) = self.state.prompt {
+            // Only PAM's echo-on prompts may expose their response in the scene.
+            let caret = self.secret[..self.caret].chars().count();
+            let anchor = self.secret[..self.anchor].chars().count();
+            let count = self.secret.chars().count();
+            let start = caret.saturating_sub(12).min(count.saturating_sub(24));
+            let end = (start + 24).min(count);
+            let focused = self.focus_field || self.scene.focus() == Some(FIELD);
+            let mut value = String::new();
+            for (offset, character) in self.secret.chars().enumerate().take(end).skip(start) {
+                if focused && offset == caret {
+                    value.push('│');
+                }
+                let selected = (caret.min(anchor)..caret.max(anchor)).contains(&offset);
+                if echo {
+                    value.push(character);
+                } else {
+                    value.push('•');
+                }
+                if selected {
+                    value.push('\u{0332}');
+                }
+            }
+            if focused && caret == end {
+                value.push('│');
+            }
             let mut field = Element::new(
                 FIELD.0,
                 Widget::Button(if value.is_empty() { " ".into() } else { value }),
@@ -192,15 +276,23 @@ impl Application for Agent {
         self.worker = Some(std::thread::spawn(move || backend::run(shared, receiver)));
     }
     fn update(&mut self) {
-        let mut shared = self.shared.lock().unwrap();
-        if shared.changed {
-            self.secret.zeroize();
-            self.selected_all = false;
-            self.state = shared.state.clone();
+        let state = {
+            let mut shared = self.shared.lock().unwrap();
+            if !shared.changed {
+                return;
+            }
             shared.changed = false;
-            self.focus_field = self.state.prompt.is_some();
-            self.dirty = true;
+            shared.state.clone()
+        };
+        if state.generation != self.state.generation
+            || state.prompt_revision != self.state.prompt_revision
+            || state.prompt.is_none()
+        {
+            self.clear_response();
+            self.focus_field = state.prompt.is_some();
         }
+        self.state = state;
+        self.dirty = true;
     }
     fn input(&mut self, event: Input) {
         match event {
@@ -217,53 +309,71 @@ impl Application for Agent {
                 pressed: true,
                 repeat: false,
                 ..
+            } if self.scene.focus() == Some(CANCEL) => {
+                self.send(Command::Cancel(self.state.generation));
+            }
+            Input::Key {
+                key: Key::Enter,
+                pressed: true,
+                repeat: false,
+                ..
             } => self.confirm(),
             Input::Key {
-                key: Key::Character('a'),
+                key: Key::Character('a' | 'A'),
                 pressed: true,
                 modifiers,
                 ..
-            } if modifiers.control && self.scene.focus() == Some(FIELD) => self.selected_all = true,
+            } if modifiers.control && self.field_focused() => {
+                self.anchor = 0;
+                self.caret = self.secret.len();
+                self.dirty = true;
+            }
             Input::Key {
-                key: Key::Backspace | Key::Delete,
+                key: key @ (Key::Left | Key::Right | Key::Home | Key::End),
+                pressed: true,
+                modifiers,
+                ..
+            } if self.field_focused() => self.move_caret(key, modifiers.shift),
+            Input::Key {
+                key: key @ (Key::Backspace | Key::Delete),
                 pressed: true,
                 ..
-            } if self.scene.focus() == Some(FIELD) => {
-                if self.selected_all {
-                    self.secret.zeroize();
-                } else {
-                    let mut shortened = Zeroizing::new(self.secret.to_string());
-                    shortened.pop();
-                    self.secret = shortened;
+            } if self.field_focused() => {
+                if self.caret == self.anchor {
+                    self.move_caret(
+                        if key == Key::Backspace {
+                            Key::Left
+                        } else {
+                            Key::Right
+                        },
+                        true,
+                    );
                 }
-                self.selected_all = false;
-                self.dirty = true;
+                self.replace_selection("");
             }
-            Input::Text(mut text)
-                if self.state.prompt.is_some() && self.scene.focus() == Some(FIELD) =>
-            {
-                if self.selected_all {
-                    self.secret.zeroize();
-                }
-                self.selected_all = false;
-                if self.secret.len() + text.len() <= 4096 {
-                    self.secret.extend(text.chars().filter(|c| !c.is_control()));
+            Input::Text(mut text) => {
+                if self.field_focused() {
+                    self.replace_selection(&text);
                 }
                 text.zeroize();
-                self.dirty = true;
             }
             Input::FocusLost => {
-                self.secret.zeroize();
+                self.clear_response();
                 self.dirty = true;
                 self.scene.event(Input::FocusLost);
             }
-            event => match self.scene.event(event).action {
-                Some(Action::Activated(id)) if id == CANCEL => {
-                    self.send(Command::Cancel(self.state.generation))
+            event => {
+                let old_focus = self.scene.focus();
+                let action = self.scene.event(event).action;
+                self.dirty |= old_focus != self.scene.focus();
+                match action {
+                    Some(Action::Activated(id)) if id == CANCEL => {
+                        self.send(Command::Cancel(self.state.generation))
+                    }
+                    Some(Action::Activated(id)) if id == CONFIRM => self.confirm(),
+                    _ => {}
                 }
-                Some(Action::Activated(id)) if id == CONFIRM => self.confirm(),
-                _ => {}
-            },
+            }
         }
     }
     fn surface_visible(&self) -> bool {
@@ -283,6 +393,7 @@ impl Application for Agent {
         true
     }
     fn surface_unmapped(&mut self) {
+        self.clear_response();
         let policy = self.scene.theme_policy();
         let css = self.scene.user_theme_stylesheet().to_owned();
         self.scene = Scene::new(Element::new(0, Widget::Panel)).expect("valid empty scene");

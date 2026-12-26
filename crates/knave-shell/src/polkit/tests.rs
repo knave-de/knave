@@ -33,11 +33,14 @@ fn agent(echo: bool) -> Agent {
     a
 }
 fn key(a: &mut Agent, key: Key) {
+    modified_key(a, key, KeyModifiers::default());
+}
+fn modified_key(a: &mut Agent, key: Key, modifiers: KeyModifiers) {
     a.input(Input::Key {
         key,
         pressed: true,
         repeat: false,
-        modifiers: KeyModifiers::default(),
+        modifiers,
     });
 }
 #[test]
@@ -46,7 +49,10 @@ fn hidden_response_never_enters_scene_clipboard_or_ime() {
     a.input(Input::Text("pāss🔑".into()));
     let display = format!("{:?}", a.frame([360.0, 220.0], &mut Metrics));
     assert!(!display.contains("pāss"));
-    assert_eq!(a.scene.widget(FIELD), Some(&Widget::Button("•••••".into())));
+    assert_eq!(
+        a.scene.widget(FIELD),
+        Some(&Widget::Button("•••••│".into()))
+    );
     assert!(a.text_input().is_none());
     assert!(a.scene.text_input_state().is_none());
     for key in [Key::char('c'), Key::char('x'), Key::char('v')] {
@@ -76,7 +82,7 @@ fn reply_is_bounded_cleared_and_sent_once() {
     key(&mut a, Key::Enter);
     assert!(a.secret.is_empty());
     assert!(a.state.prompt.is_none());
-    let Command::Response(42, response) = receiver.try_recv().unwrap() else {
+    let Command::Response(42, 0, response) = receiver.try_recv().unwrap() else {
         panic!("expected response")
     };
     assert_eq!(&*response, "secret");
@@ -109,45 +115,125 @@ fn echo_prompt_and_unicode_deletion() {
     a.input(Input::Text("a🔑".into()));
     key(&mut a, Key::Backspace);
     a.frame([360.0, 220.0], &mut Metrics);
-    assert_eq!(a.scene.widget(FIELD), Some(&Widget::Button("a".into())));
+    assert_eq!(a.scene.widget(FIELD), Some(&Widget::Button("a│".into())));
+}
+
+#[test]
+fn editing_preserves_utf8_and_replaces_only_the_selection() {
+    let mut a = agent(false);
+    a.input(Input::Text("c🔑de".into()));
+    key(&mut a, Key::Home);
+    key(&mut a, Key::Right);
+    key(&mut a, Key::Delete);
+    a.input(Input::Text("ä".into()));
+    modified_key(
+        &mut a,
+        Key::End,
+        KeyModifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    a.input(Input::Text("t".into()));
+    assert_eq!(&*a.secret, "cät");
+    modified_key(
+        &mut a,
+        Key::char('a'),
+        KeyModifiers {
+            control: true,
+            ..Default::default()
+        },
+    );
+    key(&mut a, Key::Backspace);
+    assert!(a.secret.is_empty());
+}
+
+#[test]
+fn advisory_messages_preserve_input_but_new_prompts_clear_it() {
+    let mut a = agent(false);
+    *a.shared.lock().unwrap() = Shared {
+        state: a.state.clone(),
+        ..Default::default()
+    };
+    a.input(Input::Text("first".into()));
+    a.shared
+        .lock()
+        .unwrap()
+        .change(|s| s.notice = "Try again".into());
+    a.update();
+    assert_eq!(&*a.secret, "first");
+    a.shared.lock().unwrap().change(|s| {
+        s.prompt_revision += 1;
+        s.prompt = Some(("Verification code:".into(), true));
+    });
+    a.update();
+    assert!(a.secret.is_empty());
+    assert_eq!(a.caret, 0);
 }
 
 /// Run explicitly inside the isolated desktop harness; no system bus or PAM is used.
 #[test]
 #[ignore]
 fn live_dialog() {
-    struct Preview(Agent, async_channel::Receiver<Command>);
+    struct Preview {
+        agent: Agent,
+        commands: async_channel::Receiver<Command>,
+        attempt: u8,
+        first_frame: bool,
+    }
     impl Application for Preview {
         fn set_waker(&mut self, _waker: Waker) {}
         fn input(&mut self, event: Input) {
-            self.0.input(event);
+            self.agent.input(event);
         }
         fn update(&mut self) {
-            if let Ok(command) = self.1.try_recv() {
-                match command {
-                    Command::Response(_, response) => {
-                        assert_eq!(&*response, "knave-test");
-                        eprintln!(
-                            "POLKIT_PREVIEW: masked response received; secret cleared={}",
-                            self.0.secret.is_empty()
-                        );
-                        self.0.state.visible = false;
-                    }
-                    Command::Cancel(_) => {
-                        eprintln!("POLKIT_PREVIEW: cancelled");
-                        self.0.state.visible = false;
-                    }
+            match self.commands.try_recv() {
+                Ok(Command::Response(42, revision, response)) => {
+                    assert_eq!(revision, u64::from(self.attempt));
+                    assert!(self.agent.secret.is_empty());
+                    let (expected, prompt, notice, echo) = match self.attempt {
+                        0 => ("wrong", "Password:", "Password rejected. Try again.", false),
+                        1 => {
+                            assert_eq!(&*response, "knave-test");
+                            eprintln!("POLKIT_PREVIEW: accepted edited response");
+                            self.agent.state.visible = false;
+                            return;
+                        }
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(&*response, expected);
+                    self.attempt += 1;
+                    self.agent.shared.lock().unwrap().change(|state| {
+                        state.generation = 42;
+                        state.prompt_revision = u64::from(self.attempt);
+                        state.visible = true;
+                        state.prompt = Some((prompt.into(), echo));
+                        state.notice = notice.into();
+                    });
+                    self.agent.update();
+                    eprintln!("POLKIT_PREVIEW: prompt {}", self.attempt);
                 }
+                Ok(Command::Cancel(42)) => {
+                    assert!(self.agent.secret.is_empty());
+                    eprintln!("POLKIT_PREVIEW: cancelled");
+                    self.agent.state.visible = false;
+                }
+                Ok(_) => panic!("unexpected authentication request"),
+                Err(_) => {}
             }
         }
         fn needs_frame(&self) -> bool {
-            self.0.needs_frame()
+            self.agent.needs_frame()
         }
         fn frame(&mut self, size: [f32; 2], text: &mut dyn TextMeasurer) -> &DisplayList {
-            self.0.frame(size, text)
+            if self.first_frame {
+                self.first_frame = false;
+                eprintln!("POLKIT_PREVIEW: first frame");
+            }
+            self.agent.frame(size, text)
         }
         fn should_close(&self) -> bool {
-            !self.0.state.visible
+            !self.agent.state.visible
         }
     }
     let mut a = agent(false);
@@ -162,7 +248,12 @@ fn live_dialog() {
             namespace: "knave-shell-polkit-preview".into(),
             ..Default::default()
         },
-        Preview(a, receiver),
+        Preview {
+            agent: a,
+            commands: receiver,
+            attempt: 0,
+            first_frame: true,
+        },
     )
     .unwrap();
 }

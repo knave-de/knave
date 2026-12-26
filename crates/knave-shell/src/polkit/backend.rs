@@ -28,6 +28,7 @@ struct Pending {
     identity: polkit::Identity,
     invocation: gio::DBusMethodInvocation,
     session: Option<polkit_agent::Session>,
+    prompt_revision: u64,
     waiting: bool,
 }
 struct Backend {
@@ -91,6 +92,7 @@ impl Backend {
             identity,
             invocation,
             session: None,
+            prompt_revision: 0,
             waiting: false,
         });
         self.publish(|state| {
@@ -124,7 +126,10 @@ fn start_session(backend: &Rc<RefCell<Backend>>, generation: u64) {
             let mut b = backend.borrow_mut();
             if let Some(p) = b.pending.as_mut().filter(|p| p.generation == generation) {
                 p.waiting = true;
+                p.prompt_revision += 1;
+                let revision = p.prompt_revision;
                 b.publish(|s| {
+                    s.prompt_revision = revision;
                     s.prompt = Some((prompt.chars().take(1024).collect(), echo));
                     s.visible = true;
                 });
@@ -286,18 +291,21 @@ fn serve(
                         cancel(&b);
                     }
                 }
-                Command::Response(g, response) => {
+                Command::Response(g, revision, response) => {
                     let session = {
                         let mut b = b.borrow_mut();
                         b.pending
                             .as_mut()
-                            .filter(|p| p.generation == g && p.waiting)
+                            .filter(|p| {
+                                p.generation == g && p.prompt_revision == revision && p.waiting
+                            })
                             .and_then(|p| {
                                 p.waiting = false;
                                 p.session.clone()
                             })
                     };
                     if let Some(session) = session {
+                        b.borrow().publish(|s| s.prompt = None);
                         session.response(&response);
                     }
                 }

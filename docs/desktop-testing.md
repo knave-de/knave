@@ -269,6 +269,25 @@ ownership, and the output on which Overview renders.
 python3 scripts/desktop-workspace-modes-smoke.py --run /tmp/knave-modes-001
 ```
 
+## Polkit dialog
+
+Build the debug workspace and the Shell unit-test executable.
+
+```sh
+cargo build --workspace --locked
+cargo test --locked -p knave-shell --lib --no-run
+python3 scripts/desktop-harness.py --run /tmp/knave-polkit start --profile debug --no-vnc
+python3 scripts/desktop-polkit-smoke.py /tmp/knave-polkit target/debug/deps/knave_shell-HASH
+python3 scripts/desktop-harness.py --run /tmp/knave-polkit stop
+```
+
+Use the executable path printed by Cargo. The test-only conversation exercises
+a rejected password followed by a retry, selection and editing, successful
+delivery and cancellation. Screenshots and
+`polkit-auth.mp4` are saved in the run directory. The fixture uses synthetic
+responses and opens only the nested Wayland socket. Host Polkit, PAM and the
+fingerprint reader require separate verification.
+
 ## Session lock
 
 Build the debug workspace. Install the normal harness dependencies, ImageMagick,
