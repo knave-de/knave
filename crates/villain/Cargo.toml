@@ -2,7 +2,7 @@
 autobins = false
 publish = false
 name = "villain"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 description = "A tiling-first Wayland compositor and window manager for the Knave Desktop Environment"
 license = "MIT"
