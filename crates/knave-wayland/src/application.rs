@@ -216,7 +216,16 @@ pub trait Application {
     fn release_gpu_on_unmap(&self) -> bool {
         false
     }
+
+    /// Tells a per-output surface (such as a passive notification banner)
+    /// whether its bound output is currently selected by user policy.
+    /// Returns `true` when visibility state changed and needs a redraw/unmap.
+    fn set_output_active(&mut self, _active: bool) -> bool {
+        false
+    }
 }
+
+pub(super) type AppFactory = Box<dyn FnMut() -> Box<dyn Application>>;
 
 /// One layer surface managed inside a single-process [`run_host`] event loop.
 pub struct HostSurface {
@@ -224,6 +233,7 @@ pub struct HostSurface {
     pub(super) output: super::OutputTarget,
     pub(super) options: Option<SurfaceOptions>,
     pub(super) app: Option<Box<dyn Application>>,
+    pub(super) factory: Option<AppFactory>,
 }
 
 impl HostSurface {
@@ -235,6 +245,7 @@ impl HostSurface {
             output,
             options: None,
             app: None,
+            factory: None,
         }
     }
 
@@ -254,6 +265,22 @@ impl HostSurface {
             output,
             options: Some(options),
             app: Some(Box::new(app)),
+            factory: None,
+        }
+    }
+
+    /// Creates one managed [`Application`] surface per advertised `wl_output`,
+    /// tracking output hotplug dynamically within the host event loop.
+    pub fn per_output_application(
+        options: SurfaceOptions,
+        mut factory: impl FnMut() -> Box<dyn Application> + 'static,
+    ) -> Self {
+        Self {
+            role: super::ShellRole::Overview,
+            output: super::OutputTarget::Compositor,
+            options: Some(options),
+            app: None,
+            factory: Some(Box::new(move || factory())),
         }
     }
 }

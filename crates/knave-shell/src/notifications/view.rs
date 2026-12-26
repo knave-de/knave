@@ -122,7 +122,7 @@ impl Notifications {
         }
         let mut panel = p.surface_panel(PANEL.0).layout(Layout {
             width: Length::Px(panel_width),
-            height: if self.state.center_open {
+            height: if self.show_center() {
                 Length::Px((height - top - gap).max(1.0))
             } else {
                 Length::Auto
@@ -132,7 +132,7 @@ impl Notifications {
             gap: 0.0,
             ..Default::default()
         });
-        if self.state.center_open {
+        if self.show_center() {
             panel = panel.class("notifications-panel");
             panel.layout.clip = ClipMode::Bounds;
             panel.component = Some(ComponentKind::Card);
@@ -424,15 +424,7 @@ impl Notifications {
         } else {
             crate::overview::icons::FALLBACK
         };
-        let needs_icon = self.icons.needs_request(icon);
-        if needs_icon
-            && self
-                .ensure_loader()
-                .is_some_and(|loader| loader.submit(Job::Icon(icon.into())))
-        {
-            self.icons.requested(icon);
-        }
-        if let Some(image) = self.icons.get(icon).cloned().or_else(fallback_icon) {
+        if let Some(image) = self.icon_image(icon).or_else(fallback_icon) {
             head.children.push(
                 Element::new(id + 2, Widget::Image(image, Default::default())).layout(Layout {
                     width: Length::Px(24.0),

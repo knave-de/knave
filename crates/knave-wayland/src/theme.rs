@@ -3,9 +3,10 @@ use knave_config::{ChromaPreference, ConfigDocument, ContrastPreference};
 use knave_ui::toolkit::{Chroma, Contrast, Element, Scene, Theme, ThemePolicy, Widget, theme_file};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Selection {
     pub bar: knave_config::bar::BarConfig,
+    pub notifications: knave_config::notifications::NotificationConfig,
     pub policy: ThemePolicy,
     pub css: String,
 }
@@ -14,6 +15,7 @@ impl Selection {
     pub fn fallback(theme: Theme) -> Self {
         Self {
             bar: Default::default(),
+            notifications: Default::default(),
             policy: ThemePolicy::new(theme, Contrast::Standard, Chroma::FullColor),
             css: String::new(),
         }
@@ -66,6 +68,7 @@ impl Selection {
             policy,
             css,
             bar: document.config().shell.bar.clone(),
+            notifications: document.config().notifications.clone(),
         })
     }
 }

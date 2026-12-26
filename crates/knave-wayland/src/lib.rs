@@ -655,9 +655,9 @@ pub(crate) fn run_host_runtime(
     let seat_state = SeatState::new(&globals, &queue_handle);
     let output_state = OutputState::new(&globals, &queue_handle);
 
-    let any_uses_theme = surfaces
-        .iter()
-        .any(|surface| surface.app.as_ref().is_none_or(|app| app.uses_theme()));
+    let any_uses_theme = surfaces.iter().any(|surface| {
+        surface.factory.is_some() || surface.app.as_ref().is_none_or(|app| app.uses_theme())
+    });
     let selected_theme = match if any_uses_theme {
         theme::Selection::startup()
     } else {
@@ -686,7 +686,9 @@ pub(crate) fn run_host_runtime(
         .map_err(|error| WaylandError::Dispatch(error.to_string()))?;
 
     let any_desktop = surfaces.iter().any(|surface| {
-        surface.options.is_none() || surface.app.as_ref().is_some_and(|app| app.uses_desktop())
+        surface.factory.is_some()
+            || surface.options.is_none()
+            || surface.app.as_ref().is_some_and(|app| app.uses_desktop())
     });
     let any_legacy_overview = surfaces
         .iter()
@@ -707,13 +709,24 @@ pub(crate) fn run_host_runtime(
     let tray_bar = has_bar;
 
     let mut slots = Vec::with_capacity(surfaces.len());
-    for (slot_index, surface_spec) in surfaces.into_iter().enumerate() {
+    let mut per_output_templates = Vec::new();
+    let mut next_slot_id = 0usize;
+    for surface_spec in surfaces {
         let HostSurface {
             role,
             output: output_target,
             options,
             mut app,
+            factory,
         } = surface_spec;
+        if let Some(factory) = factory {
+            if let Some(options) = options {
+                per_output_templates.push(PerOutputTemplate { options, factory });
+            }
+            continue;
+        }
+        let slot_id = next_slot_id;
+        next_slot_id = next_slot_id.wrapping_add(1);
         let output = match output_target {
             OutputTarget::Compositor => None,
             OutputTarget::Secondary => Some(
@@ -734,7 +747,7 @@ pub(crate) fn run_host_runtime(
             viewporter_manager.as_ref(),
         ) {
             (Some(scale_manager), Some(viewport_manager)) => (
-                Some(scale_manager.get_fractional_scale(&wl_surface, &queue_handle, slot_index)),
+                Some(scale_manager.get_fractional_scale(&wl_surface, &queue_handle, slot_id)),
                 Some(viewport_manager.get_viewport(&wl_surface, &queue_handle, ())),
             ),
             _ => (None, None),
@@ -784,6 +797,9 @@ pub(crate) fn run_host_runtime(
             output_target,
         );
         slots.push(SurfaceSlot {
+            id: slot_id,
+            template_index: None,
+            bound_output: None,
             harness_ready,
             harness_frame: Default::default(),
             role,
@@ -858,12 +874,15 @@ pub(crate) fn run_host_runtime(
         harness_error: None,
         wake_sender: wake_sender.clone(),
         slots,
+        per_output_templates,
+        next_slot_id,
         gpu: None,
         connection: connection.clone(),
         compositor,
+        layer_shell,
         shm,
-        _fractional_scale_manager: fractional_scale_manager,
-        _viewporter_manager: viewporter_manager,
+        fractional_scale_manager,
+        viewporter_manager,
         cursor: cursor::CursorState::default(),
         ime: ime::Ime::new(ime_manager),
         clipboard: clipboard::Clipboard::new(clipboard_manager),
@@ -879,6 +898,7 @@ pub(crate) fn run_host_runtime(
         last_action_slot: None,
         modifiers: KeyModifiers::default(),
         bar_config: selected_theme.bar,
+        notification_config: selected_theme.notifications,
         theme_policy: selected_theme.policy,
         user_theme_css: selected_theme.css,
         theme_pending,
@@ -902,6 +922,7 @@ pub(crate) fn run_host_runtime(
         snapshot: None,
         exit: false,
     };
+    state.sync_per_output_slots(&queue_handle);
 
     let mut last_minute = None;
     while !state.exit {
@@ -944,7 +965,15 @@ pub(crate) fn run_host_runtime(
     Ok(())
 }
 
+struct PerOutputTemplate {
+    options: SurfaceOptions,
+    factory: application::AppFactory,
+}
+
 struct SurfaceSlot {
+    id: usize,
+    template_index: Option<usize>,
+    bound_output: Option<wl_output::WlOutput>,
     harness_ready: harness_ready::ReadySignal,
     harness_frame: harness_ready::ReadySignal,
     role: ShellRole,
@@ -1092,12 +1121,15 @@ struct Runtime {
     wake_sender: WakeSender,
     // Drop layer surfaces before the GPU context and Wayland connection.
     slots: Vec<SurfaceSlot>,
+    per_output_templates: Vec<PerOutputTemplate>,
+    next_slot_id: usize,
     gpu: Option<GpuContext>,
     connection: Connection,
     compositor: CompositorState,
+    layer_shell: LayerShell,
     shm: Shm,
-    _fractional_scale_manager: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
-    _viewporter_manager: Option<wp_viewporter::WpViewporter>,
+    fractional_scale_manager: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
+    viewporter_manager: Option<wp_viewporter::WpViewporter>,
     cursor: cursor::CursorState,
     ime: ime::Ime,
     clipboard: clipboard::Clipboard,
@@ -1113,6 +1145,7 @@ struct Runtime {
     last_action_slot: Option<usize>,
     modifiers: KeyModifiers,
     bar_config: knave_config::bar::BarConfig,
+    notification_config: knave_config::notifications::NotificationConfig,
     theme_policy: knave_ui::toolkit::ThemePolicy,
     user_theme_css: String,
     theme_pending: Arc<AtomicBool>,
@@ -1251,16 +1284,228 @@ impl Runtime {
         }
     }
 
+    fn remove_dynamic_slot(&mut self, slot_index: usize) {
+        if slot_index >= self.slots.len() || self.slots[slot_index].template_index.is_none() {
+            return;
+        }
+        let mut slot = self.slots.remove(slot_index);
+        slot.closed = true;
+        if let Some(surface) = slot.wgpu_surface.take() {
+            drop(surface);
+            slot.wgpu_configured = false;
+            if let Some(gpu) = &self.gpu {
+                gpu.poll_cleanup();
+            }
+        }
+        if slot.surface_buffer_attached {
+            slot.layer.wl_surface().attach(None, 0, 0);
+            slot.layer.wl_surface().commit();
+            slot.surface_buffer_attached = false;
+        }
+        if let Some(app) = &mut slot.app {
+            app.surface_unmapped();
+        }
+        if let Some(fractional_scale) = slot.fractional_scale.take() {
+            fractional_scale.destroy();
+        }
+        if let Some(viewport) = slot.viewport.take() {
+            viewport.destroy();
+        }
+        let adjust = |target: &mut Option<usize>| {
+            *target = match *target {
+                Some(index) if index == slot_index => None,
+                Some(index) if index > slot_index => Some(index - 1),
+                other => other,
+            };
+        };
+        adjust(&mut self.pointer_slot);
+        adjust(&mut self.keyboard_slot);
+        adjust(&mut self.last_action_slot);
+        drop(slot);
+    }
+
+    fn sync_per_output_slots(&mut self, qh: &QueueHandle<Self>) {
+        if self.per_output_templates.is_empty() {
+            return;
+        }
+        let outputs: Vec<wl_output::WlOutput> = self.output_state.outputs().collect();
+        let mut created = false;
+        for template_index in 0..self.per_output_templates.len() {
+            for output in &outputs {
+                if self.slots.iter().any(|slot| {
+                    slot.template_index == Some(template_index)
+                        && slot.bound_output.as_ref() == Some(output)
+                }) {
+                    continue;
+                }
+                let options = self.per_output_templates[template_index].options.clone();
+                let mut app = (self.per_output_templates[template_index].factory)();
+                app.bar_config_changed(&self.bar_config);
+                if app.uses_theme()
+                    && let Err(error) =
+                        app.theme_policy_changed(self.theme_policy, &self.user_theme_css)
+                {
+                    eprintln!("knave-shell: banner theme init failed: {error}");
+                }
+                app.set_waker(application::Waker::new(self.wake_sender.clone()));
+                let slot_id = self.next_slot_id;
+                self.next_slot_id = self.next_slot_id.wrapping_add(1);
+                let wl_surface = self.compositor.create_surface(qh);
+                let (fractional_scale, viewport) = match (
+                    self.fractional_scale_manager.as_ref(),
+                    self.viewporter_manager.as_ref(),
+                ) {
+                    (Some(scale_manager), Some(viewport_manager)) => (
+                        Some(scale_manager.get_fractional_scale(&wl_surface, qh, slot_id)),
+                        Some(viewport_manager.get_viewport(&wl_surface, qh, ())),
+                    ),
+                    _ => (None, None),
+                };
+                let layer = self.layer_shell.create_layer_surface(
+                    qh,
+                    wl_surface,
+                    options.layer.wayland(),
+                    Some(options.namespace.as_str()),
+                    Some(output),
+                );
+                apply_layer_settings(&layer, ShellRole::Overview, Some(&options));
+                if fractional_scale.is_some() && viewport.is_some() {
+                    layer.wl_surface().set_buffer_scale(1);
+                }
+                layer.commit();
+                self.slots.push(SurfaceSlot {
+                    id: slot_id,
+                    template_index: Some(template_index),
+                    bound_output: Some(output.clone()),
+                    harness_ready: harness_ready::ReadySignal::default(),
+                    harness_frame: harness_ready::ReadySignal::default(),
+                    role: ShellRole::Overview,
+                    secondary: false,
+                    bar_hovered: false,
+                    options: Some(options),
+                    app: Some(app),
+                    wgpu_surface: None,
+                    surface_format: None,
+                    wgpu_configured: false,
+                    layer,
+                    fractional_scale,
+                    viewport,
+                    surface_output: Some(output.clone()),
+                    app_input_region: None,
+                    app_keyboard_mode: None,
+                    integer_scale: 1,
+                    preferred_scale: 1.0,
+                    focused_icon_key: None,
+                    focused_icon_token: 0,
+                    focused_icon_request: None,
+                    focused_app_icon: None,
+                    pane_in_flight: false,
+                    pane_requested: None,
+                    pane_acknowledged: None,
+                    previews: Vec::new(),
+                    preview_generation: 0,
+                    preview_requested: Vec::new(),
+                    preview_size: [0, 0],
+                    preview_refresh: true,
+                    search_query: String::new(),
+                    search_index: 0,
+                    scene: UiScene::new(0),
+                    render_list: RenderList::default(),
+                    scene_dirty: true,
+                    width: 1,
+                    height: 1,
+                    revision: 0,
+                    frame_pending: false,
+                    configured: false,
+                    surface_buffer_attached: false,
+                    closed: false,
+                });
+                created = true;
+            }
+        }
+        if created {
+            self.sync_banner_outputs(qh);
+        }
+    }
+
+    fn sync_banner_outputs(&mut self, qh: &QueueHandle<Self>) {
+        if self.per_output_templates.is_empty() {
+            return;
+        }
+        let ordered: Vec<(wl_output::WlOutput, String)> = self
+            .output_state
+            .outputs()
+            .filter_map(|output| {
+                let name = self.output_state.info(&output).and_then(|info| info.name)?;
+                Some((output, name))
+            })
+            .collect();
+        let focused = self.snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.active)
+                .and_then(|workspace| workspace.output.as_deref())
+        });
+        // In mirror mode only the primary output carries a visible workspace;
+        // filtering to active workspace outputs avoids mapping unused banners.
+        let mut visible_outputs: Vec<&str> = Vec::new();
+        if let Some(snapshot) = &self.snapshot {
+            for workspace in &snapshot.workspaces {
+                if let Some(output) = workspace.output.as_deref()
+                    && !visible_outputs.contains(&output)
+                {
+                    visible_outputs.push(output);
+                }
+            }
+        }
+        let candidate_names: Vec<&str> = if visible_outputs.is_empty() {
+            ordered.iter().map(|(_, name)| name.as_str()).collect()
+        } else {
+            ordered
+                .iter()
+                .map(|(_, name)| name.as_str())
+                .filter(|name| visible_outputs.contains(name))
+                .collect()
+        };
+        let allowed =
+            self.notification_config
+                .resolve_banner_outputs(&candidate_names, focused, false);
+        let mut changed = Vec::new();
+        for (slot_index, slot) in self.slots.iter_mut().enumerate() {
+            if slot.closed || slot.template_index.is_none() {
+                continue;
+            }
+            let output_name = slot.bound_output.as_ref().and_then(|bound| {
+                ordered
+                    .iter()
+                    .find(|(candidate, _)| candidate == bound)
+                    .map(|(_, name)| name.as_str())
+            });
+            let active = output_name.is_some_and(|name| allowed.contains(&name));
+            if let Some(app) = &mut slot.app
+                && app.set_output_active(active)
+            {
+                slot.scene_dirty = true;
+                changed.push(slot_index);
+            }
+        }
+        for slot_index in changed {
+            self.request_draw_slot(slot_index, qh);
+        }
+    }
+
     fn preferred_scale_changed(
         &mut self,
-        slot_index: usize,
+        slot_id: usize,
         scale_120ths: u32,
         qh: &QueueHandle<Self>,
     ) {
         let scale = fractional_scale_from_protocol(scale_120ths);
-        let Some(slot) = self.slots.get_mut(slot_index) else {
+        let Some(slot_index) = self.slots.iter().position(|slot| slot.id == slot_id) else {
             return;
         };
+        let slot = &mut self.slots[slot_index];
         if slot.closed || slot.preferred_scale == scale {
             return;
         }
@@ -1320,8 +1565,12 @@ impl Runtime {
         if self.theme_pending.swap(false, Ordering::AcqRel) {
             let result = theme::Selection::load().and_then(|selected| {
                 let bar_changed = self.bar_config != selected.bar;
+                let notifications_changed = self.notification_config != selected.notifications;
                 if bar_changed {
                     self.bar_config = selected.bar.clone();
+                }
+                if notifications_changed {
+                    self.notification_config = selected.notifications.clone();
                 }
                 for slot in &mut self.slots {
                     if slot.closed {
@@ -1348,10 +1597,14 @@ impl Runtime {
                 }
                 self.theme_policy = selected.policy;
                 self.user_theme_css = selected.css;
-                Ok(())
+                Ok(notifications_changed)
             });
-            if let Err(error) = result {
-                eprintln!("knave-shell: theme reload: {error}; keeping previous theme");
+            match result {
+                Ok(true) => self.sync_banner_outputs(qh),
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!("knave-shell: theme reload: {error}; keeping previous theme");
+                }
             }
         }
 
@@ -1465,6 +1718,7 @@ impl Runtime {
                         }
                     }
                     self.snapshot = Some(snapshot);
+                    self.sync_banner_outputs(qh);
                 }
                 Err(_) => {
                     self.snapshot = None;
@@ -1479,6 +1733,7 @@ impl Runtime {
                             slot.scene_dirty = true;
                         }
                     }
+                    self.sync_banner_outputs(qh);
                 }
             }
         }
@@ -2664,6 +2919,7 @@ impl OutputHandler for Runtime {
         qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
+        self.sync_per_output_slots(qh);
         self.update_output(conn, qh, output);
     }
 
@@ -2681,6 +2937,7 @@ impl OutputHandler for Runtime {
                 any_dirty = true;
             }
         }
+        self.sync_banner_outputs(qh);
         if any_dirty {
             self.request_draw_all(qh);
         }
@@ -2692,6 +2949,11 @@ impl OutputHandler for Runtime {
         qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
+        while let Some(index) = self.slots.iter().position(|slot| {
+            slot.template_index.is_some() && slot.bound_output.as_ref() == Some(&output)
+        }) {
+            self.remove_dynamic_slot(index);
+        }
         let mut any_dirty = false;
         for slot in &mut self.slots {
             if !slot.closed && slot.surface_output.as_ref() == Some(&output) {
@@ -2700,6 +2962,7 @@ impl OutputHandler for Runtime {
                 any_dirty = true;
             }
         }
+        self.sync_banner_outputs(qh);
         if any_dirty {
             self.request_draw_all(qh);
         }
@@ -2709,7 +2972,11 @@ impl OutputHandler for Runtime {
 impl LayerShellHandler for Runtime {
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
         if let Some(slot_index) = self.slot_for_surface(layer.wl_surface()) {
-            self.close_slot(slot_index);
+            if self.slots[slot_index].template_index.is_some() {
+                self.remove_dynamic_slot(slot_index);
+            } else {
+                self.close_slot(slot_index);
+            }
         }
     }
 
@@ -2745,7 +3012,9 @@ impl LayerShellHandler for Runtime {
         slot.scene_dirty = true;
         slot.configured = true;
         self.process_shared_updates(qh);
-        self.draw_slot(slot_index, qh);
+        if let Some(slot_index) = self.slot_for_surface(layer.wl_surface()) {
+            self.draw_slot(slot_index, qh);
+        }
     }
 }
 

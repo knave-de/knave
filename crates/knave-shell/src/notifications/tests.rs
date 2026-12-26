@@ -59,6 +59,67 @@ fn app(count: u64) -> Notifications {
     app.apply(state);
     app
 }
+
+#[test]
+fn shared_center_and_banner_surfaces_isolate_visibility_and_output_activity() {
+    let shared = SharedNotifications::new();
+    let mut center =
+        Notifications::with_shared(Theme::Dark, SurfaceMode::Center, Rc::clone(&shared));
+    let mut left_banner =
+        Notifications::with_shared(Theme::Dark, SurfaceMode::Banner, Rc::clone(&shared));
+    let mut right_banner =
+        Notifications::with_shared(Theme::Dark, SurfaceMode::Banner, Rc::clone(&shared));
+
+    assert!(right_banner.set_output_active(false));
+    assert!(!right_banner.set_output_active(false));
+
+    {
+        let mut s = shared.borrow_mut();
+        s.connected = true;
+        s.state = NotificationSnapshot {
+            owned: true,
+            center_open: false,
+            notifications: vec![Notification {
+                id: 1,
+                banner: true,
+                summary: "Hello".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        s.revision = 1;
+    }
+    center.update();
+    left_banner.update();
+    right_banner.update();
+
+    assert!(!center.surface_visible());
+    assert!(left_banner.surface_visible());
+    assert!(!right_banner.surface_visible());
+    assert_eq!(center.keyboard_mode(), Some(KeyboardMode::Exclusive));
+    assert_eq!(left_banner.keyboard_mode(), Some(KeyboardMode::None));
+
+    // Switching output activity hides left and reveals right without losing shared state.
+    assert!(left_banner.set_output_active(false));
+    assert!(right_banner.set_output_active(true));
+    left_banner.surface_unmapped();
+    assert!(!left_banner.surface_visible());
+    assert!(right_banner.surface_visible());
+    right_banner.frame([960.0, 600.0], &mut Metrics);
+    assert!(!right_banner.input_region().unwrap().is_empty());
+
+    // Opening the center hides all banner surfaces while keeping the center visible.
+    {
+        let mut s = shared.borrow_mut();
+        s.state.center_open = true;
+        s.revision = 2;
+    }
+    assert!(center.needs_frame());
+    center.update();
+    right_banner.update();
+    assert!(center.surface_visible());
+    assert!(!right_banner.surface_visible());
+}
 fn click(app: &mut Notifications, id: ElementId) {
     assert!(app.error.is_none(), "{:?}", app.error);
     let r = app.scene.bounds(id).unwrap();

@@ -6,6 +6,10 @@ pub const OBJECT_PATH: &str = "/org/knave/Notifications";
 pub const INTERFACE: &str = "org.knave.Notifications";
 pub const STANDARD_NAME: &str = "org.freedesktop.Notifications";
 pub const STANDARD_PATH: &str = "/org/freedesktop/Notifications";
+/// Layer-shell namespace for the interactive notification center panel.
+pub const CENTER_LAYER_NAMESPACE: &str = "knave-shell-notifications";
+/// Layer-shell namespace for passive per-output notification banner surfaces.
+pub const BANNER_LAYER_NAMESPACE: &str = "knave-shell-notifications-banner";
 /// Maximum decoded preview dimensions and aggregate retained pixel memory.
 pub const MAX_IMAGE_EDGE: u32 = 320;
 pub const MAX_IMAGE_BYTES: usize = MAX_IMAGE_EDGE as usize * MAX_IMAGE_EDGE as usize * 4;
