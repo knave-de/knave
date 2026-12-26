@@ -36,9 +36,6 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-        with:
-          fetch-depth: 0
-          fetch-tags: true
 
       - uses: dtolnay/rust-toolchain@stable
         with:
