@@ -2,7 +2,7 @@
 autobins = false
 publish = false
 name = "knave-session"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 license = "MIT"
 description = "Knave desktop session supervisor"
