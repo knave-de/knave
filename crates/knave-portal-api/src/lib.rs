@@ -231,6 +231,69 @@ impl BackgroundReply {
     }
 }
 
+/// High-risk portal operation requesting user consent for synthetic input or input capture.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InputPermissionKind {
+    RemoteDesktop,
+    InputCapture,
+}
+
+/// Request shown by the shell before granting `RemoteDesktop` or `InputCapture` access.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputPermissionRequest {
+    pub request_id: String,
+    pub app_id: String,
+    pub kind: InputPermissionKind,
+    pub keyboard: bool,
+    pub pointer: bool,
+    pub touchscreen: bool,
+    pub clipboard: bool,
+    pub screen_share: bool,
+    pub persistent: bool,
+}
+
+/// User choice for an input permission consent prompt.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InputPermissionChoice {
+    Deny,
+    Allow,
+}
+
+/// Reply returned by the shell for an [`InputPermissionRequest`].
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputPermissionReply {
+    pub request_id: String,
+    pub choice: InputPermissionChoice,
+}
+
+impl InputPermissionRequest {
+    /// Check that the request has a usable ID, bounded app ID, and at least one input capability.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.request_id.is_empty()
+            || self.request_id.len() > 256
+            || self.app_id.len() > 255
+            || !(self.keyboard || self.pointer || self.touchscreen || self.screen_share)
+        {
+            return Err("unsupported or oversized input permission request".into());
+        }
+        Ok(())
+    }
+}
+
+impl InputPermissionReply {
+    /// Check that this reply belongs to the request that opened the prompt.
+    pub fn validate(&self, request: &InputPermissionRequest) -> Result<(), String> {
+        if self.request_id != request.request_id {
+            return Err("input permission reply has the wrong request ID".into());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,5 +420,50 @@ mod tests {
             .validate(&request)
             .is_err()
         );
+    }
+
+    #[test]
+    fn input_permission_request_and_reply_validate() {
+        let request = InputPermissionRequest {
+            request_id: "rd-1".into(),
+            app_id: "org.example.remote".into(),
+            kind: InputPermissionKind::RemoteDesktop,
+            keyboard: true,
+            pointer: true,
+            touchscreen: false,
+            clipboard: false,
+            screen_share: false,
+            persistent: false,
+        };
+        assert!(request.validate().is_ok());
+        assert!(
+            InputPermissionReply {
+                request_id: "rd-1".into(),
+                choice: InputPermissionChoice::Allow,
+            }
+            .validate(&request)
+            .is_ok()
+        );
+        assert!(
+            InputPermissionReply {
+                request_id: "other".into(),
+                choice: InputPermissionChoice::Deny,
+            }
+            .validate(&request)
+            .is_err()
+        );
+        let empty = InputPermissionRequest {
+            keyboard: false,
+            pointer: false,
+            touchscreen: false,
+            screen_share: false,
+            ..request.clone()
+        };
+        assert!(empty.validate().is_err());
+        let oversized = InputPermissionRequest {
+            app_id: "a".repeat(256),
+            ..request
+        };
+        assert!(oversized.validate().is_err());
     }
 }
