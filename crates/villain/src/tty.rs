@@ -82,6 +82,7 @@ struct MirrorFrame {
     logical_size: smithay::utils::Size<i32, smithay::utils::Logical>,
     physical_size: smithay::utils::Size<i32, smithay::utils::Physical>,
     buffer: TextureBuffer<GlesTexture>,
+    has_lock_content: bool,
 }
 
 pub struct Tty {
@@ -1027,10 +1028,13 @@ impl Tty {
             now,
             scale,
         );
+        let mut has_lock_content = false;
         let elements = if state.session_lock.active {
-            state
+            let els = state
                 .session_lock
-                .elements(&mut self.renderer, &drm.output, (0, 0), scale)
+                .elements(&mut self.renderer, &drm.output, (0, 0), scale);
+            has_lock_content = !els.is_empty();
+            els
         } else if paired {
             crate::overview_render::output_elements(
                 state,
@@ -1069,7 +1073,7 @@ impl Tty {
         if let Some(damage) = damage {
             drm.surface.queue_buffer(Some(sync), Some(damage), ())?;
             drm.pending = true;
-            drm.lock_flip = state.session_lock.active;
+            drm.lock_flip = state.session_lock.active && has_lock_content;
         }
         state.schedule_frame_callbacks(&drm.output);
         Ok(())
@@ -1087,6 +1091,7 @@ impl Tty {
         let primary_phys = primary_size.to_physical_precise_round(primary_scale);
         if index == 0 || self.mirror_cache.is_none() {
             let now = state.start_time.elapsed();
+            let mut has_lock_content = false;
             let texture = if state.session_lock.active {
                 let elements = state.session_lock.elements(
                     &mut self.renderer,
@@ -1094,6 +1099,7 @@ impl Tty {
                     (0, 0),
                     primary_scale,
                 );
+                has_lock_content = !elements.is_empty();
                 crate::appearance::render::render_night_texture(
                     &mut self.renderer,
                     primary_phys,
@@ -1136,6 +1142,7 @@ impl Tty {
                 logical_size: primary_size,
                 physical_size: primary_phys,
                 buffer: tex_buffer,
+                has_lock_content,
             });
             if index == 0 {
                 for output in self.outputs.iter_mut().skip(1) {
@@ -1192,7 +1199,7 @@ impl Tty {
         if let Some(damage) = damage {
             drm.surface.queue_buffer(Some(sync), Some(damage), ())?;
             drm.pending = true;
-            drm.lock_flip = state.session_lock.active;
+            drm.lock_flip = state.session_lock.active && cached.has_lock_content;
         }
         if index == 0 {
             state.schedule_frame_callbacks(&primary_output);

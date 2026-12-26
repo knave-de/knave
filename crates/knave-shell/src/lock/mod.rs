@@ -238,7 +238,7 @@ impl SessionLockApp for LockScreen {
     }
 
     fn input(&mut self, event: Input) {
-        if !self.ready || self.pending || self.authenticated {
+        if self.pending || self.authenticated {
             return;
         }
         match event {

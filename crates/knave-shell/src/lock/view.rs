@@ -34,7 +34,7 @@ pub(super) fn layout([width, height]: [f32; 2], preference: LockLayout) -> Layou
     } else {
         (y - 147.0).max(0.0)
     };
-    let clock_width = if split { x } else { width };
+    let clock_width = if split { (x - 16.0).max(1.0) } else { width };
     let inset = 24.0_f32.min(panel_width * 0.1);
     let inner =
         |offset, height| Rect::new(x + inset, y + offset, panel_width - inset * 2.0, height);
@@ -90,7 +90,7 @@ pub(super) fn frame(screen: &LockScreen, size: [f32; 2]) -> DisplayList {
         );
         list.fill_rect(full, scrim);
     }
-    let clock_size = (layout.clock.width * 0.17).clamp(24.0, 78.0);
+    let clock_size = (layout.clock.width * 0.145).clamp(24.0, 78.0);
     label(
         &mut list,
         layout.clock,

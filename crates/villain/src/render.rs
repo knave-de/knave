@@ -625,10 +625,12 @@ fn render_frame(state: &mut Villain) {
                 .unwrap_or_default();
             let primary_size = state.output_size;
             let primary_phys = primary_size.to_physical_precise_round(scale);
+            let mut lock_presented = false;
             let texture = if state.session_lock.active {
                 let elements = state
                     .session_lock
                     .elements(renderer, &winit.output, (0, 0), scale);
+                lock_presented = !elements.is_empty();
                 crate::appearance::render::render_night_texture(
                     renderer,
                     primary_phys,
@@ -705,7 +707,7 @@ fn render_frame(state: &mut Villain) {
             drop(framebuffer);
             if let Some(damage) = damage {
                 winit.backend.submit(Some(&damage))?;
-                if state.session_lock.active {
+                if state.session_lock.active && lock_presented {
                     for output in state.space.outputs() {
                         state.session_lock.presented(output);
                     }
@@ -809,15 +811,18 @@ fn render_frame(state: &mut Villain) {
         if state.session_lock.active {
             let scale = state.config.output_scale;
             let mut elements = Vec::new();
+            let mut presented_outputs = Vec::new();
             for output in state.space.outputs() {
                 if let Some(rect) = state.space.output_geometry(output) {
                     let loc = rect.to_physical_precise_round(scale).loc;
-                    elements.extend(state.session_lock.elements(
-                        renderer,
-                        output,
-                        (loc.x, loc.y),
-                        scale,
-                    ));
+                    let output_elements =
+                        state
+                            .session_lock
+                            .elements(renderer, output, (loc.x, loc.y), scale);
+                    if !output_elements.is_empty() {
+                        presented_outputs.push(output.clone());
+                    }
+                    elements.extend(output_elements);
                 }
             }
             let result = winit.damage.render_output(
@@ -831,10 +836,12 @@ fn render_frame(state: &mut Villain) {
             drop(framebuffer);
             if let Some(damage) = damage {
                 winit.backend.submit(Some(&damage))?;
-                for output in state.space.outputs() {
+                for output in &presented_outputs {
                     state.session_lock.presented(output);
                 }
-                state.ipc_server.poll_lock_waiters();
+                if !presented_outputs.is_empty() {
+                    state.ipc_server.poll_lock_waiters();
+                }
             }
             state.schedule_frame_callbacks(&winit.output);
             return Ok(());
