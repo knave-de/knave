@@ -1,10 +1,12 @@
 //! Session-wide event sources for the two always-visible bar indicators.
-use super::{Connection, Service, system};
+use super::{Connection, Service, network, system, upower};
+use futures_util::StreamExt;
 use std::{process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::Command,
 };
+use zbus::{MatchRule, MessageStream, message::Type};
 
 #[derive(Clone, Copy)]
 pub(super) enum Source {
@@ -42,7 +44,10 @@ impl Source {
             }};
         }
         match self {
-            Self::Network => sample!(network, system::network()),
+            Self::Network => {
+                let open = service.model.lock().await.snapshot.open;
+                sample!(network, network::read(open));
+            }
             Self::Audio => sample!(output, system::volume(false)),
         }
         if let Err(error) = service.changed(connection).await {
@@ -50,11 +55,72 @@ impl Source {
         }
     }
 
+    async fn listen_network(self, service: &Service, connection: &Connection) {
+        let mut backoff = 1;
+        loop {
+            if let Err(error) = self.network_events(service, connection, &mut backoff).await {
+                eprintln!("quick settings: NetworkManager event monitoring: {error}");
+            }
+            self.update(service, connection).await;
+            tokio::time::sleep(Duration::from_secs(backoff)).await;
+            backoff = (backoff * 2).min(60);
+        }
+    }
+
+    async fn network_events(
+        self,
+        service: &Service,
+        connection: &Connection,
+        backoff: &mut u64,
+    ) -> Result<(), String> {
+        let bus = upower::system_connection().await?;
+        let signals = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .sender(network::NAME)
+            .map_err(|e| e.to_string())?
+            .build();
+        let owners = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .sender("org.freedesktop.DBus")
+            .and_then(|rule| rule.interface("org.freedesktop.DBus"))
+            .and_then(|rule| rule.member("NameOwnerChanged"))
+            .and_then(|rule| rule.add_arg(network::NAME))
+            .map_err(|e| e.to_string())?
+            .build();
+        let signals = MessageStream::for_match_rule(signals, &bus, Some(32))
+            .await
+            .map_err(|e| e.to_string())?;
+        let owners = MessageStream::for_match_rule(owners, &bus, Some(2))
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut events = futures_util::stream::select(signals, owners);
+        self.update(service, connection).await;
+        while let Some(event) = events.next().await {
+            event.map_err(|e| e.to_string())?;
+            *backoff = 1;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            // Drain a bounded burst, then sample the latest service state.
+            for _ in 0..34 {
+                use futures_util::FutureExt;
+                match events.next().now_or_never() {
+                    Some(Some(event)) => {
+                        event.map_err(|e| e.to_string())?;
+                    }
+                    Some(None) => return Ok(()),
+                    None => break,
+                }
+            }
+            self.update(service, connection).await;
+        }
+        Ok(())
+    }
+
     pub(super) async fn listen(self, service: &Service, connection: &Connection) {
-        let (program, arg) = match self {
-            Self::Network => ("nmcli", "monitor"),
-            Self::Audio => ("pactl", "subscribe"),
-        };
+        if matches!(self, Self::Network) {
+            self.listen_network(service, connection).await;
+            return;
+        }
+        let (program, arg) = ("pactl", "subscribe");
         let mut backoff = 1;
         loop {
             let child = Command::new(program)

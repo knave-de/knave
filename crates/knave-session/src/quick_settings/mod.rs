@@ -1,12 +1,19 @@
 //! One session process owns controls. Queries run off the compositor/shell frame threads.
+mod airplane;
+mod bluetooth;
 mod config_watch;
 mod levels;
+mod media;
+mod network;
+mod pairing;
+mod profiles;
 mod sleep;
 mod status;
 mod system;
 #[cfg(test)]
 pub(crate) mod test_bus;
 mod upower;
+mod wifi_auth;
 use knave_config::{
     Config, ConfigDocument,
     quick_settings::{NightLightConfig, QuickSettingsConfig},
@@ -29,6 +36,7 @@ struct Model {
     settings: QuickSettingsConfig,
     // The service can restart while Villain retains the previous transform.
     night_synced: bool,
+    radios: Option<airplane::Radios>,
 }
 
 fn night_state(settings: &QuickSettingsConfig, now: u16) -> NightLight {
@@ -54,6 +62,8 @@ impl Model {
 struct Service {
     model: Arc<Mutex<Model>>,
     work: Work,
+    pairing: pairing::Pairing,
+    wifi_auth: wifi_auth::WifiAuth,
     feedback: std::sync::atomic::AtomicU32,
 }
 #[derive(Default)]
@@ -138,32 +148,55 @@ impl Service {
             .map_err(failed)
     }
     async fn refresh(&self) -> Result<(), String> {
-        let (network, output, input, brightness, bluetooth, power) = tokio::join!(
-            system::network(),
+        let (network, output, input, brightness, bluetooth, power, media) = tokio::join!(
+            network::read(true),
             system::volume(false),
             system::volume(true),
             system::brightness(),
-            system::bluetooth(),
-            system::power()
+            bluetooth::read(),
+            profiles::read(),
+            media::read()
         );
-        let battery = tokio::task::spawn_blocking(|| {
+        let driver_battery = tokio::task::spawn_blocking(|| {
             system::battery_at(std::path::Path::new("/sys/class/power_supply"))
         })
         .await
         .map_err(|e| e.to_string())?;
-        let (battery_charge, battery_error) = match battery {
-            Ok(Some(mut battery)) => match upower::system_connection().await {
-                Ok(connection) => match upower::query(&connection, &battery).await {
-                    Ok(limit) => {
-                        battery.charge_limit = Some(limit);
-                        (Some(Some(battery)), None)
+        let (battery, battery_error) = match upower::system_connection().await {
+            Ok(connection) => {
+                let (display, threshold) =
+                    tokio::join!(upower::display_battery(&connection), async {
+                        match driver_battery.as_ref().ok().and_then(Option::as_ref) {
+                            Some(driver) => upower::query(&connection, driver).await.map(Some),
+                            None => Ok(None),
+                        }
+                    },);
+                let mut error = threshold.as_ref().err().cloned();
+                let mut battery = match driver_battery {
+                    Ok(driver) => driver,
+                    Err(driver_error) => {
+                        error.get_or_insert(driver_error);
+                        None
                     }
-                    Err(error) => (Some(Some(battery)), Some(error)),
-                },
-                Err(error) => (Some(Some(battery)), Some(error)),
+                };
+                if let Ok(Some(display)) = display {
+                    if let Some(driver) = &mut battery {
+                        driver.percent = display.percent;
+                        driver.status = display.status;
+                    } else {
+                        battery = Some(display);
+                    }
+                }
+                if let Some(battery) = &mut battery {
+                    battery.charge_limit = threshold.ok().flatten();
+                }
+                (battery, error)
+            }
+            Err(error) => match driver_battery {
+                Ok(Some(driver)) => (Some(driver), Some(error)),
+                Ok(None) => (None, None),
+                Err(error) => (None, Some(error)),
             },
-            Ok(None) => (Some(None), None),
-            Err(error) => (None, Some(error)),
         };
         let mut m = self.model.lock().await;
         m.snapshot.errors.clear();
@@ -182,16 +215,29 @@ impl Service {
         apply!(output, output);
         apply!(input, input);
         apply!(brightness, brightness);
-        apply!(bluetooth, bluetooth);
-        apply!(power, power);
-        match battery_charge {
-            Some(Some(mut battery)) => {
-                battery.configured_limit = m.settings.charge_limit;
-                m.snapshot.battery = Some(battery);
+        match bluetooth {
+            Ok((powered, devices)) => {
+                m.snapshot.bluetooth = Some(powered);
+                m.snapshot.bluetooth_devices = devices;
             }
-            Some(None) => m.snapshot.battery = None,
-            None => m.snapshot.battery = None,
+            Err(error) => {
+                m.snapshot.bluetooth = None;
+                m.snapshot.bluetooth_devices.clear();
+                m.snapshot.errors.push(error);
+            }
         }
+        apply!(power, power);
+        match media {
+            Ok(players) => m.snapshot.media = players,
+            Err(error) => {
+                m.snapshot.media.clear();
+                m.snapshot.errors.push(format!("Media players: {error}"));
+            }
+        }
+        m.snapshot.battery = battery.map(|mut battery| {
+            battery.configured_limit = m.settings.charge_limit;
+            battery
+        });
         if let Some(error) = battery_error {
             m.snapshot.errors.push(format!("battery: {error}"));
         }
@@ -230,13 +276,27 @@ impl Service {
     async fn execute(&self, command: QuickSettingsCommand) -> Result<(), String> {
         use QuickSettingsCommand::*;
         match command {
-            Toggle | Close | Refresh => {}
+            Toggle | Close | Refresh | RespondBluetooth { .. } | RespondWifi { .. } => {}
+            SetAirplaneMode { enabled } => {
+                let previous = self.model.lock().await.radios;
+                if enabled && previous.is_none() {
+                    let radios = airplane::Radios::read().await?;
+                    radios.apply(false).await?;
+                    let mut model = self.model.lock().await;
+                    model.radios = Some(radios);
+                    model.snapshot.airplane_mode = true;
+                } else if let Some(radios) = previous.filter(|_| !enabled) {
+                    radios.apply(true).await?;
+                    let mut model = self.model.lock().await;
+                    model.radios = None;
+                    model.snapshot.airplane_mode = false;
+                }
+            }
             SetWifi { enabled } => {
-                system::run(
-                    "nmcli",
-                    &["radio", "wifi", if enabled { "on" } else { "off" }],
-                )
-                .await?;
+                if enabled && self.model.lock().await.radios.is_some() {
+                    return Err("Turn off airplane mode to enable Wi-Fi".into());
+                }
+                network::set_wifi(enabled).await?;
             }
             Connect { uuid } => {
                 let m = self.model.lock().await;
@@ -249,8 +309,15 @@ impl Service {
                     return Err("saved network no longer available".into());
                 }
                 drop(m);
-                system::run("nmcli", &["--wait", "5", "connection", "up", "uuid", &uuid]).await?;
+                network::connect(&uuid).await?;
             }
+            DisconnectWifi => network::disconnect_wifi().await?,
+            ScanWifi => network::scan().await?,
+            ConnectOpen { path } => network::connect_access_point(&path, None).await?,
+            ConnectPersonal { path, password } => {
+                network::connect_access_point(&path, Some(&password.0)).await?
+            }
+            ForgetWifi { uuid } => network::forget(&uuid).await?,
             DisconnectEthernet => {
                 let dev = self
                     .model
@@ -261,7 +328,7 @@ impl Service {
                     .as_ref()
                     .and_then(|n| n.ethernet.clone())
                     .ok_or("Ethernet is not connected")?;
-                system::run("nmcli", &["device", "disconnect", &dev]).await?;
+                network::disconnect(&dev).await?;
             }
             SetVolume { input, percent } => {
                 if percent > 100 {
@@ -317,11 +384,18 @@ impl Service {
                 system::run("brightnessctl", &["set", &format!("{percent}%")]).await?;
             }
             SetBluetooth { enabled } => {
-                system::run(
-                    "bluetoothctl",
-                    &["power", if enabled { "on" } else { "off" }],
-                )
-                .await?;
+                if enabled && self.model.lock().await.radios.is_some() {
+                    return Err("Turn off airplane mode to enable Bluetooth".into());
+                }
+                bluetooth::set_powered(enabled).await?;
+            }
+            ControlMedia {
+                bus_name,
+                operation,
+            } => media::control(&bus_name, operation).await?,
+            DiscoverBluetooth => bluetooth::discover().await?,
+            BluetoothDevice { path, operation } => {
+                bluetooth::device_action(&path, operation).await?
             }
             SetPowerProfile { profile } => {
                 if !self
@@ -335,7 +409,7 @@ impl Service {
                 {
                     return Err("power profile unavailable".into());
                 }
-                system::run("powerprofilesctl", &["set", &profile]).await?;
+                profiles::set(&profile).await?;
             }
             SetChargeLimit { percent } => {
                 if !(50..=100).contains(&percent) {
@@ -463,7 +537,51 @@ impl Service {
         }
         let command: QuickSettingsCommand =
             serde_json::from_str(json).map_err(|e| fdo::Error::InvalidArgs(e.to_string()))?;
+        if let QuickSettingsCommand::RespondWifi { password } = command {
+            self.wifi_auth.respond(password).await;
+            return self.changed(c).await;
+        }
+        if let QuickSettingsCommand::Connect { uuid } = &command {
+            let profile = self
+                .model
+                .lock()
+                .await
+                .snapshot
+                .network
+                .as_ref()
+                .and_then(|network| {
+                    network
+                        .connections
+                        .iter()
+                        .find(|profile| &profile.uuid == uuid)
+                })
+                .cloned();
+            if let Some(profile) = profile.filter(|profile| !profile.wired) {
+                self.wifi_auth
+                    .start(self.model.clone(), c.clone(), profile)
+                    .await
+                    .map_err(failed)?;
+                return self.changed(c).await;
+            }
+        }
+        if let QuickSettingsCommand::RespondBluetooth { accepted, value } = command {
+            self.pairing.respond(accepted, value, &self.model).await;
+            return self.changed(c).await;
+        }
+        if let QuickSettingsCommand::BluetoothDevice {
+            path,
+            operation: BluetoothAction::Pair,
+        } = command
+        {
+            self.pairing
+                .start(self.model.clone(), c.clone(), path)
+                .await
+                .map_err(failed)?;
+            return self.changed(c).await;
+        }
         if matches!(command, QuickSettingsCommand::Close) {
+            self.wifi_auth.cancel(&self.model).await;
+            self.pairing.cancel(&self.model).await;
             self.model.lock().await.snapshot.open = false;
             self.work.wake.notify_one();
             return self.changed(c).await;
@@ -472,7 +590,12 @@ impl Service {
         if matches!(command, QuickSettingsCommand::Toggle) {
             let mut m = self.model.lock().await;
             m.snapshot.open = !m.snapshot.open;
+            let closed = !m.snapshot.open;
             drop(m);
+            if closed {
+                self.wifi_auth.cancel(&self.model).await;
+                self.pairing.cancel(&self.model).await;
+            }
             self.changed(c).await?;
         }
         let result = self.execute(command).await;
@@ -509,8 +632,11 @@ impl QuickSettingsService {
                 },
                 settings: config.quick_settings.clone(),
                 night_synced: false,
+                radios: None,
             })),
             work: Work::default(),
+            pairing: pairing::Pairing::default(),
+            wifi_auth: wifi_auth::WifiAuth::default(),
             feedback: Default::default(),
         };
         let (stop, stopped) = oneshot::channel();
@@ -667,6 +793,8 @@ async fn serve(
             }
         }
     }
+    s.wifi_auth.cancel(&s.model).await;
+    s.pairing.cancel(&s.model).await;
     // Release the name now so a later session instance can claim it.
     let _ = connection.release_name(BUS_NAME).await;
     Ok(())
@@ -712,6 +840,7 @@ mod tests {
             snapshot: QuickSettingsSnapshot::default(),
             settings: QuickSettingsConfig::default(),
             night_synced: false,
+            radios: None,
         };
         assert!(model.needs_night_update(NightLight::default()));
         model.night_synced = true;

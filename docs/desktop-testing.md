@@ -303,6 +303,23 @@ two outputs, rejected and accepted test credentials, locker crash and recovery,
 blocked quit, shortcut, CLI, power menu and idle reload. Inspect the screenshots
 and session-lock.mp4. Never enter real credentials into a recorded desktop.
 
+## Quick Settings
+
+After a debug workspace build, run the Quick Settings smoke test with a fresh
+directory and an unused X display.
+
+```sh
+python3 scripts/desktop-quick-settings-smoke.py --run /tmp/knave-quick-settings --display 143
+```
+
+The runner starts the nested harness with a private system bus for NetworkManager,
+BlueZ, and the power-profiles service. It exports an MPRIS player on the nested
+session bus and isolates the audio and brightness commands. The test checks
+network activation, radio restoration, Bluetooth pairing and battery reporting,
+media controls, Night Light, and application handoffs. It saves screenshots,
+a recording, resource samples, and an assertion report. Physical radios,
+hardware brightness, and installed desktop sessions need separate checks.
+
 ## Update notification
 
 Build the workspace and run the update smoke test with a fresh directory:

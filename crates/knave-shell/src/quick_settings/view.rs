@@ -68,7 +68,7 @@ impl Palette {
             Widget::Slider(Slider::new(min, max, value, Some(step)).unwrap()),
         );
         e.enabled = enabled;
-        e.layout.height = Length::Px(30.0);
+        e.layout.height = Length::Px(24.0);
         e
     }
 }
@@ -90,6 +90,7 @@ enum Icon {
     Power,
     Close,
     Network,
+    Secured,
     Bluetooth,
     Speaker,
     Microphone,
@@ -138,6 +139,25 @@ fn raster_icon(icon: Icon, color: Color, battery_percent: Option<u8>, charging: 
             ]);
             add_path(&[[10.0, 15.0], [12.0, 14.0], [14.0, 15.0]]);
             segments.push(([12.0, 18.0], [12.0, 18.2]));
+        }
+        Icon::Secured => {
+            add_path(&[
+                [6.0, 10.0],
+                [18.0, 10.0],
+                [18.0, 20.0],
+                [6.0, 20.0],
+                [6.0, 10.0],
+            ]);
+            add_path(&[
+                [8.0, 10.0],
+                [8.0, 7.0],
+                [9.5, 4.5],
+                [12.0, 4.0],
+                [14.5, 4.5],
+                [16.0, 7.0],
+                [16.0, 10.0],
+            ]);
+            segments.push(([12.0, 14.5], [12.0, 16.5]));
         }
         Icon::Bluetooth => {
             add_path(&[
@@ -604,6 +624,7 @@ impl QuickSettings {
         let title = match self.page {
             Page::Main => "Quick Settings",
             Page::Network => "Network",
+            Page::Bluetooth => "Bluetooth",
 
             Page::Night => "Night Light",
             Page::Battery => "Battery charging",
@@ -635,11 +656,11 @@ impl QuickSettings {
         panel.children.push(header);
         let mut scroll = p.element(20, Widget::Scroll).layout(Layout {
             height: Length::Fill,
-            padding: 12.0,
+            padding: 10.0,
             ..Default::default()
         });
         let mut content = self.stack(&p);
-        content.layout.gap = 9.0;
+        content.layout.gap = 8.0;
         match self.page {
             Page::Main => {
                 let mut summary = self.row(&p);
@@ -680,6 +701,8 @@ impl QuickSettings {
                 );
                 profile.layout.width = Length::Px(112.0);
                 profile.layout.height = Length::Px(32.0);
+                profile.layout.padding = 0.0;
+                profile.layout.padding_edges = Some(Insets::symmetric(0.0, 8.0));
                 profile = profile.class("quick-settings-profile");
                 profile.tooltip = Some("Power mode".into());
                 profile.widget = Widget::Menu {
@@ -698,11 +721,22 @@ impl QuickSettings {
                 summary.children.push(profile);
                 content.children.push(summary);
                 let mut tiles = self.row(&p);
-                let network = self
-                    .state
-                    .network
-                    .as_ref()
-                    .map_or("Unavailable".into(), Network::summary);
+                let network = self.state.network.as_ref().map_or_else(
+                    || "Unavailable".to_owned(),
+                    |network| {
+                        if network.ethernet.is_some() {
+                            "Ethernet".into()
+                        } else if let Some(name) = &network.wireless {
+                            name.clone()
+                        } else if self.state.airplane_mode {
+                            "Airplane mode".into()
+                        } else if network.wifi {
+                            "Wi-Fi on".into()
+                        } else {
+                            "Wi-Fi off".into()
+                        }
+                    },
+                );
                 let network_active = self
                     .state
                     .network
@@ -725,9 +759,7 @@ impl QuickSettings {
                             .bluetooth
                             .map_or("Unavailable", |v| if v { "On" } else { "Off" })
                             .into(),
-                        Target::Command(QuickSettingsCommand::SetBluetooth {
-                            enabled: self.state.bluetooth != Some(true),
-                        }),
+                        Target::Page(Page::Bluetooth),
                         (
                             self.state.bluetooth.is_some(),
                             self.state.bluetooth == Some(true),
@@ -736,6 +768,8 @@ impl QuickSettings {
                 );
                 content.children.push(tiles);
                 let mut audio = self.group(&p);
+                audio.layout.padding = 10.0;
+                audio.layout.gap = 6.0;
                 audio.children.push(self.volume(&p, false));
                 audio.children.push(self.separator());
                 audio.children.push(self.volume(&p, true));
@@ -747,10 +781,114 @@ impl QuickSettings {
                     true,
                 );
                 devices = devices.class("quick-settings-device-link");
-                devices.layout.height = Length::Px(32.0);
+                devices.layout.height = Length::Px(34.0);
+                devices.layout.padding = 0.0;
+                devices.layout.padding_edges = Some(Insets::symmetric(0.0, 10.0));
                 audio.children.push(devices);
                 content.children.push(audio);
+                let selected = self
+                    .media_player
+                    .as_ref()
+                    .and_then(|name| {
+                        self.state
+                            .media
+                            .iter()
+                            .find(|player| &player.bus_name == name)
+                    })
+                    .or_else(|| self.state.media.first())
+                    .cloned();
+                if let Some(player) = selected {
+                    let mut media = self.group(&p);
+                    media.layout.padding = 10.0;
+                    media.layout.gap = 6.0;
+                    if self.state.media.len() > 1 {
+                        let mut switcher = p.button(MEDIA_PLAYER, player.name.clone(), true);
+                        switcher.layout.height = Length::Px(30.0);
+                        switcher.layout.padding = 0.0;
+                        switcher.layout.padding_edges = Some(Insets::symmetric(0.0, 8.0));
+                        switcher.widget = Widget::Menu {
+                            label: player.name.clone(),
+                            items: self
+                                .state
+                                .media
+                                .iter()
+                                .enumerate()
+                                .map(|(index, player)| {
+                                    MenuItem::option(index as u64 + 1, player.name.clone())
+                                })
+                                .collect(),
+                        };
+                        media.children.push(switcher);
+                    } else {
+                        media.children.push(self.label(&p, player.name, true));
+                    }
+                    let mut track = self.row(&p);
+                    if let Some(artwork) = player.artwork
+                        && let Some(image) = UiImage::from_rgba(
+                            artwork.width(),
+                            artwork.height(),
+                            artwork.pixels().to_vec(),
+                        )
+                    {
+                        track.children.push(
+                            Element::new(self.id(), Widget::Image(image, Default::default()))
+                                .layout(Layout {
+                                    width: Length::Px(36.0),
+                                    height: Length::Px(36.0),
+                                    ..Default::default()
+                                }),
+                        );
+                    }
+                    let mut track_text = self.stack(&p);
+                    track_text.layout.gap = 2.0;
+                    track_text.layout.width = Length::Fill;
+                    track_text.children.push(self.label(
+                        &p,
+                        if player.title.is_empty() {
+                            "No track".into()
+                        } else {
+                            player.title
+                        },
+                        false,
+                    ));
+                    if !player.artist.is_empty() {
+                        track_text
+                            .children
+                            .push(self.label(&p, player.artist, true));
+                    }
+                    track.children.push(track_text);
+                    media.children.push(track);
+                    let mut controls = self.row(&p);
+                    for (label, operation, enabled) in [
+                        ("Previous", MediaAction::Previous, player.can_previous),
+                        (
+                            if player.playing { "Pause" } else { "Play" },
+                            MediaAction::PlayPause,
+                            player.can_play_pause,
+                        ),
+                        ("Next", MediaAction::Next, player.can_next),
+                    ] {
+                        let mut control = self.button(
+                            &p,
+                            label,
+                            Target::Command(QuickSettingsCommand::ControlMedia {
+                                bus_name: player.bus_name.clone(),
+                                operation,
+                            }),
+                            enabled,
+                        );
+                        control.layout.height = Length::Px(32.0);
+                        control.layout.padding = 0.0;
+                        control.layout.padding_edges = Some(Insets::symmetric(0.0, 8.0));
+                        controls.children.push(control);
+                    }
+                    media.children.push(controls);
+                    content.children.push(media);
+                }
+
                 let mut display = self.group(&p);
+                display.layout.padding = 10.0;
+                display.layout.gap = 6.0;
                 let mut brightness = self.row(&p);
                 brightness.children.push(self.icon(Icon::Brightness));
                 brightness
@@ -791,6 +929,8 @@ impl QuickSettings {
                 );
                 night = night.class("quick-settings-navigation");
                 night.layout.height = Length::Px(34.0);
+                night.layout.padding = 0.0;
+                night.layout.padding_edges = Some(Insets::symmetric(0.0, 10.0));
                 display.children.push(night);
                 content.children.push(display);
                 if let Some(b) = self.state.battery.clone() {
@@ -798,60 +938,287 @@ impl QuickSettings {
                         .configured_limit
                         .or(b.driver_limit)
                         .map_or_else(|| "Unavailable".to_owned(), |percent| format!("{percent}%"));
-                    content.children.push(self.button(
+                    let mut charge = self.button(
                         &p,
                         format!("Charge limit · {summary}    ›"),
                         Target::Page(Page::Battery),
                         true,
-                    ));
+                    );
+                    charge = charge.class("quick-settings-navigation");
+                    charge.layout.height = Length::Px(34.0);
+                    charge.layout.padding = 0.0;
+                    charge.layout.padding_edges = Some(Insets::symmetric(0.0, 10.0));
+                    content.children.push(charge);
                 }
             }
             Page::Network => {
-                content.children.push(self.button(
-                    &p,
-                    "Manage networks ↗",
-                    Target::Command(QuickSettingsCommand::OpenNetwork),
-                    true,
-                ));
-                if let Some(n) = self.state.network.clone() {
-                    content.children.push(self.label(&p, n.summary(), false));
-                    if n.ethernet.is_some() {
-                        content.children.push(self.button(
-                            &p,
-                            "Disconnect Ethernet",
-                            Target::Command(QuickSettingsCommand::DisconnectEthernet),
-                            true,
-                        ))
-                    }
-                    content.children.push(self.button(
-                        &p,
-                        if n.wifi {
-                            "Wi-Fi · On"
-                        } else {
-                            "Wi-Fi · Off"
-                        },
-                        Target::Command(QuickSettingsCommand::SetWifi { enabled: !n.wifi }),
-                        true,
-                    ));
+                use QuickSettingsCommand::*;
+                if let Some(name) = self.state.wifi_connecting.clone() {
                     content
                         .children
-                        .push(self.label(&p, "Saved connections", false));
-                    for c in n.connections.into_iter().take(64) {
-                        content.children.push(self.button(
+                        .push(self.label(&p, format!("Connecting to {name}…"), true));
+                } else if let Some(error) = self.state.wifi_error.clone() {
+                    content.children.push(self.label(&p, error, true));
+                }
+                if let Some(network) = self.state.network.clone() {
+                    let mut radios = self.group(&p);
+                    radios
+                        .children
+                        .push(self.label(&p, network.summary(), false));
+                    radios.children.push(self.button(
+                        &p,
+                        if self.state.airplane_mode {
+                            "Turn airplane mode off"
+                        } else {
+                            "Turn airplane mode on"
+                        },
+                        Target::Command(SetAirplaneMode {
+                            enabled: !self.state.airplane_mode,
+                        }),
+                        true,
+                    ));
+                    let mut controls = self.row(&p);
+                    controls.children.push(self.button(
+                        &p,
+                        if network.wifi {
+                            "Turn Wi-Fi off"
+                        } else {
+                            "Turn Wi-Fi on"
+                        },
+                        Target::Command(SetWifi {
+                            enabled: !network.wifi,
+                        }),
+                        !self.state.airplane_mode,
+                    ));
+                    if network.wifi {
+                        controls.children.push(self.button(
                             &p,
-                            format!(
-                                "{} · {}",
-                                c.name,
-                                if c.wired { "Ethernet" } else { "Wi-Fi" }
-                            ),
-                            Target::Command(QuickSettingsCommand::Connect { uuid: c.uuid }),
+                            "Scan",
+                            Target::Command(ScanWifi),
                             true,
-                        ))
+                        ));
+                    }
+                    radios.children.push(controls);
+                    if network.ethernet.is_some() {
+                        radios.children.push(self.button(
+                            &p,
+                            "Disconnect Ethernet",
+                            Target::Command(DisconnectEthernet),
+                            true,
+                        ));
+                    }
+                    content.children.push(radios);
+
+                    if network.wifi {
+                        let mut nearby = self.group(&p);
+                        nearby.children.push(self.label(&p, "Nearby Wi-Fi", false));
+                        if network.access_points.is_empty() {
+                            nearby.children.push(self.label(
+                                &p,
+                                "No networks found. Scan to try again.",
+                                true,
+                            ));
+                        }
+                        for point in network.access_points {
+                            let detail = if point.active {
+                                "Disconnect"
+                            } else if point.secured {
+                                "Secured"
+                            } else {
+                                "Open"
+                            };
+                            let label = format!(
+                                "{}
+{} · {}% signal",
+                                point.name, detail, point.strength
+                            );
+                            let saved = network
+                                .connections
+                                .iter()
+                                .find(|saved| !saved.wired && saved.name == point.name);
+                            let row_icon = if point.secured {
+                                Icon::Secured
+                            } else {
+                                Icon::Network
+                            };
+                            let target = if point.active {
+                                Target::Command(DisconnectWifi)
+                            } else if let Some(saved) = saved {
+                                Target::Command(Connect {
+                                    uuid: saved.uuid.clone(),
+                                })
+                            } else if point.personal {
+                                Target::WifiPassword(point)
+                            } else if point.secured {
+                                Target::Command(OpenNetwork)
+                            } else {
+                                Target::Command(ConnectOpen { path: point.path })
+                            };
+                            let mut row = self.row(&p);
+                            row.children.push(self.icon(row_icon));
+                            let mut network_button = self.button(&p, label, target, true);
+                            network_button.layout.width = Length::Fill;
+                            row.children.push(network_button);
+                            nearby.children.push(row);
+                        }
+                        content.children.push(nearby);
+                    }
+                    if !network.connections.is_empty() {
+                        let mut saved = self.group(&p);
+                        saved
+                            .children
+                            .push(self.label(&p, "Saved connections", false));
+                        for connection in network.connections.into_iter().take(64) {
+                            let mut row = self.row(&p);
+                            let mut activate = self.button(
+                                &p,
+                                connection.name,
+                                Target::Command(Connect {
+                                    uuid: connection.uuid.clone(),
+                                }),
+                                connection.wired || network.wifi,
+                            );
+                            activate.layout.width = Length::Fill;
+                            row.children.push(activate);
+                            if !connection.wired {
+                                row.children.push(self.button(
+                                    &p,
+                                    "Forget…",
+                                    Target::Confirm(ForgetWifi {
+                                        uuid: connection.uuid,
+                                    }),
+                                    true,
+                                ));
+                            }
+                            saved.children.push(row);
+                        }
+                        content.children.push(saved);
                     }
                 } else {
                     content
                         .children
-                        .push(self.label(&p, "NetworkManager is unavailable.", true))
+                        .push(self.label(&p, "NetworkManager is unavailable.", true));
+                }
+                content.children.push(self.button(
+                    &p,
+                    "Manage networks ↗",
+                    Target::Command(OpenNetwork),
+                    true,
+                ));
+            }
+            Page::Bluetooth => {
+                use BluetoothAction::*;
+                if let Some(powered) = self.state.bluetooth {
+                    let mut controls = self.row(&p);
+                    controls.children.push(self.button(
+                        &p,
+                        if powered {
+                            "Turn Bluetooth off"
+                        } else {
+                            "Turn Bluetooth on"
+                        },
+                        Target::Command(QuickSettingsCommand::SetBluetooth { enabled: !powered }),
+                        !self.state.airplane_mode,
+                    ));
+                    if powered {
+                        controls.children.push(self.button(
+                            &p,
+                            "Scan",
+                            Target::Command(QuickSettingsCommand::DiscoverBluetooth),
+                            true,
+                        ));
+                    }
+                    content.children.push(controls);
+                    if self.state.bluetooth_pairing {
+                        content
+                            .children
+                            .push(self.label(&p, "Pairing device…", true));
+                        content.children.push(self.button(
+                            &p,
+                            "Cancel pairing",
+                            Target::Command(QuickSettingsCommand::RespondBluetooth {
+                                accepted: false,
+                                value: String::new(),
+                            }),
+                            true,
+                        ));
+                    } else if let Some(error) = self.state.bluetooth_pairing_error.clone() {
+                        content.children.push(self.label(&p, error, true));
+                    }
+                    if powered {
+                        for paired in [true, false] {
+                            let mut group = self.group(&p);
+                            group.children.push(self.label(
+                                &p,
+                                if paired {
+                                    "Paired devices"
+                                } else {
+                                    "Nearby devices"
+                                },
+                                false,
+                            ));
+                            let mut devices = self
+                                .state
+                                .bluetooth_devices
+                                .clone()
+                                .into_iter()
+                                .filter(|device| device.paired == paired)
+                                .peekable();
+                            if devices.peek().is_none() {
+                                group.children.push(self.label(
+                                    &p,
+                                    if paired {
+                                        "No paired devices"
+                                    } else {
+                                        "Scan to find nearby devices"
+                                    },
+                                    true,
+                                ));
+                            }
+                            for device in devices {
+                                let detail = match (device.connected, device.battery) {
+                                    (true, Some(percent)) => {
+                                        format!("Connected · {percent}% battery")
+                                    }
+                                    (true, None) => "Connected".into(),
+                                    _ if paired => "Disconnected".into(),
+                                    _ => "Ready to pair".into(),
+                                };
+                                group.children.push(self.label(&p, device.name, false));
+                                group.children.push(self.label(&p, detail, true));
+                                let (operation, label) = if device.connected {
+                                    (Disconnect, "Disconnect")
+                                } else if paired {
+                                    (Connect, "Connect")
+                                } else {
+                                    (Pair, "Pair")
+                                };
+                                let mut actions = self.row(&p);
+                                actions.children.push(self.button(
+                                    &p,
+                                    label,
+                                    Target::Command(QuickSettingsCommand::BluetoothDevice {
+                                        path: device.path.clone(),
+                                        operation,
+                                    }),
+                                    true,
+                                ));
+                                if paired {
+                                    actions.children.push(self.button(
+                                        &p,
+                                        "Remove…",
+                                        Target::Confirm(QuickSettingsCommand::BluetoothDevice {
+                                            path: device.path,
+                                            operation: Remove,
+                                        }),
+                                        true,
+                                    ));
+                                }
+                                group.children.push(actions);
+                            }
+                            content.children.push(group);
+                        }
+                    }
                 }
             }
             Page::Night => {
@@ -1037,12 +1404,102 @@ impl QuickSettings {
                 gap: 12.0,
                 ..Default::default()
             });
-        dialog.visible = self.confirmation.is_some();
+        dialog.visible = self.has_dialog();
         dialog = dialog.class("quick-settings-dialog");
         dialog.component = Some(ComponentKind::Card);
         dialog.style.background = None;
-        if let Some(command) = self.confirmation.clone() {
+        if let Some(prompt) = self.state.bluetooth_prompt.clone() {
+            let (heading, description, entry, confirm) = match prompt.kind {
+                BluetoothPromptKind::Confirm(code) => (
+                    "Confirm Bluetooth passkey",
+                    format!("Check that the other device shows {code}."),
+                    false,
+                    true,
+                ),
+                BluetoothPromptKind::Display(code) => (
+                    "Bluetooth pairing",
+                    format!("Enter {code} on the other device."),
+                    false,
+                    false,
+                ),
+                BluetoothPromptKind::Pin => (
+                    "Enter Bluetooth PIN",
+                    "Enter the PIN for the other device.".to_owned(),
+                    true,
+                    true,
+                ),
+                BluetoothPromptKind::Passkey => (
+                    "Enter Bluetooth passkey",
+                    "Enter the six digits shown on the other device.".to_owned(),
+                    true,
+                    true,
+                ),
+                BluetoothPromptKind::Authorize => (
+                    "Allow Bluetooth pairing?",
+                    "Allow this device to pair with Knave?".to_owned(),
+                    false,
+                    true,
+                ),
+            };
+            dialog.children.push(self.label(&p, heading, false));
+            dialog.children.push(self.label(&p, description, true));
+            if entry {
+                dialog.children.push(p.button(
+                    WIFI_PASSWORD.0,
+                    "•".repeat(self.wifi_password.chars().count()),
+                    true,
+                ));
+            }
+            let mut actions = self.row(&p);
+            actions
+                .children
+                .push(p.button(CANCEL_CONFIRMATION, "Cancel", true));
+            if confirm {
+                let mut action = p.button(CONFIRM_ACTION, "Confirm", self.valid_pairing_input());
+                action = action.class("quick-settings-confirm");
+                actions.children.push(action);
+            }
+            dialog.children.push(actions);
+        } else if let Some(name) = self
+            .state
+            .wifi_password_prompt
+            .clone()
+            .or_else(|| self.wifi_prompt.as_ref().map(|point| point.name.clone()))
+        {
+            dialog
+                .children
+                .push(self.label(&p, format!("Connect to {name}"), false));
+            dialog.children.push(self.label(&p, "Wi-Fi password", true));
+            let mut field = p.button(
+                WIFI_PASSWORD.0,
+                "•".repeat(self.wifi_password.chars().count()),
+                true,
+            );
+            field.tooltip = Some("Wi-Fi password".into());
+            dialog.children.push(field);
+            let mut actions = self.row(&p);
+            actions
+                .children
+                .push(p.button(CANCEL_CONFIRMATION, "Cancel", true));
+            let mut connect = p.button(CONFIRM_ACTION, "Connect", self.wifi_password.len() >= 8);
+            connect = connect.class("quick-settings-confirm");
+            actions.children.push(connect);
+            dialog.children.push(actions);
+        } else if let Some(command) = self.confirmation.clone() {
             let (title, body, action) = match command {
+                QuickSettingsCommand::BluetoothDevice {
+                    operation: BluetoothAction::Remove,
+                    ..
+                } => (
+                    "Remove Bluetooth device?",
+                    "Pair the device again to reconnect.",
+                    "Remove device",
+                ),
+                QuickSettingsCommand::ForgetWifi { .. } => (
+                    "Forget Wi-Fi network?",
+                    "Connecting again may require the network password.",
+                    "Forget network",
+                ),
                 QuickSettingsCommand::Suspend => {
                     ("Suspend?", "Put the computer to sleep?", "Suspend")
                 }
