@@ -4,6 +4,9 @@ pub const MAX_REQUEST: usize = 2 * 1024 * 1024;
 pub const MAX_SOURCES: usize = 64;
 pub const MAX_SHORTCUTS: usize = 64;
 pub const MAX_BACKGROUND_FIELD: usize = 1024;
+pub const MAX_COLOR_PICKER_DIMENSION: u32 = 16384;
+pub const MAX_COLOR_PICKER_PIXELS: u64 = 32 * 1024 * 1024;
+pub const MAX_COLOR_PICKER_PATH: usize = 4096;
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SourceKind {
@@ -231,6 +234,77 @@ impl BackgroundReply {
     }
 }
 
+/// Request shown by the shell color picker overlay using a captured raw frame.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColorPickerRequest {
+    pub request_id: String,
+    pub app_id: String,
+    /// Owner-only absolute path to raw captured pixel bytes (`height` rows of `stride` bytes).
+    pub frame_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    /// Raw `wl_shm::Format` value reported by the capture protocol.
+    pub format_raw: u32,
+}
+
+/// Chosen sRGB color in `[0.0, 1.0]`, or `None` when the user cancelled.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ColorPickerReply {
+    pub request_id: String,
+    pub color: Option<[f64; 3]>,
+}
+
+impl ColorPickerRequest {
+    /// Validate request identifiers, path shape, and frame dimensions.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.request_id.is_empty()
+            || self.request_id.len() > 256
+            || self.app_id.len() > 1024
+            || self.frame_path.is_empty()
+            || self.frame_path.len() > MAX_COLOR_PICKER_PATH
+            || !self.frame_path.starts_with('/')
+            || self.frame_path.contains('\0')
+        {
+            return Err("unsupported or oversized color picker request".into());
+        }
+        if self.width == 0
+            || self.height == 0
+            || self.width > MAX_COLOR_PICKER_DIMENSION
+            || self.height > MAX_COLOR_PICKER_DIMENSION
+            || u64::from(self.width) * u64::from(self.height) > MAX_COLOR_PICKER_PIXELS
+        {
+            return Err("invalid color picker frame dimensions".into());
+        }
+        let min_stride = u64::from(self.width) * 4;
+        let stride = u64::from(self.stride);
+        if stride < min_stride || stride > min_stride + 4096 {
+            return Err("invalid color picker frame stride".into());
+        }
+        Ok(())
+    }
+}
+
+impl ColorPickerReply {
+    /// Check that the reply matches the request and carries normalized sRGB values.
+    pub fn validate(&self, request: &ColorPickerRequest) -> Result<(), String> {
+        if self.request_id != request.request_id {
+            return Err("color picker reply has the wrong request ID".into());
+        }
+        if let Some(color) = self.color {
+            if !color
+                .iter()
+                .all(|c| c.is_finite() && (0.0..=1.0).contains(c))
+            {
+                return Err("color picker reply contains out-of-range channel".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +427,75 @@ mod tests {
                 request_id: "other".into(),
                 shortcut_id: Some("toggle".into()),
                 trigger: Some("CTRL+F9".into()),
+            }
+            .validate(&request)
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn color_picker_validates_dimensions_paths_and_reply_bounds() {
+        let request = ColorPickerRequest {
+            request_id: "pick-1".into(),
+            app_id: "example.app".into(),
+            frame_path: "/tmp/knave-color-pick-test.raw".into(),
+            width: 1280,
+            height: 800,
+            stride: 1280 * 4,
+            format_raw: 1,
+        };
+        assert!(request.validate().is_ok());
+
+        let mut bad_path = request.clone();
+        bad_path.frame_path = "relative.raw".into();
+        assert!(bad_path.validate().is_err());
+
+        let mut bad_stride = request.clone();
+        bad_stride.stride = 100;
+        assert!(bad_stride.validate().is_err());
+
+        let mut huge = request.clone();
+        huge.width = 10000;
+        huge.height = 10000;
+        huge.stride = 40000;
+        assert!(huge.validate().is_err());
+
+        assert!(
+            ColorPickerReply {
+                request_id: "pick-1".into(),
+                color: Some([0.0, 0.5, 1.0]),
+            }
+            .validate(&request)
+            .is_ok()
+        );
+        assert!(
+            ColorPickerReply {
+                request_id: "pick-1".into(),
+                color: None,
+            }
+            .validate(&request)
+            .is_ok()
+        );
+        assert!(
+            ColorPickerReply {
+                request_id: "pick-1".into(),
+                color: Some([1.1, 0.0, 0.0]),
+            }
+            .validate(&request)
+            .is_err()
+        );
+        assert!(
+            ColorPickerReply {
+                request_id: "pick-1".into(),
+                color: Some([f64::NAN, 0.0, 0.0]),
+            }
+            .validate(&request)
+            .is_err()
+        );
+        assert!(
+            ColorPickerReply {
+                request_id: "other".into(),
+                color: None,
             }
             .validate(&request)
             .is_err()
