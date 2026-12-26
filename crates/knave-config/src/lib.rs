@@ -159,6 +159,94 @@ impl Default for ShellConfig {
         }
     }
 }
+/// Side of the workspace occupied by the master window.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MasterPosition {
+    #[default]
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl MasterPosition {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Left => Self::Top,
+            Self::Top => Self::Right,
+            Self::Right => Self::Bottom,
+            Self::Bottom => Self::Left,
+        }
+    }
+
+    pub fn previous(self) -> Self {
+        match self {
+            Self::Left => Self::Bottom,
+            Self::Bottom => Self::Right,
+            Self::Right => Self::Top,
+            Self::Top => Self::Left,
+        }
+    }
+
+    /// Whether the master and stack areas sit side-by-side (`left`/`right`).
+    pub fn is_horizontal_split(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+}
+
+/// Where newly opened tiled windows are inserted in master-and-stack order.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewWindowPlacement {
+    Master,
+    StackStart,
+    #[default]
+    StackEnd,
+    BeforeFocused,
+    AfterFocused,
+}
+
+impl NewWindowPlacement {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Master => "master",
+            Self::StackStart => "stack_start",
+            Self::StackEnd => "stack_end",
+            Self::BeforeFocused => "before_focused",
+            Self::AfterFocused => "after_focused",
+        }
+    }
+}
+
+/// Master-and-stack tiling defaults under `[compositor.layout]`.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct LayoutConfig {
+    pub master_percent: u8,
+    pub master_position: MasterPosition,
+    pub new_window: NewWindowPlacement,
+}
+
+impl Default for LayoutConfig {
+    fn default() -> Self {
+        Self {
+            master_percent: default_master_percent(),
+            master_position: MasterPosition::default(),
+            new_window: NewWindowPlacement::default(),
+        }
+    }
+}
+
 /// Walk order that focus-switching cycle shortcuts use across windows.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -701,8 +789,8 @@ pub struct CompositorConfig {
     pub locked_power_off_seconds: u32,
     #[serde(default = "default_idle_lock_seconds")]
     pub idle_lock_seconds: u32,
-    #[serde(default = "default_master_percent")]
-    pub master_percent: u8,
+    #[serde(default)]
+    pub layout: LayoutConfig,
     #[serde(default = "default_modkey")]
     pub modkey: String,
     /// Order focus-switching cycle shortcuts walk a workspace's windows in.
@@ -762,7 +850,7 @@ impl Default for CompositorConfig {
             output: OutputConfig::default(),
             idle_lock_seconds: default_idle_lock_seconds(),
             locked_power_off_seconds: default_locked_power_off_seconds(),
-            master_percent: default_master_percent(),
+            layout: LayoutConfig::default(),
             modkey: default_modkey(),
             focus_cycle_order: default_focus_cycle_order(),
             switch_to_new_window_workspace: default_switch_to_new_window_workspace(),
@@ -1062,9 +1150,9 @@ impl Config {
                 "compositor.idle_lock_seconds must be 0–86400".into(),
             ));
         }
-        if !(10..=90).contains(&self.compositor.master_percent) {
+        if !(10..=90).contains(&self.compositor.layout.master_percent) {
             return Err(ConfigError::Invalid(
-                "compositor.master_percent must be between 10 and 90".into(),
+                "compositor.layout.master_percent must be between 10 and 90".into(),
             ));
         }
         if !self.compositor.scale.is_finite() || !(1.0..=4.0).contains(&self.compositor.scale) {
@@ -1567,12 +1655,11 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
         "idle_lock_seconds",
         value(i64::from(config.compositor.idle_lock_seconds)),
     );
-    set_table_value(
-        document,
-        "compositor",
-        "master_percent",
-        value(i64::from(config.compositor.master_percent)),
-    );
+    let mut layout = Table::new();
+    layout["master_percent"] = value(i64::from(config.compositor.layout.master_percent));
+    layout["master_position"] = value(config.compositor.layout.master_position.as_str());
+    layout["new_window"] = value(config.compositor.layout.new_window.as_str());
+    merge_known_table(&mut document["compositor"], "layout", &layout);
     set_table_value(
         document,
         "compositor",
@@ -2220,29 +2307,53 @@ mod tests {
     }
 
     #[test]
-    fn master_percentage_defaults_validates_and_round_trips() {
+    fn layout_config_defaults_validates_and_round_trips() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
-        fs::write(&path, "[compositor]\nunknown_layout_option = 42\n").unwrap();
+        fs::write(
+            &path,
+            "[compositor]\nunknown_layout_option = 42\n[compositor.layout]\nfuture_option = true\n",
+        )
+        .unwrap();
         let mut document = ConfigDocument::load(&path).unwrap();
-        assert_eq!(document.config().compositor.master_percent, 50);
+        assert_eq!(document.config().compositor.layout.master_percent, 50);
+        assert_eq!(
+            document.config().compositor.layout.master_position,
+            MasterPosition::Left
+        );
+        assert_eq!(
+            document.config().compositor.layout.new_window,
+            NewWindowPlacement::StackEnd
+        );
         let mut config = document.config().clone();
         for invalid in [0, 9, 91, 255] {
-            config.compositor.master_percent = invalid;
+            config.compositor.layout.master_percent = invalid;
             assert!(document.write(config.clone()).is_err());
         }
-        for valid in [10, 60, 90] {
-            config.compositor.master_percent = valid;
+        for (percent, position, new_window) in [
+            (10, MasterPosition::Right, NewWindowPlacement::Master),
+            (60, MasterPosition::Top, NewWindowPlacement::StackStart),
+            (
+                75,
+                MasterPosition::Bottom,
+                NewWindowPlacement::BeforeFocused,
+            ),
+            (90, MasterPosition::Left, NewWindowPlacement::AfterFocused),
+            (50, MasterPosition::Left, NewWindowPlacement::StackEnd),
+        ] {
+            config.compositor.layout = LayoutConfig {
+                master_percent: percent,
+                master_position: position,
+                new_window,
+            };
             document.write(config.clone()).unwrap();
+            let reloaded = ConfigDocument::load(&path).unwrap();
             assert_eq!(
-                ConfigDocument::load(&path)
-                    .unwrap()
-                    .config()
-                    .compositor
-                    .master_percent,
-                valid
+                reloaded.config().compositor.layout,
+                config.compositor.layout
             );
             assert!(document.source().contains("unknown_layout_option = 42"));
+            assert!(document.source().contains("future_option = true"));
         }
     }
 

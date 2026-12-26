@@ -8,8 +8,17 @@
 modkey = "Super"
 # Logical-to-buffer output scale, rounded by the Wayland protocol to 1/120ths (1..4).
 scale = 1.0
-# Master width in percent; stack receives the remainder (10..90).
+# Master-and-stack tiling defaults.
+# Live-reloadable via `knave reload`.
+[compositor.layout]
+# Master size in percent; stack receives the remainder (10..90).
 master_percent = 50
+# Side occupied by the master window: "left", "right", "top", or "bottom".
+# Stack windows run vertically for left/right and horizontally for top/bottom.
+master_position = "left"
+# Where new tiled windows are inserted in layout order:
+# "master", "stack_start", "stack_end", "before_focused", or "after_focused".
+new_window = "stack_end"
 # Seconds of inactivity before locking. Set to 0 to disable automatic locking.
 idle_lock_seconds = 600
 locked_power_off_seconds = 60

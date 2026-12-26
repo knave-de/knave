@@ -1,5 +1,5 @@
 //! Hit testing for compositor-owned master and stack dividers.
-use crate::{state::Villain, window_grab::Operation, workspaces::master_width};
+use crate::{state::Villain, window_grab::Operation, workspaces::master_split_boundary};
 use smithay::backend::input::ButtonState;
 
 impl Villain {
@@ -29,25 +29,33 @@ impl Villain {
             return None;
         }
         let weights = self.stack_weights();
+        let vertical_stack = context.position.is_horizontal_split();
         for (pair, neighbors) in slots[1..].windows(2).enumerate() {
-            let upper = neighbors[0].1;
-            let lower = neighbors[1].1;
-            let boundary = (upper.loc.y + upper.size.h + lower.loc.y) / 2;
-            if self.pointer_location.x >= f64::from(upper.loc.x)
-                && self.pointer_location.x < f64::from(upper.loc.x + upper.size.w)
-                && (self.pointer_location.y - f64::from(boundary)).abs() <= 5.0
-            {
-                // Raw slot heights include decorations and gaps.
-                let heights = crate::workspaces::stack_slot_heights(self, &weights);
-                if heights[pair] + heights[pair + 1] < 2 {
+            let first = neighbors[0].1;
+            let second = neighbors[1].1;
+            let hit = if vertical_stack {
+                let boundary = (first.loc.y + first.size.h + second.loc.y) / 2;
+                self.pointer_location.x >= f64::from(first.loc.x)
+                    && self.pointer_location.x < f64::from(first.loc.x + first.size.w)
+                    && (self.pointer_location.y - f64::from(boundary)).abs() <= 5.0
+            } else {
+                let boundary = (first.loc.x + first.size.w + second.loc.x) / 2;
+                self.pointer_location.y >= f64::from(first.loc.y)
+                    && self.pointer_location.y < f64::from(first.loc.y + first.size.h)
+                    && (self.pointer_location.x - f64::from(boundary)).abs() <= 5.0
+            };
+            if hit {
+                // Raw slot extents include decorations and gaps.
+                let sizes = crate::workspaces::stack_slot_sizes(self, &weights);
+                if sizes[pair] + sizes[pair + 1] < 2 {
                     return None;
                 }
                 return Some(Operation::Stack {
                     context,
                     weights,
                     pair,
-                    upper: heights[pair],
-                    lower: heights[pair + 1],
+                    upper: sizes[pair],
+                    lower: sizes[pair + 1],
                 });
             }
         }
@@ -69,14 +77,19 @@ impl Villain {
         let operation = if let Some(operation) = self.stack_divider_under_pointer() {
             operation
         } else if let Some(context) = self.split_under_pointer() {
-            let boundary = context.area.loc.x
-                + master_width(
-                    context.area.size.w,
-                    self.master_ratio(self.active_workspace),
-                );
+            let boundary = master_split_boundary(
+                context.area,
+                self.master_ratio(self.active_workspace),
+                context.position,
+            );
+            let coord = if context.position.is_horizontal_split() {
+                self.pointer_location.x
+            } else {
+                self.pointer_location.y
+            };
             Operation::Master {
                 initial: self.master_override(),
-                offset: self.pointer_location.x - f64::from(boundary),
+                offset: coord - f64::from(boundary),
                 context,
             }
         } else {

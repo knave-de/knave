@@ -547,7 +547,7 @@ class BundleTests(unittest.TestCase):
     def test_feature_config_seeds_defaults_once_and_keeps_edits(self):
         default = dev.feature_config(self.state, 'first')
         shared = self.state / 'config/config.toml'
-        shared.write_text('[compositor]\nmaster_percent = 65\n')
+        shared.write_text('[compositor.layout]\nmaster_percent = 65\n')
         (self.state / 'config/environment').write_text('FEATURE_SETTING=shared\n')
         second = dev.feature_config(self.state, 'second')
         self.assertEqual(second.read_text(), shared.read_text())
