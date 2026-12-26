@@ -282,8 +282,8 @@ python3 scripts/desktop-harness.py --run /tmp/knave-polkit stop
 ```
 
 Use the executable path printed by Cargo. The test-only conversation exercises
-a rejected response, an echo-style prompt followed by a hidden prompt,
-selection and editing, successful delivery and cancellation. Screenshots and
+a rejected password followed by a retry, selection and editing, successful
+delivery and cancellation. Screenshots and
 `polkit-auth.mp4` are saved in the run directory. The fixture uses synthetic
 responses and opens only the nested Wayland socket. Host Polkit, PAM and the
 fingerprint reader require separate verification.

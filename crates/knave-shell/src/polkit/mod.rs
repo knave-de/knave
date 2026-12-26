@@ -204,7 +204,10 @@ impl Agent {
                 if echo {
                     value.push(character);
                 } else {
-                    value.push(if selected { '◉' } else { '•' });
+                    value.push('•');
+                }
+                if selected {
+                    value.push('\u{0332}');
                 }
             }
             if focused && caret == end {

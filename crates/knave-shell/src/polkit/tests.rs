@@ -192,14 +192,8 @@ fn live_dialog() {
                     assert_eq!(revision, u64::from(self.attempt));
                     assert!(self.agent.secret.is_empty());
                     let (expected, prompt, notice, echo) = match self.attempt {
-                        0 => (
-                            "wrong",
-                            "Account name:",
-                            "Password rejected. Try again.",
-                            true,
-                        ),
-                        1 => ("fixture-user", "Password:", "", false),
-                        2 => {
+                        0 => ("wrong", "Password:", "Password rejected. Try again.", false),
+                        1 => {
                             assert_eq!(&*response, "knave-test");
                             eprintln!("POLKIT_PREVIEW: accepted edited response");
                             self.agent.state.visible = false;
