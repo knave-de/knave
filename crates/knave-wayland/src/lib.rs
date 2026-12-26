@@ -2,6 +2,7 @@
 
 mod application;
 mod clipboard;
+pub mod color_picker;
 mod cursor;
 mod focused_app;
 mod gpu;
