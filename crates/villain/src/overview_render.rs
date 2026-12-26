@@ -180,6 +180,16 @@ pub fn elements(
             .into_iter()
             .map(OverviewRenderElement::Cursor),
     );
+    let mut ime_popups = std::mem::take(&mut state.input_method.popups);
+    result.extend(crate::input_method::InputMethodState::render_popups(
+        &mut ime_popups,
+        renderer,
+        Point::from((0, 0)),
+        state.output_size,
+        state.config.output_scale,
+        |surface| state.ime_parent_origin(surface),
+    ));
+    state.input_method.popups = ime_popups;
     let cursor_len = result.len();
     log_slow_stage("cursor_elements", stage_started, cursor_len);
     let stage_started = profile.then(Instant::now);
@@ -771,6 +781,21 @@ pub(crate) fn output_elements(
             .into_iter()
             .map(OverviewRenderElement::Cursor),
     );
+    let output_size = state
+        .space
+        .output_geometry(output)
+        .map(|geo| geo.size)
+        .unwrap_or(state.output_size);
+    let mut ime_popups = std::mem::take(&mut state.input_method.popups);
+    result.extend(crate::input_method::InputMethodState::render_popups(
+        &mut ime_popups,
+        renderer,
+        origin,
+        output_size,
+        scale,
+        |surface| state.ime_parent_origin(surface),
+    ));
+    state.input_method.popups = ime_popups;
     if state.overview_render_output() == Some(output) {
         result.extend(overview_elements(state, renderer, origin)?);
     }

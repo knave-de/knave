@@ -59,7 +59,9 @@ impl Lock {
     pub fn new(handle: &DisplayHandle) -> Self {
         Self {
             manager: SessionLockManagerState::new::<Villain, _>(handle, |client| {
-                client.get_data::<ClientState>().is_some_and(|c| c.locker)
+                client
+                    .get_data::<ClientState>()
+                    .is_some_and(|c| c.locker && c.security_context.is_none())
             }),
             active: false,
             pid: None,

@@ -109,6 +109,10 @@ impl GlobalDispatch<sources::ExtOutputImageCaptureSourceManagerV1, ()> for Villa
     ) {
         init.init(resource, ());
     }
+
+    fn can_view(client: Client, _: &()) -> bool {
+        crate::security_context::is_untrusted_allowed(&client)
+    }
 }
 impl GlobalDispatch<manager::ExtImageCopyCaptureManagerV1, ()> for Villain {
     fn bind(
@@ -120,6 +124,10 @@ impl GlobalDispatch<manager::ExtImageCopyCaptureManagerV1, ()> for Villain {
         init: &mut DataInit<'_, Self>,
     ) {
         init.init(resource, ());
+    }
+
+    fn can_view(client: Client, _: &()) -> bool {
+        crate::security_context::is_untrusted_allowed(&client)
     }
 }
 impl Dispatch<sources::ExtOutputImageCaptureSourceManagerV1, ()> for Villain {

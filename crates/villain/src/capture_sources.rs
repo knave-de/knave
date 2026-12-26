@@ -72,6 +72,10 @@ impl GlobalDispatch<windows::ExtForeignToplevelImageCaptureSourceManagerV1, ()> 
     ) {
         init.init(resource, ());
     }
+
+    fn can_view(client: Client, _: &()) -> bool {
+        crate::security_context::is_untrusted_allowed(&client)
+    }
 }
 impl Dispatch<windows::ExtForeignToplevelImageCaptureSourceManagerV1, ()> for Villain {
     fn request(
@@ -108,6 +112,10 @@ impl GlobalDispatch<workspace::KnaveWorkspaceCaptureManagerV1, ()> for Villain {
     ) {
         init.init(resource, ())
             .workspace_count(state.workspaces.len() as u32);
+    }
+
+    fn can_view(client: Client, _: &()) -> bool {
+        crate::security_context::is_untrusted_allowed(&client)
     }
 }
 impl Dispatch<workspace::KnaveWorkspaceCaptureManagerV1, ()> for Villain {

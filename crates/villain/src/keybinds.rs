@@ -873,6 +873,17 @@ pub(crate) fn handle_keyboard_key_from_source(
     key_state: KeyState,
     time: u32,
 ) {
+    handle_keyboard_key_from_source_ex(state, source, code, key_state, time, false);
+}
+
+pub(crate) fn handle_keyboard_key_from_source_ex(
+    state: &mut Villain,
+    source: smithay::input::keyboard::KeyboardSource,
+    code: Keycode,
+    key_state: KeyState,
+    time: u32,
+    bypass_grab: bool,
+) {
     let pressed = key_state == KeyState::Pressed;
     let keyboard = state.keyboard.clone();
     let serial = SERIAL_COUNTER.next_serial();
@@ -1038,14 +1049,25 @@ pub(crate) fn handle_keyboard_key_from_source(
         .unwrap_or((FilterResult::Forward, false));
     let action = match result {
         FilterResult::Forward => {
-            keyboard.input_forward(
-                state,
-                code,
-                key_state,
-                serial,
-                smithay::backend::input::InputTime::from_millis(time),
-                mods_changed,
-            );
+            if bypass_grab {
+                keyboard.input_forward_bypassing_grab(
+                    state,
+                    code,
+                    key_state,
+                    serial,
+                    smithay::backend::input::InputTime::from_millis(time),
+                    mods_changed,
+                );
+            } else {
+                keyboard.input_forward(
+                    state,
+                    code,
+                    key_state,
+                    serial,
+                    smithay::backend::input::InputTime::from_millis(time),
+                    mods_changed,
+                );
+            }
             None
         }
         FilterResult::Intercept(action) => {

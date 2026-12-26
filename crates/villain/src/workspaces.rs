@@ -736,6 +736,7 @@ impl Villain {
         let (min, max) = self.window_constraints(window);
         let floating = parent.is_some()
             || fixed_size(min, max)
+            || window.toplevel().is_some_and(crate::xdg_dialog::is_dialog)
             || window.x11_surface().is_some_and(|surface| {
                 surface.window_type() == Some(smithay::xwayland::xwm::WmWindowType::Dialog)
             });
