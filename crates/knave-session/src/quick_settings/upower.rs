@@ -96,6 +96,51 @@ async fn settings(connection: &Connection, path: &OwnedObjectPath) -> Result<Cha
     })
 }
 
+pub(super) async fn display_battery(connection: &Connection) -> Result<Option<Battery>, String> {
+    tokio::time::timeout(QUERY_TIMEOUT, async {
+        let proxy = zbus::Proxy::new(connection, NAME, ROOT, ROOT_IFACE)
+            .await
+            .map_err(|e| e.to_string())?;
+        let path: OwnedObjectPath = proxy
+            .call("GetDisplayDevice", &())
+            .await
+            .map_err(|e| e.to_string())?;
+        let (kind, visible) = tokio::try_join!(
+            property::<u32>(connection, &path, "Type"),
+            property::<bool>(connection, &path, "IsPresent"),
+        )?;
+        if kind != 2 || !visible {
+            return Ok(None);
+        }
+        let (percent, state) = tokio::try_join!(
+            property::<f64>(connection, &path, "Percentage"),
+            property::<u32>(connection, &path, "State"),
+        )?;
+        if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
+            return Err("UPower reported an invalid battery percentage".into());
+        }
+        let status = match state {
+            1 => "Charging",
+            2 => "Discharging",
+            3 => "Empty",
+            4 => "Full",
+            5 => "Pending charge",
+            6 => "Pending discharge",
+            _ => "Unknown",
+        };
+        Ok(Some(Battery {
+            name: "Battery".into(),
+            percent: percent.round() as u8,
+            status: status.into(),
+            driver_limit: None,
+            configured_limit: None,
+            charge_limit: None,
+        }))
+    })
+    .await
+    .map_err(|_| "UPower display battery query timed out".to_owned())?
+}
+
 pub async fn query(connection: &Connection, battery: &Battery) -> Result<ChargeLimit, String> {
     tokio::time::timeout(QUERY_TIMEOUT, async {
         let path = matching_device(connection, &battery.name)

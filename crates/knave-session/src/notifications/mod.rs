@@ -1,5 +1,5 @@
 //! One session-owned notification service. Name acquisition is strictly first-owner-wins.
-mod image;
+pub(crate) mod image;
 mod model;
 mod store;
 #[cfg(test)]

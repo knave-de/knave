@@ -99,6 +99,10 @@ fn raw(value: &OwnedValue) -> Option<NotificationImage> {
     )?))
 }
 fn file(value: &str) -> Option<NotificationImage> {
+    preview(read_local_image(value)?)
+}
+
+pub(crate) fn read_local_image(value: &str) -> Option<DynamicImage> {
     if value.len() > 4096 || value.contains('\0') {
         return None;
     }
@@ -151,7 +155,7 @@ fn file(value: &str) -> Option<NotificationImage> {
         .unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder).ok()?;
     image.apply_orientation(orientation);
-    preview(image)
+    Some(image)
 }
 
 #[cfg(test)]

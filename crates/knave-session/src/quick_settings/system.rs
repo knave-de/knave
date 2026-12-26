@@ -40,67 +40,6 @@ pub async fn run(program: &str, args: &[&str]) -> Result<String, String> {
         .await
         .map_err(|_| format!("{program}: timed out"))?
 }
-pub fn fields(line: &str) -> Vec<String> {
-    let mut fields = vec![String::new()];
-    let mut escaped = false;
-    for c in line.chars() {
-        if escaped {
-            fields.last_mut().unwrap().push(c);
-            escaped = false
-        } else if c == '\\' {
-            escaped = true
-        } else if c == ':' {
-            fields.push(String::new())
-        } else {
-            fields.last_mut().unwrap().push(c)
-        }
-    }
-    fields
-}
-pub async fn network() -> Result<Network, String> {
-    let (devices, radio, connections) = tokio::join!(
-        run(
-            "nmcli",
-            &[
-                "-t",
-                "-f",
-                "DEVICE,TYPE,STATE,CONNECTION",
-                "device",
-                "status"
-            ]
-        ),
-        run("nmcli", &["radio", "wifi"]),
-        run(
-            "nmcli",
-            &["-t", "-f", "UUID,NAME,TYPE", "connection", "show"]
-        )
-    );
-    let mut n = Network {
-        wifi: radio?.trim() == "enabled",
-        ..Default::default()
-    };
-    for line in devices?.lines().take(64) {
-        let f = fields(line);
-        if f.len() == 4 && f[2] == "connected" {
-            match f[1].as_str() {
-                "ethernet" => n.ethernet = Some(f[0].clone()),
-                "wifi" => n.wireless = Some(f[3].clone()),
-                _ => {}
-            }
-        }
-    }
-    for line in connections?.lines().take(128) {
-        let f = fields(line);
-        if f.len() == 3 && matches!(f[2].as_str(), "802-11-wireless" | "802-3-ethernet") {
-            n.connections.push(NetworkConnection {
-                uuid: f[0].clone(),
-                name: f[1].chars().take(120).collect(),
-                wired: f[2] == "802-3-ethernet",
-            })
-        }
-    }
-    Ok(n)
-}
 pub fn parse_volume(text: &str) -> Result<Volume, String> {
     let value = text
         .split_whitespace()
@@ -139,34 +78,6 @@ pub async fn brightness() -> Result<u8, String> {
         .and_then(|l| l.split(',').nth(3))
         .and_then(|v| v.trim_end_matches('%').parse().ok())
         .ok_or("brightness unavailable".into())
-}
-pub async fn bluetooth() -> Result<bool, String> {
-    let text = run("bluetoothctl", &["show"]).await?;
-    text.lines()
-        .find_map(|l| l.trim().strip_prefix("Powered: "))
-        .map(|v| v == "yes")
-        .ok_or("Bluetooth adapter unavailable".into())
-}
-pub async fn power() -> Result<Power, String> {
-    let (active, available) = tokio::join!(
-        run("powerprofilesctl", &["get"]),
-        run("powerprofilesctl", &["list"])
-    );
-    let available = available?
-        .lines()
-        .filter_map(|l| {
-            let l = l
-                .trim()
-                .trim_start_matches('*')
-                .trim()
-                .trim_end_matches(':');
-            matches!(l, "power-saver" | "balanced" | "performance").then(|| l.to_owned())
-        })
-        .collect();
-    Ok(Power {
-        active: active?.trim().into(),
-        available,
-    })
 }
 pub fn battery_at(root: &Path) -> Result<Option<Battery>, String> {
     let mut entries = std::fs::read_dir(root)
@@ -396,11 +307,7 @@ pub async fn set_charge(name: &str, percent: u8) -> Result<u8, String> {
 mod tests {
     use super::*;
     #[test]
-    fn escaped_nmcli_fields_and_invalid_audio() {
-        assert_eq!(
-            fields(r"uuid:Office\: Wi-Fi:802-11-wireless"),
-            vec!["uuid", "Office: Wi-Fi", "802-11-wireless"]
-        );
+    fn rejects_invalid_audio() {
         assert!(parse_volume("Volume: NaN").is_err());
         assert!(parse_volume("Volume: -1").is_err());
         assert_eq!(

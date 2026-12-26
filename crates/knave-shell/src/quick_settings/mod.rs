@@ -9,6 +9,7 @@ use knave_wayland::{
     quick_settings::QuickSettingsClient,
 };
 use std::collections::HashMap;
+use zeroize::{Zeroize, Zeroizing};
 const PANEL: ElementId = ElementId(1);
 const CLOSE: u64 = 2;
 const BACK: u64 = 3;
@@ -21,6 +22,8 @@ const START: u64 = 9;
 const END: u64 = 10;
 const POWER: u64 = 11;
 const PROFILE: u64 = 15;
+const MEDIA_PLAYER: u64 = 16;
+const WIFI_PASSWORD: ElementId = ElementId(17);
 const CONFIRMATION: u64 = 12;
 const CANCEL_CONFIRMATION: u64 = 13;
 const CONFIRM_ACTION: u64 = 14;
@@ -29,6 +32,7 @@ enum Page {
     #[default]
     Main,
     Network,
+    Bluetooth,
     Night,
     Battery,
 }
@@ -36,6 +40,8 @@ enum Page {
 enum Target {
     Page(Page),
     Command(QuickSettingsCommand),
+    Confirm(QuickSettingsCommand),
+    WifiPassword(AccessPoint),
     NightToggle,
     Schedule,
     ApplyLimit,
@@ -58,6 +64,10 @@ pub struct QuickSettings {
     size: [f32; 2],
     dirty: bool,
     page: Page,
+    media_player: Option<String>,
+    wifi_prompt: Option<AccessPoint>,
+    wifi_password: Zeroizing<String>,
+    focus_password: bool,
     targets: HashMap<ElementId, Target>,
     error: Option<String>,
     connected: bool,
@@ -100,6 +110,10 @@ impl QuickSettings {
             size: [0.0; 2],
             dirty: true,
             page: Page::Main,
+            media_player: None,
+            wifi_prompt: None,
+            wifi_password: Zeroizing::default(),
+            focus_password: false,
             targets: HashMap::new(),
             error: None,
             connected: false,
@@ -120,6 +134,7 @@ impl QuickSettings {
     }
     fn send(&mut self, c: QuickSettingsCommand) {
         if matches!(c, QuickSettingsCommand::Close) {
+            self.clear_password();
             self.state.open = false;
             self.closing = true;
             self.dirty = true;
@@ -133,6 +148,18 @@ impl QuickSettings {
         }
     }
     fn apply(&mut self, mut state: QuickSettingsSnapshot) {
+        if self.state.bluetooth_prompt != state.bluetooth_prompt
+            || self.state.wifi_password_prompt != state.wifi_password_prompt
+        {
+            self.clear_password();
+            self.focus_password = state.wifi_password_prompt.is_some()
+                || state.bluetooth_prompt.as_ref().is_some_and(|prompt| {
+                    matches!(
+                        prompt.kind,
+                        BluetoothPromptKind::Pin | BluetoothPromptKind::Passkey
+                    )
+                });
+        }
         if self.closing {
             if state.open {
                 state.open = false;
@@ -171,6 +198,12 @@ impl QuickSettings {
             end: self.night.end,
         }
     }
+    fn has_dialog(&self) -> bool {
+        self.confirmation.is_some()
+            || self.wifi_prompt.is_some()
+            || self.state.wifi_password_prompt.is_some()
+            || self.state.bluetooth_prompt.is_some()
+    }
     fn dismiss_confirmation(&mut self) {
         self.scene.close_popup();
         self.confirmation = None;
@@ -190,12 +223,80 @@ impl QuickSettings {
         };
         self.dirty = true;
     }
+    fn valid_pairing_input(&self) -> bool {
+        match self
+            .state
+            .bluetooth_prompt
+            .as_ref()
+            .map(|prompt| &prompt.kind)
+        {
+            Some(BluetoothPromptKind::Pin) => (1..=16).contains(&self.wifi_password.len()),
+            Some(BluetoothPromptKind::Passkey) => {
+                self.wifi_password.len() == 6
+                    && self.wifi_password.bytes().all(|byte| byte.is_ascii_digit())
+            }
+            Some(BluetoothPromptKind::Display(_)) | None => false,
+            _ => true,
+        }
+    }
+
+    fn clear_password(&mut self) {
+        self.wifi_prompt = None;
+        self.wifi_password.zeroize();
+        self.focus_password = false;
+        self.dirty = true;
+    }
+
     fn activate(&mut self, id: ElementId) {
         if id.0 == CANCEL_CONFIRMATION {
+            if self.state.wifi_password_prompt.take().is_some() {
+                self.send(QuickSettingsCommand::RespondWifi { password: None });
+            }
+            if self.state.bluetooth_prompt.take().is_some() || self.state.bluetooth_pairing {
+                self.send(QuickSettingsCommand::RespondBluetooth {
+                    accepted: false,
+                    value: String::new(),
+                });
+            }
+            self.clear_password();
             self.dismiss_confirmation();
             return;
         }
         if id.0 == CONFIRM_ACTION {
+            if self.state.wifi_password_prompt.is_some() {
+                if self.wifi_password.len() >= 8 {
+                    let password = WifiPassword(self.wifi_password.to_string());
+                    self.state.wifi_password_prompt = None;
+                    self.clear_password();
+                    self.send(QuickSettingsCommand::RespondWifi {
+                        password: Some(password),
+                    });
+                }
+                return;
+            }
+            if self.state.bluetooth_prompt.is_some() {
+                if self.valid_pairing_input() {
+                    self.state.bluetooth_prompt = None;
+                    let value = self.wifi_password.to_string();
+                    self.clear_password();
+                    self.send(QuickSettingsCommand::RespondBluetooth {
+                        accepted: true,
+                        value,
+                    });
+                }
+                return;
+            }
+            if let Some(point) = self.wifi_prompt.as_ref() {
+                if self.wifi_password.len() >= 8 {
+                    let command = QuickSettingsCommand::ConnectPersonal {
+                        path: point.path.clone(),
+                        password: WifiPassword(self.wifi_password.to_string()),
+                    };
+                    self.clear_password();
+                    self.send(command);
+                }
+                return;
+            }
             if let Some(c) = self.confirmation.clone() {
                 self.dismiss_confirmation();
                 self.send(c);
@@ -222,6 +323,16 @@ impl QuickSettings {
                 self.night = self.state.night;
                 self.confirmation = None;
                 self.dirty = true
+            }
+            Some(Target::WifiPassword(point)) => {
+                self.clear_password();
+                self.wifi_prompt = Some(point);
+                self.focus_password = true;
+                self.error = None;
+            }
+            Some(Target::Confirm(c)) => {
+                self.confirmation = Some(c);
+                self.dirty = true;
             }
             Some(Target::Command(c)) => {
                 self.error = None;
@@ -369,6 +480,7 @@ impl Application for QuickSettings {
         self.client = Some(QuickSettingsClient::start(w))
     }
     fn surface_unmapped(&mut self) {
+        self.clear_password();
         if self.authenticating {
             self.auth_unmap_focus_loss = true;
         }
@@ -449,6 +561,43 @@ impl Application for QuickSettings {
         self.scene.cursor()
     }
     fn input(&mut self, event: Input) {
+        if (self.wifi_prompt.is_some()
+            || self.state.bluetooth_prompt.is_some()
+            || self.state.wifi_password_prompt.is_some())
+            && self.scene.focus() == Some(WIFI_PASSWORD)
+        {
+            match event {
+                Input::Text(mut text) => {
+                    if self.wifi_password.len() + text.len() <= 64 {
+                        self.wifi_password
+                            .extend(text.chars().filter(|c| !c.is_control()));
+                    }
+                    text.zeroize();
+                    self.dirty = true;
+                    return;
+                }
+                Input::Key {
+                    key: Key::Backspace | Key::Delete,
+                    pressed: true,
+                    ..
+                } => {
+                    let mut shortened = Zeroizing::new(self.wifi_password.to_string());
+                    shortened.pop();
+                    self.wifi_password = shortened;
+                    self.dirty = true;
+                    return;
+                }
+                Input::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    ..
+                } => {
+                    self.activate(ElementId(CONFIRM_ACTION));
+                    return;
+                }
+                _ => {}
+            }
+        }
         if matches!(
             event,
             Input::Key {
@@ -457,6 +606,13 @@ impl Application for QuickSettings {
                 ..
             }
         ) {
+            if self.wifi_prompt.is_some()
+                || self.state.bluetooth_prompt.is_some()
+                || self.state.wifi_password_prompt.is_some()
+            {
+                self.activate(ElementId(CANCEL_CONFIRMATION));
+                return;
+            }
             if self.confirmation.is_some() {
                 self.dismiss_confirmation();
                 return;
@@ -490,8 +646,8 @@ impl Application for QuickSettings {
         }
         if let Input::PointerDown(p) = &event {
             self.pressed = true;
-            self.outside = self.confirmation.is_none()
-                && self.scene.bounds(PANEL).is_some_and(|r| !contains(r, *p));
+            self.outside =
+                !self.has_dialog() && self.scene.bounds(PANEL).is_some_and(|r| !contains(r, *p));
         }
         let release = matches!(
             event,
@@ -501,6 +657,13 @@ impl Application for QuickSettings {
         match result.action {
             Some(Action::Activated(id)) => self.activate(id),
             Some(Action::Selected(id, value)) if id.0 == POWER => self.select_power(value),
+            Some(Action::Selected(id, value)) if id.0 == MEDIA_PLAYER => {
+                self.media_player = value
+                    .checked_sub(1)
+                    .and_then(|i| self.state.media.get(i as usize))
+                    .map(|player| player.bus_name.clone());
+                self.dirty = true;
+            }
             Some(Action::Selected(id, value)) if id.0 == PROFILE => {
                 if let Some(profile) = value
                     .checked_sub(1)
@@ -515,7 +678,9 @@ impl Application for QuickSettings {
                     self.send(QuickSettingsCommand::SetPowerProfile { profile });
                 }
             }
-            Some(Action::PopupClosed(_)) => self.dismiss_confirmation(),
+            Some(Action::PopupClosed(id)) if id.0 == CONFIRMATION => {
+                self.activate(ElementId(CANCEL_CONFIRMATION));
+            }
             Some(Action::ValueChanged(id, v)) => self.value(id, v, !self.pressed),
             Some(Action::ValueCommitted(id, v)) => self.value(id, v, true),
             _ => {}
@@ -542,14 +707,21 @@ impl Application for QuickSettings {
     fn frame(&mut self, size: [f32; 2], text: &mut dyn TextMeasurer) -> &DisplayList {
         if self.dirty || self.size != size {
             self.size = size;
+            if !self.has_dialog() {
+                self.scene.close_popup();
+            }
             let tree = self.compose();
             if let Err(e) = self.scene.replace(tree) {
                 self.error = Some(e.to_string())
             }
-            if self.confirmation.is_some() {
+            if self.has_dialog() {
                 let _ = self.scene.open_popup(ElementId(CONFIRMATION));
             }
             self.scene.layout(size, text);
+            if self.focus_password {
+                let _ = self.scene.set_focus(Some(WIFI_PASSWORD));
+                self.focus_password = false;
+            }
             if self.focus_on_open {
                 let _ = self.scene.set_focus(Some(ElementId(CLOSE)));
                 self.focus_on_open = false

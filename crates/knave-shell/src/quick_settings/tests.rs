@@ -285,6 +285,80 @@ fn power_confirmation_is_modal_survives_updates_and_escape_cancels() {
     assert!(app.surface_visible());
 }
 #[test]
+fn network_and_bluetooth_prompts_trap_focus_and_release_it_when_finished() {
+    let mut app = app();
+    let size = [1280.0, 800.0];
+    app.frame(size, &mut Metrics);
+
+    let mut snapshot = app.state.clone();
+    snapshot.wifi_password_prompt = Some("Studio".into());
+    app.apply(snapshot);
+    app.frame(size, &mut Metrics);
+    assert_eq!(app.scene.focus(), Some(WIFI_PASSWORD));
+    assert!(app.scene.set_focus(Some(ElementId(CLOSE))).is_err());
+    assert!(app.scene.bounds(ElementId(CONFIRMATION)).unwrap().height > 0.0);
+
+    let mut snapshot = app.state.clone();
+    snapshot.wifi_password_prompt = None;
+    app.apply(snapshot);
+    app.frame(size, &mut Metrics);
+    assert!(app.scene.set_focus(Some(ElementId(CLOSE))).is_ok());
+
+    let mut snapshot = app.state.clone();
+    snapshot.bluetooth_prompt = Some(BluetoothPrompt {
+        kind: BluetoothPromptKind::Confirm("419627".into()),
+    });
+    app.apply(snapshot);
+    app.frame(size, &mut Metrics);
+    assert!(app.scene.set_focus(Some(ElementId(CLOSE))).is_err());
+    click(&mut app, CONFIRM_ACTION);
+    app.frame(size, &mut Metrics);
+    assert!(app.state.bluetooth_prompt.is_none());
+    assert!(app.scene.set_focus(Some(ElementId(CLOSE))).is_ok());
+
+    let mut snapshot = app.state.clone();
+    snapshot.wifi_password_prompt = Some("Studio".into());
+    app.apply(snapshot);
+    app.frame(size, &mut Metrics);
+    app.input(Input::PointerDown([10.0, 10.0]));
+    app.input(Input::PointerUp([10.0, 10.0]));
+    app.frame(size, &mut Metrics);
+    assert!(app.state.wifi_password_prompt.is_none());
+    assert!(app.state.open);
+    assert!(app.surface_visible());
+}
+
+#[test]
+fn main_page_with_media_fits_charge_limit_at_800px_height() {
+    let mut app = app();
+    let mut snapshot = app.state.clone();
+    snapshot.media = vec![MediaPlayer {
+        bus_name: "org.mpris.MediaPlayer2.Studio".into(),
+        name: "Studio".into(),
+        title: "Night Drive".into(),
+        artist: "Studio Quartet".into(),
+        artwork: None,
+        playing: true,
+        can_play_pause: true,
+        can_previous: true,
+        can_next: true,
+    }];
+    app.apply(snapshot);
+    app.frame([1280.0, 800.0], &mut Metrics);
+    let panel = app.scene.bounds(PANEL).unwrap();
+    let charge = app
+        .targets
+        .iter()
+        .find(|(_, target)| matches!(target, Target::Page(Page::Battery)))
+        .map(|(id, _)| app.scene.bounds(*id).unwrap())
+        .unwrap();
+    assert!(
+        charge.y >= panel.y && charge.y + charge.height <= panel.y + panel.height,
+        "{charge:?} outside {panel:?}"
+    );
+}
+
+#[test]
 fn brightness_home_reaches_one_percent_and_authentication_releases_input() {
     let mut app = app();
     app.frame([1280.0, 800.0], &mut Metrics);
@@ -406,12 +480,7 @@ fn compact_root_keeps_device_controls_visible_and_tiles_side_by_side() {
             .unwrap()
     };
     let network = target(|t| matches!(t, Target::Page(Page::Network)));
-    let bluetooth = target(|t| {
-        matches!(
-            t,
-            Target::Command(QuickSettingsCommand::SetBluetooth { .. })
-        )
-    });
+    let bluetooth = target(|t| matches!(t, Target::Page(Page::Bluetooth)));
     assert_eq!(network.y, bluetooth.y);
     assert!(network.x + network.width <= bluetooth.x);
     assert!(app.scene.bounds(ElementId(PROFILE)).unwrap().y < network.y);
@@ -489,12 +558,7 @@ fn row_icons_are_vertically_centered() {
     let bluetooth = *app
         .targets
         .iter()
-        .find(|(_, t)| {
-            matches!(
-                t,
-                Target::Command(QuickSettingsCommand::SetBluetooth { .. })
-            )
-        })
+        .find(|(_, t)| matches!(t, Target::Page(Page::Bluetooth)))
         .unwrap()
         .0;
     for owner in [ElementId(POWER), network, bluetooth] {
