@@ -1549,7 +1549,7 @@ mod tests {
         assert!(!state.has_external_output());
         state.handle_switch_toggle(Switch::Lid, SwitchState::On);
         assert!(state.input_ext.lid_closed);
-        // Clean up any spawned swaylock child if swaylock is installed on the host.
+        // Clean up the locker and marker created by this direct compositor probe.
         if state.session_lock.active {
             state.session_lock.active = false;
             state.session_lock.pid = None;

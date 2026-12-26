@@ -121,7 +121,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             base-devel ca-certificates curl gawk git glib2 gzip libdrm libinput \
-            libx11 libxcb libxcursor libxkbcommon libxkbcommon-x11 mesa pkgconf \
+            libx11 libxcb libxcursor libxkbcommon libxkbcommon-x11 mesa pam pkgconf \
             polkit seatd sqlite systemd-libs tar wayland wayland-protocols
 
       - name: Install build dependencies (fedora)
@@ -132,7 +132,7 @@ jobs:
             libX11-devel libXcursor-devel libdrm-devel libglvnd-devel \
             libinput-devel libseat-devel libxcb-devel libxkbcommon-devel \
             libxkbcommon-x11-devel mesa-libEGL-devel mesa-libgbm-devel \
-            pkgconf-pkg-config polkit-devel sqlite-devel systemd-devel tar \
+            pam-devel pkgconf-pkg-config polkit-devel sqlite-devel systemd-devel tar \
             wayland-devel wayland-protocols-devel
 
       - name: Install build dependencies (debian)
@@ -143,7 +143,7 @@ jobs:
           apt-get update
           apt-get install --no-install-recommends -y \
             build-essential ca-certificates curl gawk git libdrm-dev libegl-dev \
-            libgbm-dev libgles-dev libglib2.0-dev libinput-dev \
+            libgbm-dev libgles-dev libglib2.0-dev libinput-dev libpam0g-dev \
             libpolkit-agent-1-dev libpolkit-gobject-1-dev libseat-dev \
             libsqlite3-dev libudev-dev libwayland-dev libx11-xcb-dev \
             libxcb1-dev libxcursor-dev libxkbcommon-dev libxkbcommon-x11-dev \

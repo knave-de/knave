@@ -9,6 +9,7 @@ mod harness_ready;
 mod ime;
 pub mod notifications;
 pub mod quick_settings;
+pub mod session_lock;
 mod shm_layer;
 mod snapshot;
 mod theme;

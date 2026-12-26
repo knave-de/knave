@@ -127,39 +127,11 @@ impl Villain {
                 ..Default::default()
             }),
         )?;
-        let mut command = Command::new("swaylock");
+        // Locking must still work after an update replaces the executable on disk.
+        let mut command = Command::new("/proc/self/exe");
         crate::unrestrict_application_egl(&mut command);
-        if let Some(image) = knave_config::DataDirectories::from_environment()
-            .0
-            .into_iter()
-            .map(|root| root.join("knave/themes/knave/wallpapers/dark-monochrome.png"))
-            .find(|path| path.is_file())
-        {
-            command.arg("--image").arg(image);
-        }
         let child = command
-            .args([
-                "--config",
-                "/dev/null",
-                "--color",
-                "132938",
-                "--show-failed-attempts",
-                "--indicator-idle-visible",
-                "--indicator-radius",
-                "68",
-                "--indicator-thickness",
-                "5",
-                "--inside-color",
-                "102432ee",
-                "--ring-color",
-                "65c8ea",
-                "--key-hl-color",
-                "ffffff",
-                "--line-color",
-                "102432",
-                "--text-color",
-                "ffffff",
-            ])
+            .arg("lock")
             .envs(self.application_environment())
             .env("WAYLAND_SOCKET", "0")
             .stdin(Stdio::from(std::os::fd::OwnedFd::from(client)))

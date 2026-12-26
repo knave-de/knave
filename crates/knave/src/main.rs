@@ -8,6 +8,7 @@ fn usage() -> &'static str {
   knave session start|check
   knave config path|init|check|print
   knave update [--check]
+  knave lock
   knave reload
   knave snapshot|windows|workspaces|devices|keybinds|watch|active-window|active-workspace|desktop-version
   knave dispatch <command> [args...]"
@@ -46,6 +47,10 @@ fn run(args: &[String]) -> Result<(), String> {
     match (command.as_str(), rest) {
         ("--help" | "-h", []) => println!("{}", usage()),
         ("version", []) => println!("knave {}", env!("CARGO_PKG_VERSION")),
+        ("lock", []) if std::env::var_os("WAYLAND_SOCKET").as_deref() == Some("0".as_ref()) => {
+            return knave_shell::lock::run();
+        }
+        ("lock", []) => return knavectl::run(&["dispatch".into(), "lock".into()]),
         ("--internal", args) => return internal(args),
         ("session", [action]) => match action.as_str() {
             "start" => knave_session::run_default(villain::direct_device_for_backend)

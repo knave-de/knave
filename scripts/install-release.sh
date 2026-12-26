@@ -219,8 +219,6 @@ if $register_session; then
 fi
 check_distro
 check_libraries
-command -v swaylock >/dev/null 2>&1 ||
-    printf 'Warning: screen locking requires Swaylock and its PAM configuration on the target system.\n' >&2
 
 # An unchanged session file needs no root, so a per-user update without a
 # terminal (Knave's update notification) does not need sudo.

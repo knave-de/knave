@@ -7,12 +7,12 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import signal
 import subprocess
 import tempfile
 import time
+import tomllib
 
 
 HARNESS = Path(__file__).with_name("desktop-harness.py")
@@ -22,24 +22,42 @@ spec.loader.exec_module(harness)
 
 
 def fixture(root, args):
-    # Only this child uses the test PAM stack. Never modify system PAM files.
+    # The harness process tree uses a disposable PAM stack.
     pam = root / "pam"
     pam.mkdir()
-    db = root / "users"
-    db.write_text(f"{getpass.getuser()}:fixture123:swaylock\n")
+    for name in ("login", "knave-lock"):
+        db = root / f"{name}.users"
+        db.write_text(f"{getpass.getuser()}:fixture123:{name}\n")
+        (pam / name).write_text(
+            f"auth required {args.matrix} passdb={db}\n"
+            f"account required {args.matrix} passdb={db}\n"
+        )
     (pam / "other").write_text("auth required pam_deny.so\n")
-    (pam / "swaylock").write_text(f"auth required {args.matrix} passdb={db}\n")
-    wrapper = root / "swaylock"
-    wrapper.write_text(
-        "#!/bin/sh\n"
-        f"export PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR={shlex.quote(str(pam))}\n"
-        f"export LD_PRELOAD={shlex.quote(str(args.wrapper))}\n"
-        f'exec {shlex.quote(str(args.locker))} "$@"\n'
-    )
-    wrapper.chmod(0o700)
     for name in ("nmcli", "wpctl", "pactl", "bluetoothctl"):
         (root / name).symlink_to(shutil.which("false"))
-    return dict(os.environ, PATH=f"{root}:{os.environ['PATH']}")
+    return dict(
+        os.environ,
+        PATH=f"{root}:{os.environ['PATH']}",
+        PAM_WRAPPER="1",
+        PAM_WRAPPER_SERVICE_DIR=str(pam),
+        LD_PRELOAD=str(args.wrapper),
+        DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={root / 'no-system-bus'}",
+    )
+
+
+def wait_for_harness_slot():
+    def is_harness(path):
+        try:
+            argv = path.read_bytes().split(b"\0")
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
+            return False
+        return b"_serve" in argv and any(
+            arg.endswith(b"/desktop-harness.py") or arg == b"desktop-harness.py" for arg in argv
+        )
+
+    while sum(is_harness(path) for path in Path("/proc").glob("[0-9]*/cmdline")) >= 2:
+        print("Two desktop harness sessions are running. Waiting for a slot.", flush=True)
+        time.sleep(5)
 
 
 def descendants(pid):
@@ -74,17 +92,25 @@ def exercise(run):
     def locker():
         for pid in descendants(parent):
             try:
-                if Path(f"/proc/{pid}/comm").read_text().strip() == "swaylock":
+                if Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[1:] == [b"lock", b""]:
                     return pid
             except FileNotFoundError:
                 continue
         return None
 
+    def wait_until(predicate, message, timeout=15):
+        deadline = time.monotonic() + timeout
+        while not predicate():
+            assert time.monotonic() < deadline, message
+            time.sleep(0.1)
+
+    def unlocked():
+        return not list((runtime / "knave").glob("locked-*")) and not locker()
+
     def unlock():
         call("type", "fixture123")
         call("key", "Return")
-        time.sleep(1)
-        assert not locker(), "test password did not restore the desktop"
+        wait_until(unlocked, "test password did not restore the desktop")
 
     time.sleep(1)
     call("record-start", "session-lock")
@@ -94,7 +120,14 @@ def exercise(run):
     shot("lock")
     first = locker()
     assert first
+    for crop in ("1280x800+0+0", "960x600+1280+0"):
+        value = subprocess.check_output([
+            "magick", run / "lock.png", "-crop", crop, "-format", "%[fx:mean]", "info:"
+        ])
+        assert float(value) > 0.01, f"missing lock UI on output {crop}"
+
     cli("dispatch", "quit", success=False)
+    cli("dispatch", "screenshot", "output", "save", success=False)
     call("key", "Super_L+2")
     shot("blocked")
     os.kill(first, signal.SIGKILL)
@@ -106,12 +139,12 @@ def exercise(run):
     call("key", "space")
     time.sleep(1)
     shot("recovered")
-    assert locker() and locker() != first
+    wait_until(lambda: locker() not in (None, first), "locker did not restart")
     call("type", "wrong")
     call("key", "Return")
     time.sleep(1)
     shot("rejected")
-    assert locker()
+    assert locker() and list((runtime / "knave").glob("locked-*"))
     time.sleep(3)
     unlock()
     shot("unlocked")
@@ -119,25 +152,29 @@ def exercise(run):
     time.sleep(1)
     call("click", 1202, 72, 1)
     shot("power")
-    call("click", 1190, 102, 1)
-    time.sleep(1)
+    call("key", "Return")
+    wait_until(locker, "Quick Settings power menu did not lock the session")
     shot("menu-lock")
-    assert locker()
     unlock()
     shot("restored")
     print(call("record-stop"))
-    cli("dispatch", "lock")
+    cli("lock")
     assert locker()
     unlock()
-    with (run / "config.toml").open("a") as config:
-        config.write("\n[compositor]\nidle_lock_seconds = 4\n")
+    config_path = run / "config.toml"
+    config = tomllib.loads(config_path.read_text())
+    config.setdefault("compositor", {})["idle_lock_seconds"] = 4
+    config_path.write_text(
+        "\n".join(f"{json.dumps(key)} = {harness.toml_value(value)}" for key, value in config.items()) + "\n"
+    )
     cli("reload")
     time.sleep(2.5)
     call("key", "Shift_L")
     time.sleep(2.5)
     assert not locker(), "physical input did not reset the idle timer"
     time.sleep(2.3)
-    assert locker(), "idle lock did not start"
+    wait_until(locker, "idle lock did not start")
+    cli("lock")
     unlock()
     print("Shortcut, IPC, crash containment, authentication, power menu and idle checks passed")
 
@@ -146,18 +183,22 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("run", type=Path)
     parser.add_argument("--display", type=int, default=131)
-    parser.add_argument("--locker", type=Path, default=Path("/usr/bin/swaylock"))
+    parser.add_argument("--config", type=Path)
     parser.add_argument("--wrapper", type=Path, default=Path("/usr/lib/libpam_wrapper.so"))
     parser.add_argument("--matrix", type=Path, default=Path("/usr/lib/pam_wrapper/pam_matrix.so"))
     args = parser.parse_args()
-    for path in (args.locker, args.wrapper, args.matrix):
+    for path in (args.wrapper, args.matrix):
         if not path.is_absolute() or not path.is_file():
             parser.error(f"missing absolute fixture path: {path}")
     with tempfile.TemporaryDirectory() as directory:
-        subprocess.run([
+        command = [
             "python", HARNESS, "--run", args.run, "start", "--display", str(args.display),
             "--profile", "debug", "--no-vnc", "--two-outputs", "--size", "2240x800",
-        ], env=fixture(Path(directory), args), check=True)
+        ]
+        if args.config:
+            command.extend(["--config", str(args.config.resolve())])
+        wait_for_harness_slot()
+        subprocess.run(command, env=fixture(Path(directory), args), check=True)
         try:
             exercise(args.run)
         finally:

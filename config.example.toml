@@ -330,3 +330,12 @@ enabled = true
 # Reports the preference to applications through the portal; it currently does
 # not disable Villain workspace transitions.
 reduced_motion = false
+
+
+# Optional native lock screen settings. The wallpaper and light/dark scheme
+# inherit the desktop appearance unless you set a wallpaper here.
+# [lock]
+# layout = "centered" # or "split" on wider displays
+# blur_radius = 12 # 0–64, with 0 for a sharp wallpaper
+# clock_format = "%H:%M" # strftime, e.g. "%I:%M %p" for 12-hour time
+# wallpaper = "/absolute/path/to/lock-wallpaper.png"

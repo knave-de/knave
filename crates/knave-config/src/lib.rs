@@ -21,6 +21,7 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 pub mod appearance;
 pub mod bar;
 pub mod gesture;
+pub mod lock;
 pub mod notifications;
 pub mod updates;
 pub mod wallpaper;
@@ -1061,6 +1062,8 @@ pub struct Config {
     #[serde(default)]
     pub updates: updates::UpdatesConfig,
     #[serde(default)]
+    pub lock: lock::LockConfig,
+    #[serde(default)]
     pub portal: PortalConfig,
     #[serde(default)]
     pub appearance: AppearanceConfig,
@@ -1101,6 +1104,7 @@ impl Config {
         }
         self.notifications.validate()?;
         self.quick_settings.validate()?;
+        self.lock.validate()?;
         if self.session.startup.len() > 64 {
             return Err(ConfigError::Invalid(
                 "session.startup must contain at most 64 commands".into(),
@@ -1570,6 +1574,9 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
 
     notifications::apply(document, &config.notifications);
     updates::apply(document, &config.updates);
+    if config.lock != previous.lock {
+        lock::apply(document, &config.lock);
+    }
     // Harness/config serializers may normalize the projection to an inline table.
     if let Some(table) = document
         .get("compositor")
