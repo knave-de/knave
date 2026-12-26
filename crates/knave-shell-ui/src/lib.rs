@@ -24,6 +24,7 @@ pub enum UiAction {
     ToggleNotifications,
     ToggleQuickSettings,
     Applet(u64),
+    PluginItem(u64),
     FocusWorkspace(WorkspaceId),
     FocusWindow(WindowId),
     RestoreWindow(WindowId),

@@ -63,6 +63,10 @@ fresh runtime directory, then retries a real control-socket status request until
 the daemon is listening. Shell signals require configured Wayland/GPU state and
 a desktop snapshot. The bar additionally waits for a compositor frame callback;
 the hidden Overview signals when its configured service can handle desktop state.
+Use `start --plugins-config /path/to/plugins.toml` to copy plugin registrations
+into the isolated XDG config home before the session starts. Use absolute paths
+for local plugin commands.
+
 An older Shell build times out and is cleaned up instead of reporting readiness.
 
 Use `start --display 94 --vnc-port 5994` for another concurrent session. The

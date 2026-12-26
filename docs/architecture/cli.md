@@ -26,6 +26,12 @@ the record that names its channel and mode; see
 See the [configuration precedence](configuration.md#ownership-and-writes)
 for the user path, system directories, and isolated `KNAVE_CONFIG` override.
 
+## Plugins
+
+Use `knave plugin` to install registry releases, manage grants and pairing,
+and control managed plugins in the selected Wayland session. See the
+[plugin guide](../../plugins/README.md) for commands and example clients.
+
 ## Desktop control CLI
 
 Desktop-control invocations of `knave` send one request to the active desktop

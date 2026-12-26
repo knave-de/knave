@@ -1,6 +1,10 @@
 //! Complete status bar presentation shared by desktop and overview hosts.
 use crate::{DisplayList, UiScene};
-use knave_desktop_api::{DesktopSnapshot, notifications::NotificationSnapshot};
+use knave_desktop_api::{
+    DesktopSnapshot,
+    notifications::NotificationSnapshot,
+    plugin_bar::{Group, Item},
+};
 use knave_ui::{
     Color, Rect, TextStyle,
     toolkit::{
@@ -26,6 +30,13 @@ pub struct Applet {
     pub title: String,
     pub image: Option<knave_ui::UiImage>,
     pub attention: bool,
+}
+
+/// Shell-resolved presentation of a plugin contribution.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginItem {
+    pub item: Item,
+    pub image: Option<knave_ui::UiImage>,
 }
 
 /// Which workspace a status bar marks as current.
@@ -278,6 +289,39 @@ impl StatusBar {
         status: crate::status_icons::SystemStatus,
         config: &BarConfig,
     ) -> Self {
+        Self::with_plugins(
+            revision,
+            width,
+            height,
+            desktop,
+            notifications_enabled,
+            notifications,
+            applets,
+            focused_icon,
+            current,
+            status,
+            config,
+            &[],
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_plugins(
+        revision: u64,
+        width: f32,
+        height: f32,
+        desktop: Option<&DesktopSnapshot>,
+        notifications_enabled: bool,
+        notifications: Option<&NotificationSnapshot>,
+        applets: &[Applet],
+        focused_icon: Option<&knave_ui::UiImage>,
+        current: CurrentWorkspace<'_>,
+        status: crate::status_icons::SystemStatus,
+        config: &BarConfig,
+        plugins: &[PluginItem],
+        hovered: Option<u64>,
+    ) -> Self {
         let metrics = Metrics::new(height);
         let focus = desktop.and_then(|snapshot| current.window(snapshot));
         let title = focus
@@ -331,6 +375,8 @@ impl StatusBar {
                 | BarModule::Power => painter.standalone(placed.module, placed.x, placed.width),
             }
         }
+
+        painter.plugins(width, &plan.placed, plugins, hovered);
 
         // Islands paint below every action and content node.
         let mut island_nodes = Vec::new();
@@ -941,6 +987,76 @@ impl Painter<'_> {
         }
     }
 
+    fn plugins(
+        &mut self,
+        width: f32,
+        placed: &[Placed],
+        plugins: &[PluginItem],
+        hovered: Option<u64>,
+    ) {
+        let mut free = vec![(EDGE, width - EDGE)];
+        for module in placed {
+            let start = module.x - GROUP_GAP;
+            let end = module.x + module.width + GROUP_GAP;
+            free = free
+                .into_iter()
+                .flat_map(|(a, b)| {
+                    [(a, b.min(start)), (a.max(end), b)]
+                        .into_iter()
+                        .filter(|(a, b)| a < b)
+                })
+                .collect();
+        }
+        for (index, plugin) in plugins.iter().enumerate() {
+            let item = &plugin.item;
+            let text_width = (item.text.chars().count() as f32 * 8.0).clamp(24.0, 140.0);
+            let icon_width = if plugin.image.is_some() { 20.0 } else { 0.0 };
+            let item_width = text_width + icon_width + 12.0;
+            let preferred = match item.group {
+                Group::Left => 0.0,
+                Group::Center => width / 2.0,
+                Group::Right => width,
+            };
+            let best = free
+                .iter()
+                .enumerate()
+                .filter(|(_, (a, b))| b - a >= item_width)
+                .map(|(index, &(a, b))| {
+                    let x = (preferred - item_width / 2.0).clamp(a, b - item_width);
+                    (index, x, (preferred - x - item_width / 2.0).abs())
+                })
+                .min_by(|left, right| left.2.total_cmp(&right.2));
+            let Some((gap, x, _)) = best else { continue };
+            let (a, b) = free.swap_remove(gap);
+            free.extend([(a, x - GROUP_GAP), (x + item_width + GROUP_GAP, b)]);
+            let id = 100_000 + index as u64 * 2;
+            let metrics = self.metrics;
+            self.scene.target(
+                Rect::new(x, metrics.island_y, item_width, metrics.island_h),
+                crate::UiAction::PluginItem(item.id),
+            );
+            if let Some(image) = &plugin.image {
+                self.icon(id, x + 6.0, image.clone());
+            }
+            let text = if hovered == Some(item.id) {
+                item.tooltip.as_deref().unwrap_or(&item.text)
+            } else {
+                &item.text
+            };
+            self.scene.push(crate::UiNode::Label {
+                id: crate::NodeId(id + 1),
+                bounds: Rect::new(
+                    x + 6.0 + icon_width,
+                    metrics.island_y,
+                    text_width,
+                    metrics.island_h,
+                ),
+                color: Color::TEXT,
+                text: crate::bounded_text(text, (text_width / 8.0) as usize),
+            });
+        }
+    }
+
     fn tray(&mut self, x: f32, width: f32, applets: &[Applet]) {
         if applets.is_empty() {
             return;
@@ -1263,7 +1379,7 @@ fn action_class(action: crate::UiAction) -> &'static str {
         crate::UiAction::FocusWorkspace(_) => "statusbar__workspace-action",
         crate::UiAction::ToggleNotifications => "statusbar__notifications-action",
         crate::UiAction::ToggleQuickSettings => "statusbar__quick-settings-action",
-        crate::UiAction::Applet(_) => "statusbar__applet-action",
+        crate::UiAction::Applet(_) | crate::UiAction::PluginItem(_) => "statusbar__applet-action",
         _ => "statusbar__action",
     }
 }
@@ -1291,6 +1407,7 @@ fn node_class(node: &crate::UiNode) -> &'static str {
             40_012 => "statusbar__dnd-marker",
             40_013 => "statusbar__notification-state",
             10..=9_999 => "statusbar__workspace-label",
+            100_000.. => "statusbar__content",
             20_000.. => "statusbar__applet-label",
             _ => "statusbar__content",
         },

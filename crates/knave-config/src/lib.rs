@@ -22,6 +22,7 @@ pub mod appearance;
 pub mod bar;
 pub mod gesture;
 pub mod notifications;
+pub mod plugins;
 pub mod updates;
 pub mod wallpaper;
 pub use appearance::WindowAppearance;
@@ -2142,6 +2143,10 @@ fn config_path() -> Result<PathBuf, ConfigError> {
     if let Some(path) = std::env::var_os("KNAVE_CONFIG") {
         return Ok(path.into());
     }
+    user_config_path()
+}
+
+fn user_config_path() -> Result<PathBuf, ConfigError> {
     if let Some(path) = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())

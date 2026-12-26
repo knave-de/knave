@@ -112,6 +112,7 @@ impl Engine {
 struct Service {
     engine: Arc<Mutex<Engine>>,
     wake: Arc<Notify>,
+    events: super::plugins::Events,
     image_jobs: Arc<tokio::sync::Semaphore>,
 }
 fn failure(e: impl ToString) -> fdo::Error {
@@ -270,10 +271,12 @@ impl Service {
                 None
             });
         }
+        let title = incoming.summary.clone();
         let mut engine = self.engine.lock().await;
         let (id, signals) = engine
             .change(|m| m.notify(incoming, now_ms()))
             .map_err(failure)?;
+        self.events.notification(title);
         emit(connection, signals).await.map_err(failure)?;
         self.wake.notify_one();
         Ok(id)
@@ -370,15 +373,19 @@ async fn recovery_notice(service: &Service, connection: &Connection) -> Result<(
 
 impl NotificationService {
     pub fn start(config: Config) -> Result<Self, String> {
-        Self::start_session(config, false)
+        Self::start_session(config, false, super::plugins::Events::new())
     }
-    pub(super) fn start_session(config: Config, recovered: bool) -> Result<Self, String> {
+    pub(super) fn start_session(
+        config: Config,
+        recovered: bool,
+        events: super::plugins::Events,
+    ) -> Result<Self, String> {
         let (stop, receive) = oneshot::channel();
         let (ready, result) = std::sync::mpsc::sync_channel(1);
         let thread=std::thread::Builder::new().name("knave-notifications".into()).spawn(move||{
             let runtime=match tokio::runtime::Builder::new_current_thread().enable_all().build(){Ok(r)=>r,Err(e)=>{let _=ready.send(Err(e.to_string()));return}};
             runtime.block_on(async move {
-                let setup=setup(config).await;
+                let setup=setup(config, events).await;
                 match setup {
                     Ok((service,connection))=>{
                         let proxy = match zbus::fdo::DBusProxy::new(&connection).await { Ok(p)=>p,Err(e)=>{let _=ready.send(Err(e.to_string()));return} };
@@ -448,19 +455,32 @@ impl Drop for NotificationService {
         }
     }
 }
-async fn setup(config: Config) -> Result<(Service, Connection), String> {
+async fn setup(
+    config: Config,
+    events: super::plugins::Events,
+) -> Result<(Service, Connection), String> {
     let connection = zbus::connection::Builder::session()
         .map_err(|e| e.to_string())?
         .method_timeout(Duration::from_secs(2))
         .build()
         .await
         .map_err(|e| e.to_string())?;
-    setup_on(config, connection, store::Store::path()?).await
+    setup_with_events(config, connection, store::Store::path()?, events).await
 }
+#[cfg(test)]
 async fn setup_on(
     config: Config,
     connection: Connection,
     path: std::path::PathBuf,
+) -> Result<(Service, Connection), String> {
+    setup_with_events(config, connection, path, super::plugins::Events::new()).await
+}
+
+async fn setup_with_events(
+    config: Config,
+    connection: Connection,
+    path: std::path::PathBuf,
+    events: super::plugins::Events,
 ) -> Result<(Service, Connection), String> {
     // Do not queue or permit replacement. Losing this race never causes a retry or takeover.
     connection
@@ -477,6 +497,7 @@ async fn setup_on(
     let service = Service {
         engine: Arc::new(Mutex::new(engine)),
         wake: Arc::new(Notify::new()),
+        events,
         image_jobs: Arc::new(tokio::sync::Semaphore::new(2)),
     };
     connection

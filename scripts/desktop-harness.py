@@ -217,6 +217,10 @@ class Harness:
         if Path(f'/tmp/.X11-unix/X{self.args.display}').exists():
             raise RuntimeError('display already exists; choose another --display')
         write_config(self.directory / 'config.toml', self.args, self.binaries)
+        if self.args.plugins_config:
+            destination = self.directory / 'config-home' / 'knave' / 'plugins.toml'
+            destination.parent.mkdir(exist_ok=True)
+            shutil.copyfile(self.args.plugins_config, destination)
         run([str(self.binaries['knave']), 'config', 'check'], env=self.env)
         auth = self.directory / 'Xauthority'
         auth.touch(mode=0o600)
@@ -588,6 +592,7 @@ def parser():
         command.add_argument('--display', type=int, default=92)
         command.add_argument('--size', default='1280x800')
         command.add_argument('--config', type=Path, help='copy of a config to test; source is never modified')
+        command.add_argument('--plugins-config', type=Path, help='copy of a plugins.toml to test')
         command.add_argument('--vnc-port', type=int, default=5992)
         command.add_argument('--no-vnc', action='store_const', const=0, dest='vnc_port')
     for name in ('status', 'stop', 'snapshot', 'record-stop', 'portal-check'):
@@ -618,6 +623,8 @@ def main():
             raise ValueError('invalid display or VNC port')
         if args.config:
             args.config = args.config.resolve()
+        if args.plugins_config:
+            args.plugins_config = args.plugins_config.resolve(strict=True)
         if args.bundle:
             args.bundle = args.bundle.resolve(strict=True)
     if args.command == '_serve':
@@ -637,6 +644,8 @@ def main():
             command += ['--three-outputs']
         if args.config:
             command += ['--config', str(args.config)]
+        if args.plugins_config:
+            command += ['--plugins-config', str(args.plugins_config)]
         if args.bundle:
             command += ['--bundle', str(args.bundle)]
         print(json.dumps(start_daemon(command, args.run), indent=2))
