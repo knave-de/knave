@@ -56,6 +56,7 @@ struct DrmOutput {
     output: Output,
     damage: OutputDamageTracker,
     vrr: crate::vrr::VrrState,
+    hdr: crate::drm_hdr::DrmHdrState,
     /// A reload or VT resume requested re-checking the configured DRM mode.
     mode_check_pending: bool,
     /// A queued flip has not completed yet.
@@ -98,7 +99,39 @@ pub struct Tty {
     input_devices: Vec<smithay::reexports::input::Device>,
 }
 
+impl Drop for Tty {
+    fn drop(&mut self) {
+        if self.active {
+            for entry in &mut self.outputs {
+                if entry.hdr.active {
+                    entry.hdr.restore_sdr(&self.drm, entry.connector);
+                }
+            }
+        }
+    }
+}
+
 impl Tty {
+    pub(crate) fn output_hdr_active(&self, output_name: &str) -> bool {
+        self.outputs
+            .iter()
+            .find(|entry| entry.output.name() == output_name)
+            .is_some_and(|entry| entry.hdr.active)
+    }
+
+    pub(crate) fn sync_all_hdr(&mut self, rules: &[knave_config::DisplayConfig]) -> bool {
+        let mut changed = false;
+        for entry in &mut self.outputs {
+            let name = entry.output.name();
+            let enable = crate::color_management::resolve_hdr_enabled(rules, &name);
+            if entry.hdr.sync(&self.drm, entry.connector, &name, enable) {
+                entry.dirty = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub(crate) fn clear_mirror_cache(&mut self) {
         self.mirror_cache = None;
     }
@@ -772,12 +805,19 @@ pub fn init(
         output.set_preferred(wl_mode);
         state.space.map_output(&output, placement.location);
         let damage = OutputDamageTracker::from_output(&output);
+        let mut hdr = crate::drm_hdr::DrmHdrState::probe(&drm, connector_handle);
+        let want_hdr =
+            crate::color_management::resolve_hdr_enabled(&output_config.display, &output.name());
+        if want_hdr {
+            hdr.sync(&drm, connector_handle, &output.name(), true);
+        }
         outputs.push(DrmOutput {
             surface,
             connector: connector_handle,
             output,
             damage,
             vrr: crate::vrr::VrrState::new(vrr_support),
+            hdr,
             mode_check_pending: false,
             pending: false,
             lock_flip: false,
@@ -1049,13 +1089,25 @@ impl Tty {
         if state.appearance_renderer.retired_pending() {
             state.request_repaint();
         }
-        let elements = if state.gamma_control.is_active(&drm.output.name()) {
+        let output_ref = drm.output.clone();
+        let output_name = drm.output.name();
+        let hdr_active = drm.hdr.active;
+        let elements = state.apply_color_management(
+            &mut self.renderer,
+            &output_ref,
+            hdr_active,
+            size,
+            scale,
+            elements,
+        )?;
+        let elements = if state.gamma_control.is_active(&output_name) {
             elements
         } else {
             state
                 .night_light
                 .apply(index, &mut self.renderer, size, scale, elements)?
         };
+        let drm = &mut self.outputs[index];
         let result = drm.damage.render_output(
             &mut self.renderer,
             &mut framebuffer,
@@ -1118,6 +1170,15 @@ impl Tty {
                 if state.appearance_renderer.retired_pending() {
                     state.request_repaint();
                 }
+                let primary_hdr_active = self.outputs[0].hdr.active;
+                let elements = state.apply_color_management(
+                    &mut self.renderer,
+                    &primary_output,
+                    primary_hdr_active,
+                    primary_size,
+                    primary_scale,
+                    elements,
+                )?;
                 let elements = if state.gamma_control.is_active(&primary_output.name()) {
                     elements
                 } else {
@@ -2016,6 +2077,9 @@ mod tests {
                 name: "DP-*".into(),
                 mode: Some("2560x1440@165".into()),
                 vrr: Some(knave_config::VrrMode::On),
+                hdr: None,
+                sdr_brightness: None,
+                color_management: None,
                 transform: None,
                 scale: None,
                 position: None,
@@ -2025,6 +2089,9 @@ mod tests {
                 name: "DP-1".into(),
                 mode: None,
                 vrr: Some(knave_config::VrrMode::Fullscreen),
+                hdr: None,
+                sdr_brightness: None,
+                color_management: None,
                 transform: None,
                 scale: None,
                 position: None,

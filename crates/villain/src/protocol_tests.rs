@@ -21,7 +21,18 @@ use wayland_protocols::{
         ext_workspace_group_handle_v1, ext_workspace_handle_v1, ext_workspace_manager_v1,
     },
     wp::{
+        alpha_modifier::v1::client::{wp_alpha_modifier_surface_v1, wp_alpha_modifier_v1},
+        color_management::v1::client::{
+            wp_color_management_output_v1, wp_color_management_surface_feedback_v1,
+            wp_color_management_surface_v1, wp_color_manager_v1,
+            wp_image_description_creator_icc_v1, wp_image_description_creator_params_v1,
+            wp_image_description_info_v1, wp_image_description_v1,
+        },
+        commit_timing::v1::client::{wp_commit_timer_v1, wp_commit_timing_manager_v1},
+        content_type::v1::client::{wp_content_type_manager_v1, wp_content_type_v1},
+        fifo::v1::client::{wp_fifo_manager_v1, wp_fifo_v1},
         security_context::v1::client::{wp_security_context_manager_v1, wp_security_context_v1},
+        tearing_control::v1::client::{wp_tearing_control_manager_v1, wp_tearing_control_v1},
         text_input::zv3::client::{zwp_text_input_manager_v3, zwp_text_input_v3},
     },
     xdg::{
@@ -65,6 +76,14 @@ struct TestClient {
     ime_activated: usize,
     text_input_entered: usize,
     text_input_committed: Vec<String>,
+    cm_done: bool,
+    cm_features: Vec<wp_color_manager_v1::Feature>,
+    cm_ready_ids: Vec<u32>,
+    cm_failed: usize,
+    cm_info_tf: Option<wp_color_manager_v1::TransferFunction>,
+    cm_info_primaries: Option<wp_color_manager_v1::Primaries>,
+    cm_info_done: bool,
+    cm_info_max_cll: Option<u32>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for TestClient {
@@ -721,5 +740,283 @@ fn ext_workspace_output_management_power_gamma_and_ime() {
         queue_a.roundtrip(&mut a).unwrap();
         queue_b.roundtrip(&mut b).unwrap();
         assert!(b.ime_activated >= 1);
+    });
+}
+
+impl Dispatch<wp_color_manager_v1::WpColorManagerV1, ()> for TestClient {
+    fn event(
+        state: &mut Self,
+        _: &wp_color_manager_v1::WpColorManagerV1,
+        event: wp_color_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wp_color_manager_v1::Event::SupportedFeature {
+                feature: WEnum::Value(f),
+            } => {
+                state.cm_features.push(f);
+            }
+            wp_color_manager_v1::Event::Done => state.cm_done = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wp_image_description_v1::WpImageDescriptionV1, ()> for TestClient {
+    fn event(
+        state: &mut Self,
+        _: &wp_image_description_v1::WpImageDescriptionV1,
+        event: wp_image_description_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wp_image_description_v1::Event::Ready { identity } => state.cm_ready_ids.push(identity),
+            wp_image_description_v1::Event::Failed { .. } => state.cm_failed += 1,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wp_image_description_info_v1::WpImageDescriptionInfoV1, ()> for TestClient {
+    fn event(
+        state: &mut Self,
+        _: &wp_image_description_info_v1::WpImageDescriptionInfoV1,
+        event: wp_image_description_info_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wp_image_description_info_v1::Event::TfNamed {
+                tf: WEnum::Value(v),
+            } => {
+                state.cm_info_tf = Some(v);
+            }
+            wp_image_description_info_v1::Event::PrimariesNamed {
+                primaries: WEnum::Value(v),
+            } => {
+                state.cm_info_primaries = Some(v);
+            }
+            wp_image_description_info_v1::Event::TargetMaxCll { max_cll } => {
+                state.cm_info_max_cll = Some(max_cll);
+            }
+            wp_image_description_info_v1::Event::Done => state.cm_info_done = true,
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(TestClient: ignore wp_fifo_manager_v1::WpFifoManagerV1);
+delegate_noop!(TestClient: ignore wp_fifo_v1::WpFifoV1);
+delegate_noop!(TestClient: ignore wp_commit_timing_manager_v1::WpCommitTimingManagerV1);
+delegate_noop!(TestClient: ignore wp_commit_timer_v1::WpCommitTimerV1);
+delegate_noop!(TestClient: ignore wp_content_type_manager_v1::WpContentTypeManagerV1);
+delegate_noop!(TestClient: ignore wp_content_type_v1::WpContentTypeV1);
+delegate_noop!(TestClient: ignore wp_alpha_modifier_v1::WpAlphaModifierV1);
+delegate_noop!(TestClient: ignore wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1);
+delegate_noop!(TestClient: ignore wp_tearing_control_manager_v1::WpTearingControlManagerV1);
+delegate_noop!(TestClient: ignore wp_tearing_control_v1::WpTearingControlV1);
+delegate_noop!(TestClient: ignore wp_color_management_output_v1::WpColorManagementOutputV1);
+delegate_noop!(TestClient: ignore wp_color_management_surface_v1::WpColorManagementSurfaceV1);
+delegate_noop!(TestClient: ignore wp_color_management_surface_feedback_v1::WpColorManagementSurfaceFeedbackV1);
+delegate_noop!(TestClient: ignore wp_image_description_creator_icc_v1::WpImageDescriptionCreatorIccV1);
+delegate_noop!(TestClient: ignore wp_image_description_creator_params_v1::WpImageDescriptionCreatorParamsV1);
+
+#[test]
+fn game_mode_tearing_and_color_management_protocols() {
+    use std::io::Write;
+    use std::os::fd::AsFd;
+
+    run_with_villain(|stream_a, _stream_b, sender| {
+        let (globals, mut queue, qh) = connect(stream_a);
+        let mut client = TestClient::default();
+
+        let comp: wl_compositor::WlCompositor = globals.bind(&qh, 1..=4, ()).unwrap();
+        let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
+        let wl_out: wl_output::WlOutput = globals.bind(&qh, 1..=4, ()).unwrap();
+
+        // Bind all four Game Mode frame protocols.
+        let fifo_mgr: wp_fifo_manager_v1::WpFifoManagerV1 = globals.bind(&qh, 1..=1, ()).unwrap();
+        let ct_mgr: wp_commit_timing_manager_v1::WpCommitTimingManagerV1 =
+            globals.bind(&qh, 1..=1, ()).unwrap();
+        let content_mgr: wp_content_type_manager_v1::WpContentTypeManagerV1 =
+            globals.bind(&qh, 1..=1, ()).unwrap();
+        let alpha_mgr: wp_alpha_modifier_v1::WpAlphaModifierV1 =
+            globals.bind(&qh, 1..=1, ()).unwrap();
+        let tear_mgr: wp_tearing_control_manager_v1::WpTearingControlManagerV1 =
+            globals.bind(&qh, 1..=1, ()).unwrap();
+        let cm: wp_color_manager_v1::WpColorManagerV1 = globals.bind(&qh, 1..=1, ()).unwrap();
+
+        queue.roundtrip(&mut client).unwrap();
+        assert!(client.cm_done);
+        assert!(
+            client
+                .cm_features
+                .contains(&wp_color_manager_v1::Feature::Parametric)
+        );
+        assert!(
+            client
+                .cm_features
+                .contains(&wp_color_manager_v1::Feature::IccV2V4)
+        );
+        assert!(
+            client
+                .cm_features
+                .contains(&wp_color_manager_v1::Feature::WindowsScrgb)
+        );
+
+        let surf = comp.create_surface(&qh, ());
+        let xdg = wm.get_xdg_surface(&surf, &qh, ());
+        let top = xdg.get_toplevel(&qh, ());
+        top.set_app_id("hdr-game".into());
+
+        let _fifo = fifo_mgr.get_fifo(&surf, &qh, ());
+        let _timer = ct_mgr.get_timer(&surf, &qh, ());
+        let content = content_mgr.get_surface_content_type(&surf, &qh, ());
+        content.set_content_type(wp_content_type_v1::Type::Game);
+        let alpha = alpha_mgr.get_surface(&surf, &qh, ());
+        alpha.set_multiplier(u32::MAX / 2);
+        let tearing = tear_mgr.get_tearing_control(&surf, &qh, ());
+        tearing.set_presentation_hint(wp_tearing_control_v1::PresentationHint::Async);
+
+        // Parametric BT.2020 + ST 2084 PQ description with mastering metadata.
+        let params = cm.create_parametric_creator(&qh, ());
+        params.set_primaries_named(wp_color_manager_v1::Primaries::Bt2020);
+        params.set_tf_named(wp_color_manager_v1::TransferFunction::St2084Pq);
+        params.set_mastering_luminance(50, 1000);
+        params.set_max_cll(1000);
+        params.set_max_fall(400);
+        let hdr_desc = params.create(&qh, ());
+        let cm_surf = cm.get_surface(&surf, &qh, ());
+        let _cm_out = cm.get_output(&wl_out, &qh, ());
+        let _cm_fb = cm.get_surface_feedback(&surf, &qh, ());
+        queue.roundtrip(&mut client).unwrap();
+        assert_eq!(client.cm_ready_ids.len(), 1);
+
+        let _info = hdr_desc.get_information(&qh, ());
+        cm_surf.set_image_description(&hdr_desc, wp_color_manager_v1::RenderIntent::Perceptual);
+        top.set_fullscreen(None);
+        surf.commit();
+        queue.roundtrip(&mut client).unwrap();
+        // `info.done` is sent in an idle callback after `get_information` returns.
+        queue.roundtrip(&mut client).unwrap();
+        assert!(client.cm_info_done);
+        assert_eq!(
+            client.cm_info_tf,
+            Some(wp_color_manager_v1::TransferFunction::St2084Pq)
+        );
+        assert_eq!(
+            client.cm_info_primaries,
+            Some(wp_color_manager_v1::Primaries::Bt2020)
+        );
+        assert_eq!(client.cm_info_max_cll, Some(1000));
+
+        // Verify Game Mode auto activation, tearing hint, and active source color desc.
+        inspect(&sender, |state| {
+            let output = state.space.outputs().next().unwrap().clone();
+            assert!(state.output_has_fullscreen_game(&output));
+            assert!(state.game_mode_active_on_output(&output));
+            assert!(state.output_requests_tearing(&output));
+            assert!(
+                !state.should_allow_tearing(&output),
+                "async flips remain disabled without DRM_MODE_PAGE_FLIP_ASYNC"
+            );
+            assert!(
+                state.desired_vrr(&output),
+                "auto_vrr activates for fullscreen game"
+            );
+            let src = state
+                .active_source_color_description(&output)
+                .expect("HDR source description attached");
+            assert!(src.is_hdr());
+            assert_eq!(src.max_cll, Some(1000));
+
+            // Runtime override turns Game Mode off immediately.
+            state.set_game_mode(Some(false));
+            assert!(!state.game_mode_active_on_output(&output));
+            assert!(!state.desired_vrr(&output));
+            state.set_game_mode(None);
+            assert!(state.game_mode_active_on_output(&output));
+        });
+
+        // Destroying tearing control reverts pending hint to vsync on next commit.
+        tearing.destroy();
+        surf.commit();
+        queue.roundtrip(&mut client).unwrap();
+        inspect(&sender, |state| {
+            let output = state.space.outputs().next().unwrap().clone();
+            assert!(!state.output_requests_tearing(&output));
+        });
+
+        // windows_scrgb creates a ready linear image description.
+        let _scrgb = cm.create_windows_scrgb(&qh, ());
+        queue.roundtrip(&mut client).unwrap();
+        assert_eq!(client.cm_ready_ids.len(), 2);
+
+        // Invalid ICC payload emits failed rather than ready.
+        let mut bad_file = std::env::temp_dir();
+        bad_file.push(format!("villain-bad-icc-{}.icc", std::process::id()));
+        {
+            let mut f = std::fs::File::create(&bad_file).unwrap();
+            f.write_all(&[0xde, 0xad, 0xbe, 0xef, 0x00, 0x01, 0x02, 0x03])
+                .unwrap();
+        }
+        let read_bad = std::fs::File::open(&bad_file).unwrap();
+        let icc_creator = cm.create_icc_creator(&qh, ());
+        icc_creator.set_icc_file(read_bad.as_fd(), 0, 8);
+        let _bad_desc = icc_creator.create(&qh, ());
+        queue.roundtrip(&mut client).unwrap();
+        let _ = std::fs::remove_file(&bad_file);
+        assert_eq!(client.cm_failed, 1);
+
+        // Sandboxed clients still see Game Mode, tearing, and color management globals.
+        let sec_mgr: wp_security_context_manager_v1::WpSecurityContextManagerV1 =
+            globals.bind(&qh, 1..=1, ()).unwrap();
+        let listener = UnixListener::bind(
+            std::env::temp_dir().join(format!("villain-gm-sec-{}.sock", std::process::id())),
+        )
+        .unwrap();
+        let sock_path = listener
+            .local_addr()
+            .unwrap()
+            .as_pathname()
+            .unwrap()
+            .to_owned();
+        let (close_r, close_w) = UnixStream::pair().unwrap();
+        let ctx = sec_mgr.create_listener(listener.as_fd(), close_r.as_fd(), &qh, ());
+        ctx.set_sandbox_engine("flatpak".into());
+        ctx.set_app_id("org.example.Game".into());
+        ctx.commit();
+        queue.roundtrip(&mut client).unwrap();
+
+        let sandboxed_conn =
+            Connection::from_socket(UnixStream::connect(&sock_path).unwrap()).unwrap();
+        let (sb_globals, _) = registry_queue_init::<TestClient>(&sandboxed_conn).unwrap();
+        let names: HashSet<String> = sb_globals
+            .contents()
+            .clone_list()
+            .into_iter()
+            .map(|g| g.interface)
+            .collect();
+        for required in [
+            "wp_fifo_manager_v1",
+            "wp_commit_timing_manager_v1",
+            "wp_content_type_manager_v1",
+            "wp_alpha_modifier_v1",
+            "wp_tearing_control_manager_v1",
+            "wp_color_manager_v1",
+        ] {
+            assert!(
+                names.contains(required),
+                "sandboxed client missing {required}"
+            );
+        }
+        drop(close_w);
+        drop(listener);
+        let _ = std::fs::remove_file(sock_path);
     });
 }

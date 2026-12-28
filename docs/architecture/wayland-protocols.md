@@ -122,21 +122,71 @@ coordinates, `Active`/`Hidden` state, and the `Activate` capability. Pending
 activation takes effect on `commit` unless the session is locked or an
 exclusive layer surface holds focus.
 
-## Intentionally unadvertised protocols
+## Game Mode and frame-pacing protocols
 
-The following protocols remain unadvertised until their underlying renderer,
-backend, or policy prerequisites land in dedicated changes:
+Villain exposes all four Smithay frame-pacing and content protocols to every
+client (including sandboxed Flatpak games):
 
-- **`wp_color_management_v1` (HDR & color management)**: Villain's GLES
-  compositor path renders into 8-bit sRGB buffers (`Argb8888`/`Abgr8888`)
-  without linear/FP16 intermediate compositing, tone mapping, ICC profiles, or
-  DRM HDR metadata signaling.
-- **`wp_tearing_control_v1`**: Smithay `7ff0ede`'s DRM backend does not expose
-  async page-flip (`DRM_MODE_PAGE_FLIP_ASYNC`) support, and tearing policy is
-  planned to be gated behind Game Mode.
-- **Game Mode frame protocols (`wp_fifo_v1`, `wp_commit_timing_v1`,
-  `wp_content_type_v1`, `wp_alpha_modifier_v1`)**: Available in Smithay
-  `7ff0ede`, reserved to be gated behind an explicit Game Mode contract rather
-  than enabled globally.
+- **`wp_fifo_v1`**: Surfaces committing FIFO wait barriers are drained on the
+  frame clock tick for visible windows and flushed immediately for hidden,
+  minimized, or unmapped surfaces (or when `[compositor.game_mode].frame_pacing`
+  is `false`) so clients cannot deadlock.
+- **`wp_commit_timing_v1`**: Surfaces with queued presentation timestamps are
+  drained against `CLOCK_MONOTONIC` on the frame clock and flushed immediately
+  when hidden or when `frame_pacing` is `false`.
+- **`wp_content_type_v1`**: Fullscreen windows declaring `game` activate Game
+  Mode automatically when `[compositor.game_mode].mode = "auto"` (the default),
+  enabling automatic VRR when `auto_vrr = true`.
+- **`wp_alpha_modifier_v1`**: Surface-tree alpha scaling applied directly by
+  Smithay's `WaylandSurfaceRenderElement`.
+
+Runtime control is exposed via `knave dispatch set-game-mode <on|off|auto>` and
+`knave dispatch toggle-game-mode`.
+
+## Tearing control (`wp_tearing_control_v1`)
+
+Villain advertises `wp_tearing_control_manager_v1` (version 1) to all clients
+and stores each surface's double-buffered `PresentationHint` (`vsync`/`async`),
+raising `tearing_control_exists` on duplicate attachments and reverting to
+`vsync` on destroy. Tearing policy checks `[compositor.game_mode].allow_tearing`,
+Game Mode activation, and fullscreen `async` hints. Because pinned Smithay
+`7ff0ede`'s `GbmBufferedSurface` does not expose `DRM_MODE_PAGE_FLIP_ASYNC`,
+actual hardware async flips remain disabled (`backend_supports_async_flip = false`)
+and are never faked.
+
+## Color management and HDR (`wp_color_management_v1`)
+
+Villain advertises `wp_color_manager_v1` (version 1) to all clients with:
+
+- Features: `icc_v2_v4`, `parametric`, `set_primaries`, `set_tf_power`,
+  `set_luminances`, `set_mastering_display_primaries`,
+  `extended_target_volume`, and `windows_scrgb`.
+- Named transfer functions: `srgb`, `ext_srgb`, `gamma22`, `gamma28`, `bt1886`,
+  `ext_linear`, `st2084_pq`, and `hlg`.
+- Named primaries: `srgb`, `bt2020`, `display_p3`, `dci_p3`, and `adobe_rgb`.
+- ICC v2/v4 validation: bounded reads (8 MiB), `acsp` signature, RGB class
+  checks, `cICP` tag decoding, and matrix-TRC primaries extraction. Invalid or
+  unsupported ICC profiles emit `wp_image_description_v1.failed`.
+
+Rendering runs through Villain's GLES color pipeline (`color_pipeline.rs` +
+`color_manage.glsl`) using an FP16 (`Abgr16161616f`) intermediate buffer when
+supported (falling back cleanly to `Abgr8888`), CIE 1931 + Bradford D65 gamut
+conversion matrices, luminance anchoring to `sdr_brightness` (default 203 nits),
+and extended Reinhard tone mapping. Standard SDR sRGB outputs with SDR sRGB
+surfaces skip the intermediate pass completely.
+
+On DRM/TTY, `[[compositor.output.display]]` `hdr = true` checks both the
+connector's EDID (CTA-861 HDR Static Metadata Data Block with the SMPTE
+ST 2084 PQ bit) and its `HDR_OUTPUT_METADATA` / `Colorspace` (`BT2020_RGB`) /
+`max bpc` properties before publishing CTA-861.3 Type 1 HDR10 static metadata
+blobs. SDR-only panels keep SDR rendering cleanly even when the driver exposes
+the HDR properties. SDR properties are restored and blob handles destroyed on
+disable, reload, or shutdown. Real HDR10 monitor output remains pending
+hardware verification.
+
+## Intentionally unadvertised / pending items
+
 - **Direct scanout and overlay planes**: Reserved for a dedicated DRM change
   with ON-vs-OFF hardware benchmarks.
+- **DRM async page flips (`DRM_MODE_PAGE_FLIP_ASYNC`)**: Waiting on Smithay
+  backend support before `wp_tearing_control_v1` hints flip asynchronously.

@@ -120,7 +120,10 @@ impl Villain {
         let fullscreen_active = !self.session_lock.active
             && !self.overview_visible
             && self.workspace_has_fullscreen(self.workspace_on_output(output));
-        desired_enabled(mode, fullscreen_active)
+        let game_mode_auto_vrr = fullscreen_active
+            && self.config.game_mode.auto_vrr
+            && self.game_mode_active_on_output(output);
+        desired_enabled(mode, fullscreen_active) || game_mode_auto_vrr
     }
 
     pub(crate) fn reset_vrr_state(&mut self) {
@@ -139,6 +142,9 @@ mod tests {
             name: name.into(),
             mode: None,
             vrr,
+            hdr: None,
+            sdr_brightness: None,
+            color_management: None,
             transform: None,
             scale: None,
             position: None,

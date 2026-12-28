@@ -83,9 +83,21 @@ layout = "horizontal"
 # name = "DP-1"
 # mode = "2560x1440@144" # DRM/TTY backend; omit to keep preferred mode
 # vrr = "fullscreen"     # DRM/TTY backend: "off" (default), "on", or "fullscreen"
+# hdr = false            # DRM/TTY backend: enable HDR10 BT.2020 PQ when supported
+# sdr_brightness = 203.0 # SDR reference white in nits while in HDR mode (80..=1000)
+# color_management = true # wp_color_management_v1 linear/FP16 rendering pass
 # transform = "90"       # normal, 90, 180, 270, flipped, flipped-90, flipped-180, flipped-270
 # scale = 1.5            # finite, 1.0..=4.0 (rounded to 1/120)
 # position = [1920, 0]   # explicit logical [x, y] origin
+
+# Game Mode policy controlling wp_fifo_v1/wp_commit_timing_v1 frame pacing,
+# wp_content_type_v1=game VRR activation, and wp_tearing_control_v1 gating.
+# Runtime toggle: `knave dispatch set-game-mode <on|off|auto>` or `toggle-game-mode`.
+[compositor.game_mode]
+mode = "auto"
+allow_tearing = true
+auto_vrr = true
+frame_pacing = true
 
 [compositor.keyboard]
 # Example: layout = "us,de", variant = ",nodeadkeys", options = "grp:alt_shift_toggle"

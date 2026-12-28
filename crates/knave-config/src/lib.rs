@@ -398,6 +398,55 @@ impl VrrMode {
     }
 }
 
+/// Activation policy for compositor Game Mode optimizations.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GameModePolicy {
+    /// Disable Game Mode optimizations.
+    Off,
+    /// Activate automatically for fullscreen surfaces tagged as `game`.
+    #[default]
+    Auto,
+    /// Force Game Mode optimizations on for active outputs.
+    On,
+}
+
+impl GameModePolicy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+            Self::On => "on",
+        }
+    }
+}
+
+/// Settings under `[compositor.game_mode]`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct GameModeConfig {
+    /// Activation policy (`off`, `auto`, or `on`).
+    pub mode: GameModePolicy,
+    /// Allow `wp_tearing_control_v1` async hints when Game Mode is active and
+    /// the output backend supports async page flips.
+    pub allow_tearing: bool,
+    /// Automatically enable VRR while Game Mode is active on a fullscreen game.
+    pub auto_vrr: bool,
+    /// Enforce `wp_fifo_v1` and `wp_commit_timing_v1` frame-pacing barriers.
+    pub frame_pacing: bool,
+}
+
+impl Default for GameModeConfig {
+    fn default() -> Self {
+        Self {
+            mode: GameModePolicy::Auto,
+            allow_tearing: true,
+            auto_vrr: true,
+            frame_pacing: true,
+        }
+    }
+}
+
 /// Parsed `WIDTHxHEIGHT` or `WIDTHxHEIGHT@HZ` display mode selector.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ParsedOutputMode {
@@ -718,6 +767,15 @@ pub struct DisplayConfig {
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vrr: Option<VrrMode>,
+    /// Enable HDR output when the DRM connector supports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr: Option<bool>,
+    /// SDR reference white luminance in nits while in HDR mode (80..=1000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdr_brightness: Option<f64>,
+    /// Enable `wp_color_management_v1` linear/FP16 rendering on this output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_management: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<OutputTransform>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -786,6 +844,8 @@ pub struct CompositorConfig {
     pub titlebar: TitlebarConfig,
     #[serde(default)]
     pub output: OutputConfig,
+    #[serde(default)]
+    pub game_mode: GameModeConfig,
     #[serde(default = "default_locked_power_off_seconds")]
     pub locked_power_off_seconds: u32,
     #[serde(default = "default_idle_lock_seconds")]
@@ -849,6 +909,7 @@ impl Default for CompositorConfig {
             appearance: WindowAppearance::default(),
             titlebar: TitlebarConfig::default(),
             output: OutputConfig::default(),
+            game_mode: GameModeConfig::default(),
             idle_lock_seconds: default_idle_lock_seconds(),
             locked_power_off_seconds: default_locked_power_off_seconds(),
             layout: LayoutConfig::default(),
@@ -1179,6 +1240,13 @@ impl Config {
                 parse_output_mode(mode).map_err(|error| {
                     ConfigError::Invalid(format!("compositor.output.display[{index}].mode {error}"))
                 })?;
+            }
+            if let Some(sdr_brightness) = display.sdr_brightness
+                && (!sdr_brightness.is_finite() || !(80.0..=1000.0).contains(&sdr_brightness))
+            {
+                return Err(ConfigError::Invalid(format!(
+                    "compositor.output.display[{index}].sdr_brightness must be finite and between 80 and 1000"
+                )));
             }
             if let Some(scale) = display.scale
                 && (!scale.is_finite() || !(1.0..=4.0).contains(&scale))
@@ -1829,6 +1897,15 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
                 if let Some(vrr) = display.vrr {
                     table["vrr"] = value(vrr.as_str());
                 }
+                if let Some(hdr) = display.hdr {
+                    table["hdr"] = value(hdr);
+                }
+                if let Some(sdr_brightness) = display.sdr_brightness {
+                    table["sdr_brightness"] = value(sdr_brightness);
+                }
+                if let Some(color_management) = display.color_management {
+                    table["color_management"] = value(color_management);
+                }
                 if let Some(transform) = display.transform {
                     table["transform"] = value(transform.as_str());
                 }
@@ -1857,6 +1934,15 @@ fn apply_config(document: &mut DocumentMut, config: &Config, previous: &Config) 
             output["display"] = Item::ArrayOfTables(displays);
         }
         merge_known_table(&mut document["compositor"], "output", &output);
+    }
+    if config.compositor.game_mode != previous.compositor.game_mode {
+        let gm = &config.compositor.game_mode;
+        let mut table = Table::new();
+        table["mode"] = value(gm.mode.as_str());
+        table["allow_tearing"] = value(gm.allow_tearing);
+        table["auto_vrr"] = value(gm.auto_vrr);
+        table["frame_pacing"] = value(gm.frame_pacing);
+        merge_known_table(&mut document["compositor"], "game_mode", &table);
     }
     let mut workspace = Table::new();
     workspace["mode"] = value(match config.compositor.workspace.mode {
@@ -2811,6 +2897,9 @@ vrr = "fullscreen"
             name: "HDMI-A-1".into(),
             mode: Some("3840x2160@60".into()),
             vrr: Some(VrrMode::Off),
+            hdr: None,
+            sdr_brightness: None,
+            color_management: None,
             transform: None,
             scale: None,
             position: None,
@@ -3131,6 +3220,9 @@ stay_on_top = true
             name: "HDMI-A-1".into(),
             mode: None,
             vrr: None,
+            hdr: None,
+            sdr_brightness: None,
+            color_management: None,
             transform: Some(OutputTransform::Flipped270),
             scale: Some(1.25),
             position: Some([1920, 0]),
@@ -3151,6 +3243,52 @@ stay_on_top = true
         assert_eq!(reloaded.config().compositor.output.display.len(), 1);
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn game_mode_and_hdr_display_options_validate_and_roundtrip() {
+        let dir = env::temp_dir().join(format!("knave-config-gm-hdr-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            "[compositor.game_mode]\nmode = \"auto\"\nallow_tearing = true\nauto_vrr = false\nframe_pacing = true\nfuture_gm = 1\n\n[[compositor.output.display]]\nname = \"DP-1\"\nhdr = true\nsdr_brightness = 250.0\ncolor_management = true\n",
+        )
+        .unwrap();
+        let mut doc = ConfigDocument::load(&path).unwrap();
+        assert_eq!(doc.config().compositor.game_mode.mode, GameModePolicy::Auto);
+        assert!(!doc.config().compositor.game_mode.auto_vrr);
+        assert_eq!(doc.config().compositor.output.display[0].hdr, Some(true));
+        assert_eq!(
+            doc.config().compositor.output.display[0].sdr_brightness,
+            Some(250.0)
+        );
+        assert_eq!(
+            doc.config().compositor.output.display[0].color_management,
+            Some(true)
+        );
+
+        let mut updated = doc.config().clone();
+        updated.compositor.game_mode.mode = GameModePolicy::On;
+        updated.compositor.output.display[0].sdr_brightness = Some(300.0);
+        doc.write(updated).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("future_gm = 1"), "{saved}");
+        let reloaded = ConfigDocument::load(&path).unwrap();
+        assert_eq!(
+            reloaded.config().compositor.game_mode.mode,
+            GameModePolicy::On
+        );
+        assert_eq!(
+            reloaded.config().compositor.output.display[0].sdr_brightness,
+            Some(300.0)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn output_display_invalid_values_rejected() {
         assert!(toml::from_str::<Config>("[compositor.output]\nmirror = \"yes\"\n").is_err());
         assert!(toml::from_str::<Config>("[compositor.output]\nlayout = \"diagonal\"\n").is_err());
         assert!(
@@ -3164,6 +3302,8 @@ stay_on_top = true
             "[[compositor.output.display]]\nname = \"DP-1\"\nscale = 0.5\n",
             "[[compositor.output.display]]\nname = \"DP-1\"\nscale = 5.0\n",
             "[[compositor.output.display]]\nname = \"DP-1\"\nposition = [200000, 0]\n",
+            "[[compositor.output.display]]\nname = \"DP-1\"\nsdr_brightness = 40.0\n",
+            "[[compositor.output.display]]\nname = \"DP-1\"\nsdr_brightness = 1500.0\n",
         ] {
             let config: Config = toml::from_str(invalid).unwrap();
             assert!(config.validate().is_err(), "{invalid}");

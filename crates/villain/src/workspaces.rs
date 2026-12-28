@@ -820,12 +820,45 @@ impl Villain {
     }
 
     pub(crate) fn workspace_has_fullscreen(&self, index: usize) -> bool {
-        let workspace = &self.workspaces[index];
-        workspace.fullscreen.is_some_and(|id| {
-            workspace.windows.iter().any(|entry| {
-                entry.id == id && !entry.minimized && !workspace.hidden_by_parent(entry)
+        self.fullscreen_window_on_workspace(index).is_some()
+    }
+
+    pub(crate) fn fullscreen_window_on_workspace(&self, index: usize) -> Option<&Window> {
+        let workspace = self.workspaces.get(index)?;
+        let id = workspace.fullscreen?;
+        workspace
+            .windows
+            .iter()
+            .find(|entry| entry.id == id && !entry.minimized && !workspace.hidden_by_parent(entry))
+            .map(|entry| &entry.window)
+    }
+
+    pub(crate) fn workspace_visible_windows(&self, index: usize) -> Vec<Window> {
+        let Some(workspace) = self.workspaces.get(index) else {
+            return Vec::new();
+        };
+        workspace
+            .windows
+            .iter()
+            .filter(|entry| !entry.minimized && !workspace.hidden_by_parent(entry))
+            .map(|entry| entry.window.clone())
+            .collect()
+    }
+
+    pub(crate) fn workspace_all_windows(&self, index: usize) -> Vec<(Window, bool)> {
+        let Some(workspace) = self.workspaces.get(index) else {
+            return Vec::new();
+        };
+        workspace
+            .windows
+            .iter()
+            .map(|entry| {
+                (
+                    entry.window.clone(),
+                    !entry.minimized && !workspace.hidden_by_parent(entry),
+                )
             })
-        })
+            .collect()
     }
 
     pub(crate) fn workspace_layout(&self, index: usize) -> Vec<WindowPlacement> {

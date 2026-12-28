@@ -107,6 +107,9 @@ impl Villain {
                         }
                     }
                     state.cursor.send_frame(&output, now);
+                    if state.drain_frame_barriers(&output) {
+                        state.schedule_frame_callbacks(&output);
+                    }
                     TimeoutAction::Drop
                 });
         if let Err(error) = result {
