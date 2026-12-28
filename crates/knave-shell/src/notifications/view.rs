@@ -345,6 +345,9 @@ impl Notifications {
             "notifications-entry"
         });
         let level = banner && n.transient && n.app_id == "Knave Controls" && n.progress.is_some();
+        if level {
+            card = card.class("notifications-level");
+        }
         if n.unread {
             card = card.class("notifications-unread");
         }

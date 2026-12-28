@@ -10,6 +10,7 @@
     border-radius: 8px;
     box-shadow: var(--shadow-floating);
 }
+.notifications-level { padding: 12px 16px; gap: 0px; }
 .notifications-entry {
     padding: 6px 12px;
     gap: 4px;
