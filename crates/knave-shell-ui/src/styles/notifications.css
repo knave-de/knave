@@ -2,9 +2,34 @@
 .notifications-page-button {
     text-align: center;
 }
-.level-track {
-    background-color: var(--surface);
+.notifications-banner {
+    padding: 0px;
+    gap: 0px;
+    background-color: var(--shell-panel-surface);
+    border: 1px solid var(--edge-panel);
+    border-radius: 8px;
+    box-shadow: var(--shadow-floating);
 }
-.level-fill {
-    background-color: var(--accent);
+.notifications-level { padding: 12px 16px; gap: 0px; }
+.notifications-entry {
+    padding: 6px 12px;
+    gap: 4px;
+    background-color: var(--shell-panel-surface);
+    border: 0px solid transparent;
+    border-bottom: 1px solid var(--edge-control);
+    border-radius: 0px;
 }
+.notifications-critical { border-left: 3px solid var(--danger); }
+.notifications-summary { font-size: 14px; font-weight: 600; line-height: 19px; }
+.notifications-body { font-size: 13px; line-height: 18px; }
+.notification-action { color: var(--primary); text-align: left; }
+.notification-age { text-align: right; }
+.unread-dot { background-color: var(--primary); border-radius: 3px; }
+.notifications-silenced { background-color: var(--surface-selected); }
+.notifications-banner .notification-source {
+    background-color: var(--shell-header-surface);
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+}
+
+.notifications-page-label, .notifications-empty { text-align: center; }

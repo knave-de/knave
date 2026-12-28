@@ -1757,10 +1757,13 @@ fn overview_tracks_shared_notification_indicators_on_updates_and_disconnect() {
         app.focused_icon.as_ref(),
     );
     assert!(app.display.commands.ends_with(&shared.display.commands));
-    for expected in ["99+", "z"] {
-        assert!(app.display.commands.iter().any(|command| matches!(command,
-            knave_ui::DisplayCommand::Text {text, ..} if text == expected)));
-    }
+    assert!(
+        app.display
+            .commands
+            .iter()
+            .any(|command| matches!(command,knave_ui::DisplayCommand::Text{text,..} if text=="z"))
+    );
+    assert!(app.display.commands.iter().any(|command| matches!(command,knave_ui::DisplayCommand::Shape{bounds,..} if bounds.width==5. && bounds.height==5.)));
     app.notification_snapshot(None);
     app.frame([1200.0, 800.0], &mut Metrics);
     let shared = knave_shell_ui::status_bar::StatusBar::with_focused_icon(

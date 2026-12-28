@@ -304,6 +304,20 @@ two outputs, rejected and accepted test credentials, locker crash and recovery,
 blocked quit, shortcut, CLI, power menu and idle reload. Inspect the screenshots
 and session-lock.mp4. Never enter real credentials into a recorded desktop.
 
+## Notifications
+
+After building the debug workspace, use a fresh directory and an unused display.
+The smoke test needs Python GObject bindings, Kitty and notify-send in addition
+to the harness dependencies.
+
+```sh
+python3 scripts/desktop-notification-smoke.py --run /tmp/knave-notifications --display 96
+```
+
+It exercises banner delivery, keyboard actions, history, focus restoration and
+service restart on private buses. Use `--light` or `--high-contrast` for another
+appearance and `--size` to check smaller outputs.
+
 ## Quick Settings
 
 After a debug workspace build, run the Quick Settings smoke test with a fresh

@@ -195,7 +195,7 @@ impl Notifications {
     ) -> Self {
         let mut scene = Scene::new(Element::new(0, Widget::Panel)).unwrap();
         scene
-            .set_theme_stylesheets(theme, knave_shell_ui::styles::STYLESHEET, "")
+            .set_theme_stylesheets(theme, knave_shell_ui::styles::DROPDOWNS, "")
             .expect("panel accessibility stylesheet is valid");
         Self {
             mode,
@@ -404,7 +404,7 @@ impl Application for Notifications {
         css: &str,
     ) -> Result<(), StylesheetError> {
         self.scene
-            .set_theme_policy_stylesheets(policy, knave_shell_ui::styles::STYLESHEET, css)?;
+            .set_theme_policy_stylesheets(policy, knave_shell_ui::styles::DROPDOWNS, css)?;
         self.theme = policy.scheme;
         self.dirty = true;
         Ok(())
@@ -448,7 +448,7 @@ impl Application for Notifications {
         self.scene = Scene::new(Element::new(0, Widget::Panel)).expect("valid empty scene");
         let _ = self.scene.set_theme_policy_stylesheets(
             policy,
-            knave_shell_ui::styles::STYLESHEET,
+            knave_shell_ui::styles::DROPDOWNS,
             &css,
         );
         self.dirty = true;
@@ -689,10 +689,22 @@ impl Application for Notifications {
             self.focus_on_open = false;
             self.size = size;
             let tree = self.compose();
+            let panel_layout = tree.children[0].layout;
             if let Err(error) = self.scene.replace(tree) {
                 self.error = Some(error.to_string());
             }
             self.scene.layout(size, text);
+            if self.show_center() {
+                crate::dropdown::fit(
+                    &mut self.scene,
+                    PANEL,
+                    panel_layout,
+                    ElementId(SCROLL),
+                    ElementId(16),
+                    size,
+                    text,
+                );
+            }
             if newly_open {
                 let _ = self.scene.set_focus(Some(ElementId(CLOSE)));
             }

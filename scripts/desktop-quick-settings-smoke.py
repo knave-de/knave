@@ -133,7 +133,8 @@ def main():
         resources['idle_after']=samples()
         call('record-start','quick-settings-demo')
         call('click',1248,18,1)
-        wait(lambda:state()['open'] and state()['output'],'bar opens populated quick settings')
+        wait(lambda: (snapshot := state())['open'] and snapshot['output'] and snapshot['input'],
+             'bar opens populated quick settings')
         check(state()['network']['ethernet']=='enpTest','Network prefers connected Ethernet')
         check(state()['output']['percent']==65 and state()['input']['percent']==40,'independent output and microphone state')
         time.sleep(.4)

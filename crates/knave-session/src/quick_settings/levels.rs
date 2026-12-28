@@ -63,7 +63,7 @@ impl Service {
         let body = (
             "Knave Controls",
             self.feedback.load(Ordering::Relaxed),
-            "",
+            "knave",
             label,
             "",
             Vec::<String>::new(),
