@@ -333,6 +333,7 @@ impl CompositorHandler for Villain {
         // This turns a client's wl_buffer commit into the state Smithay's
         // renderer can later inspect.
         on_commit_buffer_handler::<Self>(surface);
+        self.on_game_mode_surface_commit(surface);
         if self
             .session_lock
             .surfaces

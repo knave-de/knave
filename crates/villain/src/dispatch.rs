@@ -27,6 +27,8 @@ pub enum Dispatch {
     Lock,
     PlacePanel(ShellPanel, String),
     SetNightLight(Option<u16>),
+    SetGameMode(Option<bool>),
+    ToggleGameMode,
     ToggleFloatingFocused,
     ControlOverviewWindow(WindowId, OverviewWindowAction),
     MoveOverviewWindowToWorkspace {
@@ -114,6 +116,8 @@ impl From<DesktopCommand> for Dispatch {
             DesktopCommand::MoveDirection { direction } => Self::MoveDirection(direction),
             DesktopCommand::PlacePanel { panel, output } => Self::PlacePanel(panel, output),
             DesktopCommand::SetNightLight { temperature } => Self::SetNightLight(temperature),
+            DesktopCommand::SetGameMode { enabled } => Self::SetGameMode(enabled),
+            DesktopCommand::ToggleGameMode => Self::ToggleGameMode,
             DesktopCommand::ToggleFloatingFocused => Self::ToggleFloatingFocused,
             DesktopCommand::ControlOverviewWindow { window, control } => {
                 Self::ControlOverviewWindow(window, control)
@@ -244,6 +248,15 @@ impl Villain {
                 self.request_repaint();
                 Ok(())
             }
+            Dispatch::SetGameMode(enabled) => {
+                self.set_game_mode(enabled);
+                Ok(())
+            }
+            Dispatch::ToggleGameMode => {
+                let next = !self.game_mode_enabled_for_toggle();
+                self.set_game_mode(Some(next));
+                Ok(())
+            }
             Dispatch::ToggleFloatingFocused => self.toggle_floating_focused(),
             Dispatch::ControlOverviewWindow(id, control) => {
                 if !self.overview_visible {
@@ -332,6 +345,10 @@ impl Villain {
                 }
                 self.apply_input_config();
                 self.reset_vrr_state();
+                if let Some(tty) = self.tty.as_mut() {
+                    tty.sync_all_hdr(&self.config.output.display);
+                }
+                self.color_mgmt.notify_outputs_changed();
                 self.publish_reload_event();
                 tracing::info!("configuration reloaded");
                 Ok(())

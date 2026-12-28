@@ -356,6 +356,11 @@ pub enum DesktopCommand {
     SetNightLight {
         temperature: Option<u16>,
     },
+    /// Override Game Mode at runtime (`None` clears back to config policy).
+    SetGameMode {
+        enabled: Option<bool>,
+    },
+    ToggleGameMode,
     ToggleFloatingFocused,
     ControlOverviewWindow {
         window: WindowId,

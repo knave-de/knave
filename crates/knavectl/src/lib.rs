@@ -50,6 +50,8 @@ fn usage() -> &'static str {
   knave dispatch focus-window <id>
   knave dispatch restore-window <id>
   knave dispatch exec <program> [args...]
+  knave dispatch set-game-mode <on|off|auto>
+  knave dispatch toggle-game-mode
   knave dispatch lock
   knave dispatch quit
   knave windows
@@ -360,6 +362,27 @@ fn parse_request(mut args: impl Iterator<Item = String>) -> Result<DesktopReques
                     Ok(DesktopRequest::Dispatch(DesktopCommand::Spawn { argv }))
                 }
             }
+            Some("set-game-mode") => {
+                let enabled = match args.next().as_deref() {
+                    Some("on") => Some(true),
+                    Some("off") => Some(false),
+                    Some("auto") => None,
+                    Some(other) => {
+                        return Err(format!(
+                            "invalid game mode {other:?}; expected on, off, or auto"
+                        ));
+                    }
+                    None => return Err("missing game mode (on, off, or auto)".into()),
+                };
+                ensure_no_args(&mut args, "dispatch set-game-mode")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::SetGameMode {
+                    enabled,
+                }))
+            }
+            Some("toggle-game-mode") => {
+                ensure_no_args(&mut args, "dispatch toggle-game-mode")?;
+                Ok(DesktopRequest::Dispatch(DesktopCommand::ToggleGameMode))
+            }
             Some("lock") => {
                 ensure_no_args(&mut args, "dispatch lock")?;
                 Ok(DesktopRequest::Dispatch(DesktopCommand::Lock))
@@ -486,6 +509,43 @@ mod tests {
         assert_eq!(
             run(&["watch".into(), "extra".into()]).unwrap_err(),
             "watch does not accept argument: extra"
+        );
+        assert_eq!(
+            parse_request(
+                ["dispatch", "set-game-mode", "on"]
+                    .map(str::to_owned)
+                    .into_iter()
+            )
+            .unwrap(),
+            DesktopRequest::Dispatch(DesktopCommand::SetGameMode {
+                enabled: Some(true)
+            })
+        );
+        assert_eq!(
+            parse_request(
+                ["dispatch", "set-game-mode", "auto"]
+                    .map(str::to_owned)
+                    .into_iter()
+            )
+            .unwrap(),
+            DesktopRequest::Dispatch(DesktopCommand::SetGameMode { enabled: None })
+        );
+        assert_eq!(
+            parse_request(
+                ["dispatch", "toggle-game-mode"]
+                    .map(str::to_owned)
+                    .into_iter()
+            )
+            .unwrap(),
+            DesktopRequest::Dispatch(DesktopCommand::ToggleGameMode)
+        );
+        assert!(
+            parse_request(
+                ["dispatch", "set-game-mode", "maybe"]
+                    .map(str::to_owned)
+                    .into_iter()
+            )
+            .is_err()
         );
     }
 

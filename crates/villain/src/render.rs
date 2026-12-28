@@ -650,6 +650,14 @@ fn render_frame(state: &mut Villain) {
                 if state.appearance_renderer.retired_pending() {
                     state.request_repaint();
                 }
+                let primary_elements = state.apply_color_management(
+                    renderer,
+                    &winit.output,
+                    false,
+                    primary_size,
+                    scale,
+                    primary_elements,
+                )?;
                 let primary_elements =
                     state
                         .night_light
@@ -752,6 +760,14 @@ fn render_frame(state: &mut Villain) {
                 if state.appearance_renderer.retired_pending() {
                     state.request_repaint();
                 }
+                let elements = state.apply_color_management(
+                    renderer,
+                    output,
+                    false,
+                    slot.logical.size,
+                    slot.scale,
+                    elements,
+                )?;
                 let elements = state.night_light.apply(
                     index,
                     renderer,
@@ -887,6 +903,14 @@ fn render_frame(state: &mut Villain) {
         }
         elements_us = cursor_us + overview_us;
         let stage_started = profile.then(Instant::now);
+        let elements = state.apply_color_management(
+            renderer,
+            &winit.output,
+            false,
+            host_size,
+            state.config.output_scale,
+            elements,
+        )?;
         let elements =
             state
                 .night_light
