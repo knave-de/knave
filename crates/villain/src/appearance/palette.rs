@@ -243,7 +243,7 @@ mod tests {
         appearance.theme = Preference::Light;
         let light = DecorationPalette::resolve(&appearance, "").unwrap();
         assert_ne!(dark.foreground, light.foreground);
-        appearance.theme = Preference::System;
+        appearance.theme = Preference::Dark;
         assert_eq!(DecorationPalette::resolve(&appearance, "").unwrap(), dark);
         appearance.theme = Preference::Light;
         let custom = DecorationPalette::resolve(&appearance, ":root { --text: #123456; }").unwrap();

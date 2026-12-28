@@ -304,10 +304,9 @@ blur = false
 
 [appearance.theme]
 # CSS files live under $XDG_DATA_HOME/knave/themes/<theme>/{light,dark}.css.
-# System currently resolves to dark for Knave UI and for portal apps, which
-# receive the same color scheme, contrast and accent as Knave surfaces.
+# Portal apps receive the same color scheme, contrast and accent as Knave surfaces.
 theme = "knave"
-mode = "system" # system, dark, or light
+mode = "dark" # dark or light
 contrast = "standard" # standard or high
 chroma = "full-color" # full-color or monochrome for UI chrome
 

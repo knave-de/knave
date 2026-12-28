@@ -189,7 +189,6 @@ mod tests {
         use ChromaPreference::*;
         use ContrastPreference::*;
         let cases = [
-            (Theme::System, Standard, FullColor, "dark-standard"),
             (Theme::Dark, Standard, FullColor, "dark-standard"),
             (Theme::Light, Standard, FullColor, "light-standard"),
             (Theme::Dark, High, FullColor, "dark-high-contrast"),

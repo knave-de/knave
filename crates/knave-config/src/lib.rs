@@ -925,15 +925,11 @@ impl Default for CompositorConfig {
     }
 }
 
-/// Desktop dark/light preference shared by the shell, compositor and portal.
-///
-/// Knave has no authoritative system source, so `system` resolves to dark.
-/// Consumers use [`Theme::effective`] so every surface agrees on one scheme.
+/// Desktop dark/light scheme shared by the shell, compositor and portal.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]
-    System,
     Dark,
     Light,
 }
@@ -942,26 +938,16 @@ impl Theme {
     /// Stable lowercase spelling used in configuration and logs.
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::System => "system",
             Self::Dark => "dark",
             Self::Light => "light",
         }
     }
 
-    /// Concrete scheme Knave renders: `system` resolves to dark.
-    pub fn effective(self) -> Theme {
-        match self {
-            Self::Light => Self::Light,
-            Self::System | Self::Dark => Self::Dark,
-        }
-    }
-
-    /// Whether the effective scheme is light.
     pub fn is_light(self) -> bool {
-        self.effective() == Self::Light
+        self == Self::Light
     }
 
-    /// `org.freedesktop.appearance` `color-scheme` of the effective scheme:
+    /// `org.freedesktop.appearance` `color-scheme` value:
     /// 1 (prefer dark) or 2 (prefer light), never 0 (no preference).
     pub fn color_scheme(self) -> u8 {
         if self.is_light() { 2 } else { 1 }
@@ -1012,9 +998,9 @@ pub struct AppearanceConfig {
 }
 
 impl AppearanceConfig {
-    /// Concrete dark/light scheme for every Knave surface and the portal.
+    /// Dark/light scheme for every Knave surface and the portal.
     pub fn effective_theme(&self) -> Theme {
-        self.theme.effective()
+        self.theme
     }
 
     pub fn high_contrast(&self) -> bool {
@@ -1025,7 +1011,7 @@ impl AppearanceConfig {
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
-            theme: Theme::System,
+            theme: Theme::Dark,
             theme_name: "knave".into(),
             contrast: ContrastPreference::Standard,
             chroma: ChromaPreference::FullColor,
@@ -2501,12 +2487,12 @@ mod tests {
     }
 
     #[test]
-    fn theme_defaults_to_system_and_round_trips() {
+    fn theme_defaults_to_dark_and_round_trips() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
         fs::write(&path, "[appearance]\ncustom_option = 42\n").unwrap();
         let mut document = ConfigDocument::load(&path).unwrap();
-        assert_eq!(document.config().appearance.theme, Theme::System);
+        assert_eq!(document.config().appearance.theme, Theme::Dark);
         assert_eq!(
             document.config().appearance.contrast,
             ContrastPreference::Standard
@@ -2517,7 +2503,7 @@ mod tests {
         );
 
         let mut config = document.config().clone();
-        config.appearance.theme = Theme::Dark;
+        config.appearance.theme = Theme::Light;
         document.write(config.clone()).unwrap();
         assert!(document.source().contains("custom_option = 42"));
         assert_eq!(
@@ -2526,10 +2512,10 @@ mod tests {
                 .config()
                 .appearance
                 .theme,
-            Theme::Dark
+            Theme::Light
         );
 
-        config.appearance.theme = Theme::Light;
+        config.appearance.theme = Theme::Dark;
         document.write(config).unwrap();
         assert_eq!(
             ConfigDocument::load(&path)
@@ -2537,7 +2523,7 @@ mod tests {
                 .config()
                 .appearance
                 .theme,
-            Theme::Light
+            Theme::Dark
         );
     }
 
@@ -2610,13 +2596,9 @@ mod tests {
     }
 
     #[test]
-    fn theme_effective_scheme_resolves_system_to_dark() {
-        assert_eq!(Theme::System.effective(), Theme::Dark);
-        assert_eq!(Theme::Dark.effective(), Theme::Dark);
-        assert_eq!(Theme::Light.effective(), Theme::Light);
-        assert!(!Theme::System.is_light());
+    fn theme_reports_its_color_scheme() {
+        assert!(!Theme::Dark.is_light());
         assert!(Theme::Light.is_light());
-        assert_eq!(Theme::System.color_scheme(), 1);
         assert_eq!(Theme::Dark.color_scheme(), 1);
         assert_eq!(Theme::Light.color_scheme(), 2);
     }
@@ -2627,6 +2609,15 @@ mod tests {
         let path = directory.path().join("config.toml");
         fs::write(&path, "[appearance]\ntheme = \"midnight\"\n").unwrap();
         assert!(ConfigDocument::load(&path).is_err());
+    }
+
+    #[test]
+    fn unknown_theme_modes_name_the_valid_ones() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[appearance.theme]\nmode = \"system\"\n").unwrap();
+        let error = ConfigDocument::load(&path).err().unwrap().to_string();
+        assert!(error.contains("`dark` or `light`"), "{error}");
     }
 
     #[test]
