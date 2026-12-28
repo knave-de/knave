@@ -39,6 +39,7 @@ pub(super) struct Incoming {
 pub(super) enum Signal {
     Closed(u32, u32, String),
     Action(u32, String, String),
+    Replied(u32, String, String),
 }
 impl Model {
     pub fn new(config: Config, entries: Vec<Notification>, dnd: bool, next: u64) -> Self {
@@ -64,6 +65,16 @@ impl Model {
             config,
             cleared_images: Vec::new(),
         }
+    }
+    pub fn allows_sound(&self, app_id: &str, urgency: u8, suppress_sound: bool) -> bool {
+        if !self.snapshot.owned || suppress_sound {
+            return false;
+        }
+        let policy = self.policy(app_id);
+        let critical = urgency == 2;
+        policy.enabled
+            && policy.banners
+            && (!self.snapshot.dnd || (critical && self.config.notifications.critical_in_dnd))
     }
     pub fn policy(&self, id: &str) -> AppPolicy {
         self.config
@@ -236,6 +247,21 @@ impl Model {
                     self.remove(id, 2, &mut signals);
                 }
             }
+            NotificationCommand::ClearApp { app_id } => {
+                if app_id.len() > 256 || app_id.chars().any(char::is_control) {
+                    return Err("invalid application identity".into());
+                }
+                let ids: Vec<_> = self
+                    .snapshot
+                    .notifications
+                    .iter()
+                    .filter(|n| n.app_id == app_id)
+                    .map(|n| n.id)
+                    .collect();
+                for id in ids {
+                    self.remove(id, 2, &mut signals);
+                }
+            }
             NotificationCommand::Invoke { id, action } => {
                 let live = self
                     .live
@@ -253,6 +279,34 @@ impl Model {
                 signals.push(Signal::Action(
                     live.protocol_id,
                     action,
+                    live.sender.clone(),
+                ));
+                n.unread = false;
+                if !live.resident {
+                    self.remove(id, 2, &mut signals);
+                }
+            }
+            NotificationCommand::Reply { id, text } => {
+                let reply = bounded(text.trim(), MAX_REPLY_BYTES);
+                if reply.is_empty() {
+                    return Err("reply text must not be empty".into());
+                }
+                let live = self
+                    .live
+                    .get(&id)
+                    .ok_or("archived notification replies are unavailable")?;
+                let n = self
+                    .snapshot
+                    .notifications
+                    .iter_mut()
+                    .find(|n| n.id == id)
+                    .ok_or("notification no longer exists")?;
+                if !n.actions.iter().any(|a| a.key == INLINE_REPLY_KEY) {
+                    return Err("notification does not support inline reply".into());
+                }
+                signals.push(Signal::Replied(
+                    live.protocol_id,
+                    reply,
                     live.sender.clone(),
                 ));
                 n.unread = false;

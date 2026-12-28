@@ -33,3 +33,12 @@
 }
 
 .notifications-page-label, .notifications-empty { text-align: center; }
+.notifications-group-header {
+    background-color: var(--shell-header-surface);
+    border-bottom: 1px solid var(--edge-control);
+}
+.notifications-group-title { font-size: 12px; font-weight: 600; }
+.notifications-group-count { font-size: 12px; text-align: right; }
+.notification-link { color: var(--primary); font-size: 12px; text-align: left; }
+.notification-reply-input { font-size: 13px; }
+.notification-reply-send { font-size: 12px; font-weight: 600; }

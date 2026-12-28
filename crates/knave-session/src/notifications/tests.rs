@@ -287,7 +287,20 @@ fn real_bus_protocol_actions_validation_and_sender_identity() {
             .await
             .unwrap();
         let capabilities: Vec<String> = proxy.call("GetCapabilities", &()).await.unwrap();
-        assert!(capabilities.contains(&"actions".into()));
+        for cap in [
+            "actions",
+            "body",
+            "body-hyperlinks",
+            "body-markup",
+            "icon-static",
+            "inline-reply",
+            "sound",
+        ] {
+            assert!(
+                capabilities.iter().any(|c| c == cap),
+                "missing capability {cap} in {capabilities:?}"
+            );
+        }
         assert!(!capabilities.contains(&"persistence".into()));
         let mut hints: HashMap<String, OwnedValue> = HashMap::new();
         hints.insert("urgency".into(), OwnedValue::from(2u8));
@@ -764,4 +777,158 @@ fn image_hints_cross_real_bus_persist_and_replacement_clears_the_preview() {
         );
         drop(server);
     });
+}
+
+#[test]
+fn clear_app_only_removes_target_application() {
+    let mut m = model();
+    let mut first = incoming();
+    first.app_id = "org.example.One".into();
+    m.notify(first, 100).unwrap();
+    let mut second = incoming();
+    second.app_id = "org.example.One".into();
+    m.notify(second, 101).unwrap();
+    let mut other = incoming();
+    other.app_id = "org.example.Two".into();
+    m.notify(other, 102).unwrap();
+
+    let signals = m
+        .command(NotificationCommand::ClearApp {
+            app_id: "org.example.One".into(),
+        })
+        .unwrap();
+    assert_eq!(signals.len(), 2);
+    assert!(signals.iter().all(|s| matches!(s, Signal::Closed(_, 2, _))));
+    assert_eq!(m.snapshot.notifications.len(), 1);
+    assert_eq!(m.snapshot.notifications[0].app_id, "org.example.Two");
+    assert!(
+        m.command(NotificationCommand::ClearApp {
+            app_id: "bad\napp".into(),
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn inline_reply_validates_and_emits_notification_replied_over_dbus() {
+    let bus = Bus::new();
+    let dir = tempfile::tempdir().unwrap();
+    runtime().block_on(async {
+        let (_service, server) = setup_on(
+            Config::default(),
+            bus.connect().await,
+            dir.path().join("history.sqlite3"),
+        )
+        .await
+        .unwrap();
+        let client = bus.connect().await;
+        let proxy = zbus::Proxy::new(&client, STANDARD_NAME, STANDARD_PATH, STANDARD_NAME)
+            .await
+            .unwrap();
+        let control = zbus::Proxy::new(&client, BUS_NAME, OBJECT_PATH, INTERFACE)
+            .await
+            .unwrap();
+        let mut replied_signals = proxy.receive_signal("NotificationReplied").await.unwrap();
+        let mut closed_signals = proxy.receive_signal("NotificationClosed").await.unwrap();
+
+        let id: u32 = proxy
+            .call(
+                "Notify",
+                &(
+                    "Chat",
+                    0u32,
+                    "",
+                    "Alice",
+                    "Hey!",
+                    vec![INLINE_REPLY_KEY.to_owned(), "Reply to Alice".to_owned()],
+                    HashMap::<String, OwnedValue>::new(),
+                    0i32,
+                ),
+            )
+            .await
+            .unwrap();
+
+        // Empty/whitespace replies are rejected.
+        assert!(
+            control
+                .call::<_, _, ()>(
+                    "Command",
+                    &(serde_json::to_string(&NotificationCommand::Reply {
+                        id: u64::from(id),
+                        text: "   ".into(),
+                    })
+                    .unwrap(),),
+                )
+                .await
+                .is_err()
+        );
+
+        control
+            .call::<_, _, ()>(
+                "Command",
+                &(serde_json::to_string(&NotificationCommand::Reply {
+                    id: u64::from(id),
+                    text: "On my way!".into(),
+                })
+                .unwrap(),),
+            )
+            .await
+            .unwrap();
+
+        let replied = tokio::time::timeout(Duration::from_secs(2), replied_signals.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            replied.body().deserialize::<(u32, String)>().unwrap(),
+            (id, "On my way!".into())
+        );
+        let closed = tokio::time::timeout(Duration::from_secs(2), closed_signals.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.body().deserialize::<(u32, u32)>().unwrap(), (id, 2));
+
+        // Archived / removed notifications cannot receive replies.
+        assert!(
+            control
+                .call::<_, _, ()>(
+                    "Command",
+                    &(serde_json::to_string(&NotificationCommand::Reply {
+                        id: u64::from(id),
+                        text: "Late reply".into(),
+                    })
+                    .unwrap(),),
+                )
+                .await
+                .is_err()
+        );
+        drop(server);
+    });
+}
+
+#[test]
+fn sound_policy_respects_suppress_sound_app_policy_and_dnd() {
+    use knave_config::notifications::AppPolicy;
+    let mut m = model();
+    assert!(m.allows_sound("org.test.App", 1, false));
+    assert!(!m.allows_sound("org.test.App", 1, true));
+    assert!(!m.allows_sound("org.test.App", 2, true));
+
+    m.snapshot.dnd = true;
+    assert!(!m.allows_sound("org.test.App", 1, false));
+    assert!(!m.allows_sound("org.test.App", 2, false));
+    m.config.notifications.critical_in_dnd = true;
+    assert!(!m.allows_sound("org.test.App", 1, false));
+    assert!(m.allows_sound("org.test.App", 2, false));
+
+    m.snapshot.dnd = false;
+    m.config.notifications.app.insert(
+        "org.test.Muted".into(),
+        AppPolicy {
+            enabled: true,
+            banners: false,
+        },
+    );
+    assert!(!m.allows_sound("org.test.Muted", 2, false));
 }

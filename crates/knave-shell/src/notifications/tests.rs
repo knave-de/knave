@@ -699,3 +699,150 @@ fn banners_collapse_missing_fields_and_keep_themed_brand_separate_from_content()
         }
     }
 }
+
+#[test]
+fn app_groups_collapse_expand_and_expose_clear_action() {
+    let mut app = Notifications::new();
+    let mut notifications = vec![notification(1), notification(2)];
+    let mut other = notification(3);
+    other.app = "Single".into();
+    other.app_id = "org.example.Single".into();
+    notifications.push(other);
+    app.apply(NotificationSnapshot {
+        owned: true,
+        center_open: true,
+        history_days: 7,
+        history_limit: 500,
+        notifications,
+        ..Default::default()
+    });
+    app.frame([400.0, 800.0], &mut Metrics);
+
+    // Group 0 ("org.example.App", 2 items) gets a header; singleton group 1 does not.
+    assert!(
+        app.scene
+            .bounds(ElementId(view::group_header_id(0)))
+            .is_some()
+    );
+    assert!(
+        app.scene
+            .bounds(ElementId(view::group_header_id(1)))
+            .is_none()
+    );
+    assert!(app.scene.bounds(ElementId(view::card_id(1))).is_some());
+    assert!(app.scene.bounds(ElementId(view::card_id(2))).is_some());
+    assert!(matches!(
+        app.targets.get(&ElementId(view::group_clear_id(0))),
+        Some(Target::ClearApp(id)) if id == "org.example.App"
+    ));
+
+    // Collapse hides the group's cards while keeping the header and singleton card visible.
+    click(&mut app, ElementId(view::group_toggle_id(0)));
+    app.frame([400.0, 800.0], &mut Metrics);
+    assert!(app.collapsed_groups.contains("org.example.App"));
+    assert!(app.scene.bounds(ElementId(view::card_id(1))).is_none());
+    assert!(app.scene.bounds(ElementId(view::card_id(2))).is_none());
+    assert!(app.scene.bounds(ElementId(view::card_id(3))).is_some());
+
+    // Expand brings the group's cards back.
+    click(&mut app, ElementId(view::group_toggle_id(0)));
+    app.frame([400.0, 800.0], &mut Metrics);
+    assert!(!app.collapsed_groups.contains("org.example.App"));
+    assert!(app.scene.bounds(ElementId(view::card_id(1))).is_some());
+    assert!(app.scene.bounds(ElementId(view::card_id(2))).is_some());
+}
+
+#[test]
+fn inline_reply_renders_in_cards_and_manages_banner_keyboard_mode() {
+    let mut app = Notifications::new();
+    let mut n = notification(1);
+    n.banner = true;
+    n.actions = vec![NotificationAction {
+        key: INLINE_REPLY_KEY.into(),
+        label: "Reply to Alice".into(),
+    }];
+    app.apply(NotificationSnapshot {
+        owned: true,
+        center_open: false,
+        notifications: vec![n],
+        ..Default::default()
+    });
+    app.frame([1280.0, 800.0], &mut Metrics);
+
+    // Passive banner with inline-reply does not steal keyboard focus initially.
+    assert_eq!(app.keyboard_mode(), Some(KeyboardMode::None));
+    assert!(
+        app.scene
+            .bounds(ElementId(view::reply_input_id(1)))
+            .is_some()
+    );
+    assert!(
+        app.scene
+            .bounds(ElementId(view::reply_send_id(1)))
+            .is_some()
+    );
+
+    // Clicking the reply field requests keyboard focus and expands the input region.
+    let input_rect = app
+        .scene
+        .bounds(ElementId(view::reply_input_id(1)))
+        .unwrap();
+    let point = [input_rect.x + 12.0, input_rect.y + 12.0];
+    app.input(Input::PointerDown(point));
+    app.input(Input::PointerUp(point));
+    app.frame([1280.0, 800.0], &mut Metrics);
+    assert_eq!(app.reply_active, Some(1));
+    assert_eq!(app.keyboard_mode(), Some(KeyboardMode::Exclusive));
+    assert_eq!(
+        app.input_region(),
+        Some(vec![Rect::new(0.0, 0.0, 1280.0, 800.0)])
+    );
+
+    // Pressing Escape cancels banner reply mode and returns keyboard to None.
+    app.input(Input::Key {
+        key: Key::Escape,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    });
+    app.frame([1280.0, 800.0], &mut Metrics);
+    assert_eq!(app.reply_active, None);
+    assert_eq!(app.keyboard_mode(), Some(KeyboardMode::None));
+
+    // Archived notifications never render an inline-reply field.
+    let mut state = app.state.clone();
+    state.center_open = true;
+    state.notifications[0].live = false;
+    state.notifications[0].actions.clear();
+    app.apply(state);
+    app.frame([1280.0, 800.0], &mut Metrics);
+    assert!(
+        app.scene
+            .bounds(ElementId(view::reply_input_id(1)))
+            .is_none()
+    );
+}
+
+#[test]
+fn safe_markup_renders_paragraph_and_links_while_blocking_unsafe_html() {
+    let mut app = app(1);
+    app.state.notifications[0].body =
+        "<b>Bold</b> <script>bad()</script><a href=\"https://knave.dev\">Docs</a> <a href=\"javascript:alert(1)\">No</a>".into();
+    app.dirty = true;
+    app.frame([400.0, 800.0], &mut Metrics);
+
+    let id = view::card_id(1);
+    let Some(Widget::Paragraph(spans)) = app.scene.widget(ElementId(id + 6)) else {
+        panic!("expected rich paragraph for markup body");
+    };
+    assert!(spans.iter().any(|s| s.text == "Bold" && s.weight == 700));
+    assert!(!spans.iter().any(|s| s.text.contains("bad()")));
+    assert_eq!(
+        app.scene.widget(ElementId(view::link_id(1, 0))),
+        Some(&Widget::Link {
+            label: "Docs".into(),
+            target: "https://knave.dev".into(),
+        })
+    );
+    assert!(app.scene.widget(ElementId(view::link_id(1, 1))).is_none());
+}

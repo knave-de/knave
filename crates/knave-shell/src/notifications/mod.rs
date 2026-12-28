@@ -1,4 +1,5 @@
 //! Passive banners and an interactive history panel sharing one D-Bus client.
+mod markup;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -9,7 +10,7 @@ use crate::overview::{
 use knave_desktop_api::notifications::*;
 use knave_ui::{Color, DisplayList, Rect, toolkit::*};
 use knave_wayland::{
-    Application, HostSurface, KeyboardMode, SurfaceLayer, SurfaceOptions, Waker,
+    Application, HostRequest, HostSurface, KeyboardMode, SurfaceLayer, SurfaceOptions, Waker,
     notifications::NotificationClient,
 };
 use std::{
@@ -137,6 +138,9 @@ enum Target {
     Invoke(u64, String),
     AppBanners(String, bool),
     Expand(u64),
+    ToggleGroup(String),
+    ClearApp(String),
+    ReplySend(u64),
 }
 pub struct Notifications {
     mode: SurfaceMode,
@@ -160,6 +164,11 @@ pub struct Notifications {
     error: Option<String>,
     page: usize,
     expanded: HashSet<u64>,
+    collapsed_groups: HashSet<String>,
+    reply_drafts: HashMap<u64, TextEdit>,
+    reply_active: Option<u64>,
+    focus_reply: Option<u64>,
+    request: Option<HostRequest>,
     seen: HashSet<u64>,
     regions: Vec<Rect>,
     pointer_down_outside: bool,
@@ -219,6 +228,11 @@ impl Notifications {
             error: None,
             page: 0,
             expanded: HashSet::new(),
+            collapsed_groups: HashSet::new(),
+            reply_drafts: HashMap::new(),
+            reply_active: None,
+            focus_reply: None,
+            request: None,
             seen: HashSet::new(),
             regions: Vec::new(),
             pointer_down_outside: false,
@@ -306,6 +320,30 @@ impl Notifications {
         });
         self.expanded
             .retain(|id| state.notifications.iter().any(|n| n.id == *id));
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for n in state.history() {
+            *counts.entry(n.app_id.as_str()).or_insert(0) += 1;
+        }
+        self.collapsed_groups
+            .retain(|app_id| counts.get(app_id.as_str()).copied().unwrap_or(0) >= 2);
+        self.reply_drafts.retain(|id, _| {
+            state.notifications.iter().any(|n| {
+                n.id == *id && n.live && n.actions.iter().any(|a| a.key == INLINE_REPLY_KEY)
+            })
+        });
+        if let Some(active) = self.reply_active {
+            let valid = !state.center_open
+                && state.notifications.iter().any(|n| {
+                    n.id == active
+                        && n.banner
+                        && n.live
+                        && n.actions.iter().any(|a| a.key == INLINE_REPLY_KEY)
+                });
+            if !valid {
+                self.reply_active = None;
+                self.focus_reply = None;
+            }
+        }
         self.seen
             .retain(|id| state.notifications.iter().any(|n| n.id == *id));
         self.page = self
@@ -349,9 +387,63 @@ impl Notifications {
                     }
                     self.dirty = true;
                 }
+                Some(Target::ToggleGroup(app_id)) => {
+                    if !self.collapsed_groups.remove(&app_id) {
+                        self.collapsed_groups.insert(app_id);
+                    }
+                    self.dirty = true;
+                }
+                Some(Target::ClearApp(app_id)) => {
+                    self.collapsed_groups.remove(&app_id);
+                    self.send(NotificationCommand::ClearApp { app_id });
+                }
+                Some(Target::ReplySend(id)) => {
+                    let text = self
+                        .reply_drafts
+                        .get(&id)
+                        .map(|edit| edit.text().to_owned())
+                        .unwrap_or_default();
+                    self.submit_reply(id, &text);
+                }
                 None => {}
             },
         }
+    }
+    fn reply_id_for_element(&self, element: ElementId) -> Option<u64> {
+        self.state
+            .notifications
+            .iter()
+            .filter(|n| n.live && n.actions.iter().any(|a| a.key == INLINE_REPLY_KEY))
+            .find(|n| element == ElementId(view::reply_input_id(n.id)))
+            .map(|n| n.id)
+    }
+    fn sync_reply_draft(&mut self, element: ElementId, text: &str) {
+        let Some(notif_id) = self.reply_id_for_element(element) else {
+            return;
+        };
+        if let Some(Widget::TextInput(edit)) = self.scene.widget(element) {
+            self.reply_drafts.insert(notif_id, edit.clone());
+        }
+        let _ = self.scene.set_enabled(
+            ElementId(view::reply_send_id(notif_id)),
+            !text.trim().is_empty(),
+        );
+    }
+    fn submit_reply(&mut self, id: u64, raw: &str) {
+        let text = raw.trim();
+        if text.is_empty() {
+            return;
+        }
+        self.reply_drafts.remove(&id);
+        if self.reply_active == Some(id) {
+            self.reply_active = None;
+            self.focus_reply = None;
+        }
+        self.dirty = true;
+        self.send(NotificationCommand::Reply {
+            id,
+            text: text.to_owned(),
+        });
     }
     fn mark_visible(&mut self) {
         if self.is_banner_mode() || !self.state.center_open {
@@ -435,6 +527,11 @@ impl Application for Notifications {
         self.regions.clear();
         self.regions.shrink_to_fit();
         self.display = DisplayList::default();
+        self.reply_drafts.clear();
+        self.reply_drafts.shrink_to_fit();
+        self.reply_active = None;
+        self.focus_reply = None;
+        self.request = None;
         self.pending_state = None;
         self.seen_revision = None;
         if let Some(shared) = &self.shared {
@@ -552,9 +649,15 @@ impl Application for Notifications {
     fn keyboard_mode(&self) -> Option<KeyboardMode> {
         Some(match self.mode {
             SurfaceMode::Center => KeyboardMode::Exclusive,
-            SurfaceMode::Banner => KeyboardMode::None,
+            SurfaceMode::Banner => {
+                if self.reply_active.is_some() {
+                    KeyboardMode::Exclusive
+                } else {
+                    KeyboardMode::None
+                }
+            }
             SurfaceMode::Combined => {
-                if self.state.center_open {
+                if self.state.center_open || self.reply_active.is_some() {
                     KeyboardMode::Exclusive
                 } else {
                     KeyboardMode::None
@@ -563,11 +666,17 @@ impl Application for Notifications {
         })
     }
     fn input_region(&self) -> Option<Vec<Rect>> {
-        Some(if self.show_center() {
+        Some(if self.show_center() || self.reply_active.is_some() {
             vec![Rect::new(0.0, 0.0, self.size[0], self.size[1])]
         } else {
             self.regions.clone()
         })
+    }
+    fn text_input(&self) -> Option<TextInputState> {
+        self.scene.text_input_state()
+    }
+    fn take_request(&mut self) -> Option<HostRequest> {
+        self.request.take()
     }
     fn cursor(&self) -> CursorShape {
         self.scene.cursor()
@@ -584,24 +693,73 @@ impl Application for Notifications {
             self.keyboard_focus_visible = visible;
             self.dirty = true;
         }
-        if !self.is_banner_mode()
-            && matches!(
-                event,
-                Input::Key {
-                    key: Key::Escape,
-                    pressed: true,
-                    ..
-                }
-            )
-        {
-            self.send(NotificationCommand::CloseCenter);
-            return;
+        if matches!(
+            event,
+            Input::Key {
+                key: Key::Escape,
+                pressed: true,
+                ..
+            }
+        ) {
+            if !self.show_center() && self.reply_active.is_some() {
+                self.reply_active = None;
+                self.focus_reply = None;
+                let _ = self.scene.set_focus(None);
+                self.dirty = true;
+                return;
+            }
+            if self.show_center()
+                && self
+                    .scene
+                    .focus()
+                    .and_then(|id| self.reply_id_for_element(id))
+                    .is_some()
+            {
+                let _ = self.scene.set_focus(Some(ElementId(CLOSE)));
+                return;
+            }
+            if !self.is_banner_mode() {
+                self.send(NotificationCommand::CloseCenter);
+                return;
+            }
         }
-        if !self.is_banner_mode() && matches!(event, Input::FocusLost) && self.state.center_open {
-            self.send(NotificationCommand::CloseCenter);
+        if matches!(event, Input::FocusLost) {
+            if !self.show_center() && self.reply_active.is_some() {
+                self.reply_active = None;
+                self.focus_reply = None;
+                self.dirty = true;
+            } else if !self.is_banner_mode() && self.state.center_open {
+                self.send(NotificationCommand::CloseCenter);
+            }
         }
         if let Input::PointerDown(p) = &event {
             self.pressed = true;
+            let hit_reply = self
+                .state
+                .notifications
+                .iter()
+                .filter(|n| n.live && n.actions.iter().any(|a| a.key == INLINE_REPLY_KEY))
+                .find(|n| {
+                    self.scene
+                        .bounds(ElementId(view::reply_input_id(n.id)))
+                        .is_some_and(|r| contains(r, *p))
+                })
+                .map(|n| n.id);
+            let hit_reply_row = self
+                .state
+                .notifications
+                .iter()
+                .filter(|n| n.live && n.actions.iter().any(|a| a.key == INLINE_REPLY_KEY))
+                .any(|n| {
+                    self.scene
+                        .bounds(ElementId(view::reply_row_id(n.id)))
+                        .is_some_and(|r| contains(r, *p))
+                });
+            let hit_link = self.state.notifications.iter().any(|n| {
+                self.scene
+                    .bounds(ElementId(view::link_row_id(n.id)))
+                    .is_some_and(|r| contains(r, *p))
+            });
             self.pressed_card = self
                 .state
                 .notifications
@@ -613,12 +771,28 @@ impl Application for Notifications {
                         .is_some_and(|r| contains(r, *p))
                 })
                 .map(|n| n.id);
-            if self
-                .targets
-                .keys()
-                .any(|id| self.scene.bounds(*id).is_some_and(|r| contains(r, *p)))
+            if hit_reply_row
+                || hit_link
+                || self
+                    .targets
+                    .keys()
+                    .any(|id| self.scene.bounds(*id).is_some_and(|r| contains(r, *p)))
             {
                 self.pressed_card = None;
+            }
+            if !self.show_center() {
+                if let Some(id) = hit_reply {
+                    self.reply_active = Some(id);
+                    self.focus_reply = Some(id);
+                    self.dirty = true;
+                } else if self.reply_active.is_some()
+                    && !self.regions.iter().any(|r| contains(*r, *p))
+                {
+                    self.reply_active = None;
+                    self.focus_reply = None;
+                    let _ = self.scene.set_focus(None);
+                    self.dirty = true;
+                }
             }
             self.pointer_down_outside =
                 self.show_center() && self.scene.bounds(PANEL).is_some_and(|r| !contains(r, *p));
@@ -649,6 +823,24 @@ impl Application for Notifications {
             Some(Action::Activated(id)) => self.activate(id),
             Some(Action::Toggled(id, checked)) if id == ElementId(DND) => {
                 self.send(NotificationCommand::SetDnd { enabled: checked });
+            }
+            Some(Action::OpenLink(_, target)) => {
+                if let Err(error) = markup::open_url(&target) {
+                    self.error = Some(error);
+                    self.dirty = true;
+                }
+            }
+            Some(Action::TextChanged(id, text)) => self.sync_reply_draft(id, &text),
+            Some(Action::Submitted(id, text)) => {
+                if let Some(notif_id) = self.reply_id_for_element(id) {
+                    self.submit_reply(notif_id, &text);
+                }
+            }
+            Some(Action::Copy(value) | Action::Cut { copied: value, .. }) => {
+                self.request = Some(HostRequest::Copy(value));
+            }
+            Some(Action::RequestPaste(id)) => {
+                self.request = Some(HostRequest::Paste(id));
             }
             _ => {}
         }
@@ -707,6 +899,16 @@ impl Application for Notifications {
             }
             if newly_open {
                 let _ = self.scene.set_focus(Some(ElementId(CLOSE)));
+            } else if let Some(reply_id) = self.focus_reply.take() {
+                let _ = self
+                    .scene
+                    .set_focus(Some(ElementId(view::reply_input_id(reply_id))));
+            } else if let Some(reply_id) = self.reply_active
+                && self.scene.focus().is_none()
+            {
+                let _ = self
+                    .scene
+                    .set_focus(Some(ElementId(view::reply_input_id(reply_id))));
             }
             self.dirty = false;
         }
