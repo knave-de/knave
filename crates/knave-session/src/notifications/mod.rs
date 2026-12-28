@@ -1,6 +1,7 @@
 //! One session-owned notification service. Name acquisition is strictly first-owner-wins.
 pub(crate) mod image;
 mod model;
+mod sound;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -113,6 +114,7 @@ struct Service {
     engine: Arc<Mutex<Engine>>,
     wake: Arc<Notify>,
     image_jobs: Arc<tokio::sync::Semaphore>,
+    sound: Arc<sound::SoundPlayer>,
 }
 fn failure(e: impl ToString) -> fdo::Error {
     fdo::Error::Failed(e.to_string())
@@ -155,6 +157,17 @@ async fn emit(connection: &Connection, signals: Vec<Signal>) -> zbus::Result<()>
                     )
                     .await?
             }
+            Signal::Replied(id, text, destination) => {
+                connection
+                    .emit_signal(
+                        Some(destination.as_str()),
+                        STANDARD_PATH,
+                        STANDARD_NAME,
+                        "NotificationReplied",
+                        &(id, text),
+                    )
+                    .await?
+            }
         }
     }
     let emitter = SignalEmitter::new(connection, OBJECT_PATH)?;
@@ -163,7 +176,15 @@ async fn emit(connection: &Connection, signals: Vec<Signal>) -> zbus::Result<()>
 #[interface(name = "org.freedesktop.Notifications")]
 impl Service {
     fn get_capabilities(&self) -> Vec<&str> {
-        vec!["actions", "body", "icon-static"]
+        vec![
+            "actions",
+            "body",
+            "body-hyperlinks",
+            "body-markup",
+            "icon-static",
+            "inline-reply",
+            "sound",
+        ]
     }
     fn get_server_information(&self) -> (&str, &str, &str, &str) {
         (
@@ -223,6 +244,18 @@ impl Service {
             .get("value")
             .and_then(|v| i32::try_from(v).ok())
             .map(|v| v.clamp(0, 100) as u8);
+        let suppress_sound = hint_bool("suppress-sound");
+        let sound_request = if suppress_sound {
+            None
+        } else {
+            let sound_file = hints
+                .get("sound-file")
+                .and_then(|v| <&str>::try_from(v).ok());
+            let sound_name = hints
+                .get("sound-name")
+                .and_then(|v| <&str>::try_from(v).ok());
+            sound::resolve_request(sound_file, sound_name)
+        };
         let mut incoming = Incoming {
             sender: sender(&header)?,
             replaces: replaces_id,
@@ -271,10 +304,18 @@ impl Service {
             });
         }
         let mut engine = self.engine.lock().await;
+        let play_sound = sound_request.is_some()
+            && engine
+                .model
+                .allows_sound(&incoming.app_id, incoming.urgency, suppress_sound);
         let (id, signals) = engine
             .change(|m| m.notify(incoming, now_ms()))
             .map_err(failure)?;
+        drop(engine);
         emit(connection, signals).await.map_err(failure)?;
+        if play_sound && let Some(request) = sound_request {
+            self.sound.play(request);
+        }
         self.wake.notify_one();
         Ok(id)
     }
@@ -478,6 +519,7 @@ async fn setup_on(
         engine: Arc::new(Mutex::new(engine)),
         wake: Arc::new(Notify::new()),
         image_jobs: Arc::new(tokio::sync::Semaphore::new(2)),
+        sound: Arc::new(sound::SoundPlayer::default()),
     };
     connection
         .object_server()

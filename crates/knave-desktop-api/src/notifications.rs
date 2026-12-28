@@ -92,6 +92,8 @@ impl<'de> Deserialize<'de> for NotificationImage {
 pub const MAX_HISTORY: usize = 500;
 pub const MAX_LIVE: usize = 64;
 pub const MAX_ACTIONS: usize = 8;
+pub const MAX_REPLY_BYTES: usize = 4096;
+pub const INLINE_REPLY_KEY: &str = "inline-reply";
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Notification {
@@ -148,7 +150,9 @@ pub enum NotificationCommand {
     Seen { ids: Vec<u64> },
     Dismiss { id: u64 },
     Clear,
+    ClearApp { app_id: String },
     Invoke { id: u64, action: String },
+    Reply { id: u64, text: String },
     SetAppBanners { app_id: String, enabled: bool },
 }
 

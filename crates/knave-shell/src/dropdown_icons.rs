@@ -8,6 +8,8 @@ pub(crate) enum Icon {
     Clear,
     Quiet,
     Bell,
+    ChevronDown,
+    ChevronRight,
     Previous,
     Next,
     Pause,
@@ -91,6 +93,8 @@ fn raster_icon(icon: Icon, color: Color, battery_percent: Option<u8>, charging: 
                 add_path(&[[2., 2.], [22., 22.]]);
             }
         }
+        Icon::ChevronDown => add_path(&[[6., 9.], [12., 15.], [18., 9.]]),
+        Icon::ChevronRight => add_path(&[[9., 6.], [15., 12.], [9., 18.]]),
         Icon::Play => add_path(&[[6., 4.], [19., 12.], [6., 20.], [6., 4.]]),
         Icon::Pause => {
             for x in [8., 16.] {
