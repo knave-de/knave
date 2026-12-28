@@ -15,6 +15,7 @@ The `knave` binary owns configuration and session operations:
 | `knave config path` | Print the resolved configuration path. |
 | `knave config init` | Create a user override file, or a default configuration when `KNAVE_CONFIG` is set. Fail if the target already exists. |
 | `knave config check` | Validate the configuration without writing it, including everything a compositor start or reload needs: shortcuts, theme, keyboard map and environment file. |
+| `knave config migrate` | Update the user file, and any system files, from an earlier release's format. Run it with `sudo` for files under `/etc/xdg`. |
 | `knave config print` | Print the preserved editable TOML document. |
 | `knave update --check` | Print the installed and the newest published release of the installed channel. Exits 0 whether or not an update exists, non-zero only if it cannot find out. |
 | `knave update` | Check, and if a newer release exists run the installer in the terminal, showing its output. A system install asks for authorization through `pkexec`. |

@@ -1,6 +1,7 @@
 //! Canonical Knave configuration loading, validation, and atomic writing.
 
 mod layers;
+mod migrate;
 pub mod quick_settings;
 mod recovery;
 mod writers;
@@ -26,6 +27,7 @@ pub mod notifications;
 pub mod updates;
 pub mod wallpaper;
 pub use appearance::WindowAppearance;
+pub use migrate::Migrated;
 pub use wallpaper::{DataDirectories, EffectiveWallpaper, WallpaperSource};
 
 pub const GTK_BUTTON_LAYOUT_STANDARD: &str = ":minimize,maximize,close";
@@ -2131,10 +2133,8 @@ fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
     };
     let path = target.as_path();
     use std::os::unix::fs::PermissionsExt;
-    let permissions = match fs::metadata(path) {
-        Ok(meta) if meta.is_file() => Some(fs::Permissions::from_mode(
-            meta.permissions().mode() & 0o777,
-        )),
+    let existing = match fs::metadata(path) {
+        Ok(meta) if meta.is_file() => Some(meta),
         Ok(_) => {
             return Err(failure(std::io::Error::other(
                 "configuration target is not a regular file",
@@ -2143,8 +2143,10 @@ fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(failure(e)),
     };
-    let mode = permissions.as_ref().map_or(0o600, |p| p.mode());
-    replace_file(path, contents, mode, permissions)
+    let mode = existing
+        .as_ref()
+        .map_or(0o600, |meta| meta.permissions().mode() & 0o777);
+    replace_file(path, contents, mode, existing)
 }
 
 fn atomic_write_mode(path: &Path, contents: &[u8], mode: u32) -> Result<(), ConfigError> {
@@ -2155,7 +2157,7 @@ fn replace_file(
     path: &Path,
     contents: &[u8],
     mode: u32,
-    permissions: Option<fs::Permissions>,
+    existing: Option<fs::Metadata>,
 ) -> Result<(), ConfigError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| ConfigError::Write {
@@ -2174,7 +2176,7 @@ fn replace_file(
             source: std::io::Error::other(source),
         })?
         .as_nanos();
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     let temporary = path.with_extension(format!("tmp.{}.{}", std::process::id(), stamp));
     let result = (|| {
         let mut file = fs::OpenOptions::new()
@@ -2186,8 +2188,14 @@ fn replace_file(
                 path: temporary.clone(),
                 source,
             })?;
-        if let Some(mode) = permissions {
-            file.set_permissions(mode).map_err(failure)?;
+        if let Some(existing) = &existing {
+            // `sudo` can keep HOME, and must not take over the user's file.
+            if file.metadata().map_err(failure)?.uid() == 0 {
+                std::os::unix::fs::fchown(&file, Some(existing.uid()), Some(existing.gid()))
+                    .map_err(failure)?;
+            }
+            file.set_permissions(fs::Permissions::from_mode(mode))
+                .map_err(failure)?;
         }
         file.write_all(contents)
             .map_err(|source| ConfigError::Write {

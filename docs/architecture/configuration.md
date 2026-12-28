@@ -30,6 +30,19 @@ and reject conflicting changes to the same section. Binding entries replace
 the built-in binding with the same keys, with the remaining built-in bindings
 still active.
 
+## Migration
+
+The loader accepts only the current format. When a release stops accepting a
+value that an earlier release wrote, add a step to `knave-config`'s
+`migrate.rs` that edits the file, keeping comments and unknown keys.
+
+`knave session start` runs the steps before reading the configuration. This
+covers every user and every kind of install, including one-click updates, whose
+installer runs as root and cannot tell whose files to change. The published
+`install.sh` also runs `knave config migrate` for the invoking user, so apps
+work before the next login. Files that need no change are not written. A file
+that cannot be written is reported and left to startup recovery.
+
 ## Update checks
 
 `[updates] check = true` (the default) lets an installed Knave look for a newer
