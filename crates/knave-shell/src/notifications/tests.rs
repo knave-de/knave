@@ -625,6 +625,7 @@ fn transient_level_banner_omits_inbox_controls() {
     app.frame([1280., 800.], &mut Metrics);
     let id = view::card_id(1);
     assert!(app.scene.widget(ElementId(id + 4)).is_none());
+    assert!(app.scene.widget(ElementId(id + 3)).is_none());
     let track = app.scene.bounds(ElementId(id + 9)).unwrap();
     assert!(track.width > 0.);
     assert_eq!(

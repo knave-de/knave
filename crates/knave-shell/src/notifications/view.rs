@@ -440,13 +440,19 @@ impl Notifications {
             head.children.push(dismiss);
         }
         if banner {
-            head.paint_surface = true;
-            head.style.background = None;
-            head.layout.padding_edges = Some(Insets::symmetric(3., 12.));
-            card.layout.padding_edges = Some(Insets::symmetric(0., 0.));
+            if level {
+                card.layout.padding_edges = Some(Insets::symmetric(12., 16.));
+            } else {
+                head.paint_surface = true;
+                head.style.background = None;
+                head.layout.padding_edges = Some(Insets::symmetric(3., 12.));
+                card.layout.padding_edges = Some(Insets::symmetric(0., 0.));
+            }
             card.layout.gap = 0.;
         }
-        card.children.push(head.class("notification-source"));
+        if !level {
+            card.children.push(head.class("notification-source"));
+        }
         let mut copy = p.panel(id + 24);
         copy.layout.gap = 3.;
         let summary = short(n.summary.trim(), if banner { 150 } else { 512 });
@@ -543,7 +549,11 @@ impl Notifications {
             }
         }
         if banner {
-            row.layout.padding_edges = Some(Insets::symmetric(10., 12.));
+            row.layout.padding_edges = Some(if level {
+                Insets::symmetric(0., 0.)
+            } else {
+                Insets::symmetric(10., 12.)
+            });
         }
         if !row.children.is_empty() {
             card.children.push(row);
