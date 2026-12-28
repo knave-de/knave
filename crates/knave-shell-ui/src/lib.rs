@@ -587,6 +587,7 @@ mod tests {
     #[test]
     fn unknown_workspace_state_never_adds_a_wordmark() {
         let snapshot = DesktopSnapshot {
+            outputs: Vec::new(),
             generation: 0,
             overview_visible: false,
             overview_layout: None,
@@ -633,6 +634,7 @@ mod tests {
     #[test]
     fn snapshot_scene_reflects_active_workspace() {
         let snapshot = DesktopSnapshot {
+            outputs: Vec::new(),
             generation: 4,
             overview_visible: true,
             overview_layout: None,
@@ -705,6 +707,7 @@ mod tests {
     #[test]
     fn overview_scene_includes_bounded_workspace_preview() {
         let snapshot = DesktopSnapshot {
+            outputs: Vec::new(),
             generation: 1,
             overview_visible: true,
             overview_layout: None,
@@ -747,6 +750,7 @@ mod tests {
     #[test]
     fn search_results_provide_bounded_actions() {
         let snapshot = DesktopSnapshot {
+            outputs: Vec::new(),
             generation: 1,
             overview_visible: true,
             overview_layout: None,

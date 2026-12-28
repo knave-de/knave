@@ -5,7 +5,7 @@ use std::{
 };
 
 use knave_shell_ui::UiScene;
-use knave_wayland::{HostSurface, OutputTarget, ShellRole};
+use knave_wayland::{HostSurface, ShellRole};
 
 fn configured_settings() -> Result<knave_config::Config, String> {
     let config = knave_config::ConfigDocument::for_startup()
@@ -20,7 +20,7 @@ fn configured_theme() -> Result<knave_ui::toolkit::Theme, String> {
 }
 
 fn usage() -> &'static str {
-    "usage: knave --internal shell [--check] [bar|bar-secondary|overview|quick-settings|notifications|host <roles...>|portal-picker|color-picker|shortcut-assignment|background-permission|input-permission|polkit-cache]"
+    "usage: knave --internal shell [--check] [bar|overview|quick-settings|notifications|host <roles...>|portal-picker|color-picker|shortcut-assignment|background-permission|input-permission|polkit-cache]"
 }
 
 fn check(role: ShellRole) {
@@ -54,32 +54,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let theme = crate::toolkit_theme(settings.appearance.theme);
         let has_overview = roles.contains(&HostRole::Overview);
         let _overview_lock = has_overview.then(overview_lock).transpose()?;
-        let mut wallpapers = Vec::new();
-        for role in &roles {
-            let output = match role {
-                HostRole::Wallpaper => OutputTarget::Compositor,
-                HostRole::WallpaperSecondary => OutputTarget::Secondary,
-                HostRole::WallpaperOn(index) => OutputTarget::Index(*index),
-                _ => continue,
-            };
-            wallpapers.push(crate::wallpaper::spawn(&settings, output)?);
-        }
+        let wallpaper = roles
+            .contains(&HostRole::Wallpaper)
+            .then(|| crate::wallpaper::spawn(&settings))
+            .transpose()?;
         let shared_notifications = roles
             .contains(&HostRole::Notifications)
             .then(crate::notifications::SharedNotifications::new);
         let surfaces: Vec<_> = roles
             .into_iter()
             .flat_map(|role| match role {
-                HostRole::Bar => vec![HostSurface::role(ShellRole::Bar, OutputTarget::Compositor)],
-                HostRole::BarSecondary => {
-                    vec![HostSurface::role(ShellRole::Bar, OutputTarget::Secondary)]
-                }
-                HostRole::BarOn(index) => {
-                    vec![HostSurface::role(
-                        ShellRole::Bar,
-                        OutputTarget::Index(index),
-                    )]
-                }
+                HostRole::Bar => vec![HostSurface::role(ShellRole::Bar)],
                 HostRole::Overview => {
                     vec![crate::overview::host_surface(
                         theme,
@@ -97,19 +82,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     ]
                 }
                 HostRole::PolkitAgent => vec![crate::polkit::host_surface(theme)],
-                HostRole::Wallpaper | HostRole::WallpaperSecondary | HostRole::WallpaperOn(_) => {
-                    Vec::new()
-                }
+                HostRole::Wallpaper => Vec::new(),
             })
             .collect();
         if surfaces.is_empty() {
-            // Wallpapers alone: the host lives as long as they do.
-            for wallpaper in wallpapers {
+            // The wallpaper alone: the host lives as long as it does.
+            if let Some(wallpaper) = wallpaper {
                 let _ = wallpaper.join();
             }
             return Err("wallpaper stopped".into());
         }
-        // Wallpaper threads end with the process when the host exits.
+        // The wallpaper thread ends with the process when the host exits.
         return knave_wayland::run_host(surfaces, theme).map_err(|error| error.to_string());
     }
     if args.iter().map(String::as_str).eq(["polkit-cache"]) {
@@ -138,14 +121,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if args.iter().map(String::as_str).eq(["notifications"]) {
         return crate::notifications::run_with_theme(configured_theme()?);
-    }
-    if args.iter().map(String::as_str).eq(["bar-secondary"]) {
-        return knave_wayland::run_on_output(
-            ShellRole::Bar,
-            configured_theme()?,
-            OutputTarget::Secondary,
-        )
-        .map_err(|error| error.to_string());
     }
     if args.iter().map(String::as_str).eq(["portal-picker"]) {
         return crate::portal::run_with_theme(configured_theme()?);
@@ -243,21 +218,17 @@ fn overview_lock() -> Result<File, String> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum HostRole {
     Bar,
-    BarSecondary,
-    BarOn(usize),
     Overview,
     QuickSettings,
     Notifications,
     PolkitAgent,
     Wallpaper,
-    WallpaperSecondary,
-    WallpaperOn(usize),
 }
 
 fn parse_host_roles(args: &[String]) -> Result<Vec<HostRole>, String> {
     if args.is_empty() {
         return Err(
-            "usage: knave --internal shell host [bar|bar-secondary|overview|quick-settings|notifications|polkit-agent|wallpaper|wallpaper-secondary]..."
+            "usage: knave --internal shell host [bar|overview|quick-settings|notifications|polkit-agent|wallpaper]..."
                 .into(),
         );
     }
@@ -265,28 +236,12 @@ fn parse_host_roles(args: &[String]) -> Result<Vec<HostRole>, String> {
     for arg in args {
         let role = match arg.as_str() {
             "bar" => HostRole::Bar,
-            "bar-secondary" => HostRole::BarSecondary,
             "overview" => HostRole::Overview,
             "quick-settings" => HostRole::QuickSettings,
             "notifications" => HostRole::Notifications,
             "polkit-agent" => HostRole::PolkitAgent,
             "wallpaper" => HostRole::Wallpaper,
-            "wallpaper-secondary" => HostRole::WallpaperSecondary,
-            other => match other.split_once('@') {
-                Some((role, index)) => {
-                    let index = index
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|index| *index >= 2)
-                        .ok_or_else(|| format!("invalid shell host output: {other}"))?;
-                    match role {
-                        "bar" => HostRole::BarOn(index),
-                        "wallpaper" => HostRole::WallpaperOn(index),
-                        _ => return Err(format!("unknown shell host role: {other}")),
-                    }
-                }
-                None => return Err(format!("unknown shell host role: {other}")),
-            },
+            other => return Err(format!("unknown shell host role: {other}")),
         };
         if roles.contains(&role) {
             return Err(format!("duplicate shell host role: {arg}"));
@@ -306,7 +261,6 @@ mod tests {
             "quick-settings",
             "notifications",
             "bar",
-            "bar-secondary",
             "overview",
             "polkit-agent",
         ]
@@ -319,7 +273,6 @@ mod tests {
                 HostRole::QuickSettings,
                 HostRole::Notifications,
                 HostRole::Bar,
-                HostRole::BarSecondary,
                 HostRole::Overview,
                 HostRole::PolkitAgent,
             ]
@@ -327,9 +280,9 @@ mod tests {
         assert!(parse_host_roles(&[]).is_err());
         assert!(parse_host_roles(&["bar".into(), "bar".into()]).is_err());
         assert_eq!(
-            parse_host_roles(&["wallpaper".into(), "wallpaper-secondary".into()]).unwrap(),
-            vec![HostRole::Wallpaper, HostRole::WallpaperSecondary]
+            parse_host_roles(&["wallpaper".into()]).unwrap(),
+            vec![HostRole::Wallpaper]
         );
-        assert!(parse_host_roles(&["wallpaper-tertiary".into()]).is_err());
+        assert!(parse_host_roles(&["wallpaper-secondary".into()]).is_err());
     }
 }

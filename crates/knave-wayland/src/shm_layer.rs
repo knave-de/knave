@@ -38,7 +38,8 @@ use wayland_protocols::wp::{
 use super::{
     OutputTarget, RuntimeWake, WakeSender, WaylandError,
     application::{SurfaceOptions, Waker, validate_options},
-    apply_layer_settings, fractional_scale_from_protocol, harness_ready, scaled_buffer_dimension,
+    apply_layer_settings, desktop_surface_outputs, fractional_scale_from_protocol, harness_ready,
+    scaled_buffer_dimension,
 };
 
 const SHM_NAME: &CStr = c"knave-shm-layer";
@@ -48,30 +49,26 @@ const SHM_NAME: &CStr = c"knave-shm-layer";
 pub trait ShmLayerApp {
     /// Gives the application a wake handle so background threads can request a redraw.
     fn set_waker(&mut self, _waker: Waker) {}
-    /// Drains any pending asynchronous updates before rendering.
-    fn update(&mut self) {}
-    /// Returns `true` when updated state requires rendering and attaching a new buffer.
-    fn needs_redraw(&self) -> bool {
+    /// Drains pending asynchronous updates. Returns `true` when every surface
+    /// must be rendered again.
+    fn update(&mut self) -> bool {
         false
+    }
+    /// Names of the outputs that show the desktop, once the compositor has
+    /// listed them. Until then only the first output gets a surface.
+    fn outputs(&self) -> Option<&[String]> {
+        None
     }
     /// Renders `width` x `height` pixels in little-endian `Xrgb8888` (`[B, G, R, X]`)
     /// with row stride `width * 4` bytes.
     fn render(&mut self, width: u32, height: u32, pixels: &mut [u8]);
 }
 
-/// Hosts a pure `wl_shm` layer surface on the compositor's default output.
+/// Hosts one pure `wl_shm` layer surface per output that shows the desktop,
+/// following outputs as they come and go.
 pub fn run_shm_layer(
     options: SurfaceOptions,
     app: impl ShmLayerApp + 'static,
-) -> Result<(), WaylandError> {
-    run_shm_layer_on_output(options, app, OutputTarget::Compositor)
-}
-
-/// Hosts a pure `wl_shm` layer surface on the selected output.
-pub fn run_shm_layer_on_output(
-    options: SurfaceOptions,
-    app: impl ShmLayerApp + 'static,
-    output_target: OutputTarget,
 ) -> Result<(), WaylandError> {
     validate_options(&options)?;
 
@@ -103,45 +100,6 @@ pub fn run_shm_layer_on_output(
         .ok();
 
     let output_state = OutputState::new(&globals, &queue_handle);
-    let output = match output_target {
-        OutputTarget::Compositor => None,
-        OutputTarget::Secondary => Some(
-            output_state
-                .outputs()
-                .nth(1)
-                .ok_or_else(|| WaylandError::Globals("the second output is unavailable".into()))?,
-        ),
-        OutputTarget::Index(index) => {
-            Some(output_state.outputs().nth(index).ok_or_else(|| {
-                WaylandError::Globals("the requested output is unavailable".into())
-            })?)
-        }
-    };
-
-    let surface = compositor.create_surface(&queue_handle);
-    let (fractional_scale, viewport) = match (
-        fractional_scale_manager.as_ref(),
-        viewporter_manager.as_ref(),
-    ) {
-        (Some(scale_manager), Some(viewport_manager)) => (
-            Some(scale_manager.get_fractional_scale(&surface, &queue_handle, ())),
-            Some(viewport_manager.get_viewport(&surface, &queue_handle, ())),
-        ),
-        _ => (None, None),
-    };
-    let layer = layer_shell.create_layer_surface(
-        &queue_handle,
-        surface,
-        options.layer.wayland(),
-        Some(options.namespace.as_str()),
-        output.as_ref(),
-    );
-    apply_layer_settings(&layer, super::ShellRole::Overview, Some(&options));
-    if fractional_scale.is_some() && viewport.is_some() {
-        layer.wl_surface().set_buffer_scale(1);
-    }
-    layer.commit();
-
     let mut event_loop: EventLoop<ShmRuntime> =
         EventLoop::try_new().map_err(|error| WaylandError::Dispatch(error.to_string()))?;
     WaylandSource::new(connection, event_queue)
@@ -153,7 +111,7 @@ pub fn run_shm_layer_on_output(
     event_loop
         .handle()
         .insert_source(wake_channel, move |event, _, state| match event {
-            channel::Event::Msg(RuntimeWake::Redraw) => state.request_draw(&wake_qh),
+            channel::Event::Msg(RuntimeWake::Redraw) => state.refresh(&wake_qh),
             channel::Event::Closed => state.exit = true,
         })
         .map_err(|error| WaylandError::Dispatch(error.to_string()))?;
@@ -162,33 +120,21 @@ pub fn run_shm_layer_on_output(
     app.set_waker(Waker::new(wake_sender.clone()));
 
     let mut state = ShmRuntime {
-        harness_ready: harness_ready::ReadySignal::from_env(
-            options.namespace.as_str(),
-            output_target,
-        ),
         harness_error: None,
         _wake_sender: wake_sender,
+        compositor,
+        layer_shell,
         shm,
-        _fractional_scale_manager: fractional_scale_manager,
-        _viewporter_manager: viewporter_manager,
-        fractional_scale,
-        viewport,
+        fractional_scale_manager,
+        viewporter_manager,
         registry_state: RegistryState::new(&globals),
         output_state,
-        layer,
         app,
         options,
-        integer_scale: 1,
-        preferred_scale: 1.0,
-        width: 1,
-        height: 1,
-        configured: false,
-        dirty: true,
-        frame_pending: false,
-        surface_buffer_attached: false,
-        buffers: Vec::new(),
+        surfaces: Vec::new(),
         exit: false,
     };
+    state.sync_outputs(&queue_handle);
 
     while !state.exit {
         event_loop
@@ -196,8 +142,8 @@ pub fn run_shm_layer_on_output(
             .map_err(|error| WaylandError::Dispatch(error.to_string()))?;
     }
 
-    for buffer in state.buffers.drain(..) {
-        buffer.destroy();
+    for surface in state.surfaces.drain(..) {
+        surface.destroy();
     }
     if let Some(error) = state.harness_error.take() {
         return Err(WaylandError::HarnessReadiness(error));
@@ -247,19 +193,28 @@ impl Drop for MmapGuard {
 }
 
 struct ShmRuntime {
-    harness_ready: harness_ready::ReadySignal,
     harness_error: Option<io::Error>,
     _wake_sender: WakeSender,
+    compositor: CompositorState,
+    layer_shell: LayerShell,
     shm: Shm,
-    _fractional_scale_manager: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
-    _viewporter_manager: Option<wp_viewporter::WpViewporter>,
-    fractional_scale: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
-    viewport: Option<wp_viewport::WpViewport>,
+    fractional_scale_manager: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
+    viewporter_manager: Option<wp_viewporter::WpViewporter>,
     registry_state: RegistryState,
     output_state: OutputState,
-    layer: LayerSurface,
     app: Box<dyn ShmLayerApp>,
     options: SurfaceOptions,
+    surfaces: Vec<ShmSurface>,
+    exit: bool,
+}
+
+/// The layer surface on one output.
+struct ShmSurface {
+    output: wl_output::WlOutput,
+    harness_ready: harness_ready::ReadySignal,
+    fractional_scale: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
+    viewport: Option<wp_viewport::WpViewport>,
+    layer: LayerSurface,
     integer_scale: u32,
     preferred_scale: f64,
     width: u32,
@@ -269,10 +224,9 @@ struct ShmRuntime {
     frame_pending: bool,
     surface_buffer_attached: bool,
     buffers: Vec<wl_buffer::WlBuffer>,
-    exit: bool,
 }
 
-impl ShmRuntime {
+impl ShmSurface {
     fn fractional_scaling(&self) -> bool {
         self.fractional_scale.is_some() && self.viewport.is_some()
     }
@@ -294,35 +248,122 @@ impl ShmRuntime {
         }
     }
 
-    fn notify_harness_ready(&mut self) {
-        if self.configured
-            && self.surface_buffer_attached
-            && let Err(error) = self.harness_ready.notify()
+    fn destroy(self) {
+        if let Some(fractional_scale) = &self.fractional_scale {
+            fractional_scale.destroy();
+        }
+        if let Some(viewport) = &self.viewport {
+            viewport.destroy();
+        }
+        drop(self.layer);
+        for buffer in &self.buffers {
+            buffer.destroy();
+        }
+    }
+}
+
+impl ShmRuntime {
+    fn index_of(&self, surface: &wl_surface::WlSurface) -> Option<usize> {
+        self.surfaces
+            .iter()
+            .position(|entry| entry.layer.wl_surface() == surface)
+    }
+
+    /// Apply updates from the application's background threads.
+    fn refresh(&mut self, qh: &QueueHandle<Self>) {
+        if self.app.update() {
+            for surface in &mut self.surfaces {
+                surface.dirty = true;
+            }
+        }
+        self.sync_outputs(qh);
+        for index in 0..self.surfaces.len() {
+            self.request_draw(index, qh);
+        }
+    }
+
+    fn sync_outputs(&mut self, qh: &QueueHandle<Self>) {
+        let current: Vec<_> = self
+            .surfaces
+            .iter()
+            .map(|surface| surface.output.clone())
+            .collect();
+        let wanted = desktop_surface_outputs(&self.output_state, self.app.outputs(), &current);
+        while let Some(index) = self
+            .surfaces
+            .iter()
+            .position(|surface| !wanted.contains(&surface.output))
         {
-            self.harness_error = Some(error);
-            self.exit = true;
+            self.surfaces.remove(index).destroy();
+        }
+        for (index, output) in wanted.into_iter().enumerate() {
+            if !current.contains(&output) {
+                self.add_surface(index, output, qh);
+            }
         }
     }
 
-    fn request_draw(&mut self, qh: &QueueHandle<Self>) {
-        if self.configured && !self.frame_pending {
-            self.draw(qh);
+    fn add_surface(&mut self, index: usize, output: wl_output::WlOutput, qh: &QueueHandle<Self>) {
+        let surface = self.compositor.create_surface(qh);
+        let (fractional_scale, viewport) = match (
+            self.fractional_scale_manager.as_ref(),
+            self.viewporter_manager.as_ref(),
+        ) {
+            (Some(scale_manager), Some(viewport_manager)) => (
+                Some(scale_manager.get_fractional_scale(&surface, qh, ())),
+                Some(viewport_manager.get_viewport(&surface, qh, ())),
+            ),
+            _ => (None, None),
+        };
+        let layer = self.layer_shell.create_layer_surface(
+            qh,
+            surface,
+            self.options.layer.wayland(),
+            Some(self.options.namespace.as_str()),
+            Some(&output),
+        );
+        apply_layer_settings(&layer, super::ShellRole::Overview, Some(&self.options));
+        if fractional_scale.is_some() && viewport.is_some() {
+            layer.wl_surface().set_buffer_scale(1);
+        }
+        layer.commit();
+        self.surfaces.push(ShmSurface {
+            output,
+            harness_ready: harness_ready::ReadySignal::from_env(
+                self.options.namespace.as_str(),
+                OutputTarget::Index(index),
+            ),
+            fractional_scale,
+            viewport,
+            layer,
+            integer_scale: 1,
+            preferred_scale: 1.0,
+            width: 1,
+            height: 1,
+            configured: false,
+            dirty: true,
+            frame_pending: false,
+            surface_buffer_attached: false,
+            buffers: Vec::new(),
+        });
+    }
+
+    fn request_draw(&mut self, index: usize, qh: &QueueHandle<Self>) {
+        if !self.surfaces[index].frame_pending {
+            self.draw(index, qh);
         }
     }
 
-    fn draw(&mut self, qh: &QueueHandle<Self>) {
-        if self.exit || !self.configured {
+    fn draw(&mut self, index: usize, qh: &QueueHandle<Self>) {
+        let target = &mut self.surfaces[index];
+        if self.exit || !target.configured || !target.dirty {
             return;
         }
-        self.app.update();
-        if !self.dirty && !self.app.needs_redraw() {
-            return;
-        }
-        self.dirty = false;
+        target.dirty = false;
 
-        let scale = self.render_scale();
-        let pixel_w = scaled_buffer_dimension(self.width.max(1), scale);
-        let pixel_h = scaled_buffer_dimension(self.height.max(1), scale);
+        let scale = target.render_scale();
+        let pixel_w = scaled_buffer_dimension(target.width.max(1), scale);
+        let pixel_h = scaled_buffer_dimension(target.height.max(1), scale);
         let Some(stride) = pixel_w.checked_mul(4) else {
             self.exit = true;
             return;
@@ -382,15 +423,15 @@ impl ShmRuntime {
         pool.destroy();
         drop(fd);
 
-        let surface = self.layer.wl_surface();
+        let surface = target.layer.wl_surface();
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, pixel_w as i32, pixel_h as i32);
         surface.frame(qh, FrameCallbackData(surface.clone()));
         surface.commit();
 
-        self.buffers.push(buffer);
-        self.frame_pending = true;
-        self.surface_buffer_attached = true;
+        target.buffers.push(buffer);
+        target.frame_pending = true;
+        target.surface_buffer_attached = true;
     }
 }
 
@@ -402,19 +443,20 @@ impl CompositorHandler for ShmRuntime {
         surface: &wl_surface::WlSurface,
         new_factor: i32,
     ) {
-        if surface != self.layer.wl_surface() {
+        let Some(index) = self.index_of(surface) else {
             return;
-        }
-        let old_scale = self.render_scale();
-        self.integer_scale = new_factor.clamp(1, 8) as u32;
-        if self.fractional_scaling() {
+        };
+        let entry = &mut self.surfaces[index];
+        let old_scale = entry.render_scale();
+        entry.integer_scale = new_factor.clamp(1, 8) as u32;
+        if entry.fractional_scaling() {
             surface.set_buffer_scale(1);
             return;
         }
-        surface.set_buffer_scale(self.integer_scale as i32);
-        if old_scale != self.render_scale() {
-            self.dirty = true;
-            self.request_draw(qh);
+        surface.set_buffer_scale(entry.integer_scale as i32);
+        if old_scale != entry.render_scale() {
+            entry.dirty = true;
+            self.request_draw(index, qh);
         }
     }
 
@@ -434,14 +476,19 @@ impl CompositorHandler for ShmRuntime {
         surface: &wl_surface::WlSurface,
         _time: u32,
     ) {
-        if surface != self.layer.wl_surface() {
+        let Some(index) = self.index_of(surface) else {
             return;
+        };
+        let entry = &mut self.surfaces[index];
+        entry.frame_pending = false;
+        if entry.configured
+            && entry.surface_buffer_attached
+            && let Err(error) = entry.harness_ready.notify()
+        {
+            self.harness_error = Some(error);
+            self.exit = true;
         }
-        if self.surface_buffer_attached {
-            self.notify_harness_ready();
-        }
-        self.frame_pending = false;
-        self.draw(qh);
+        self.draw(index, qh);
     }
 
     fn surface_enter(
@@ -471,9 +518,10 @@ impl OutputHandler for ShmRuntime {
     fn new_output(
         &mut self,
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         _output: wl_output::WlOutput,
     ) {
+        self.sync_outputs(qh);
     }
 
     fn update_output(
@@ -488,57 +536,79 @@ impl OutputHandler for ShmRuntime {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        output: wl_output::WlOutput,
     ) {
+        if let Some(index) = self
+            .surfaces
+            .iter()
+            .position(|surface| surface.output == output)
+        {
+            self.surfaces.remove(index).destroy();
+        }
     }
 }
 
 impl LayerShellHandler for ShmRuntime {
-    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _layer: &LayerSurface) {
-        self.exit = true;
+    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
+        // The output went away. A surface returns with the next output change.
+        if let Some(index) = self.index_of(layer.wl_surface()) {
+            self.surfaces.remove(index).destroy();
+        }
     }
 
     fn configure(
         &mut self,
         _conn: &Connection,
         qh: &QueueHandle<Self>,
-        _layer: &LayerSurface,
+        layer: &LayerSurface,
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        let Some(index) = self.index_of(layer.wl_surface()) else {
+            return;
+        };
         let requested = self.options.size.map_or((0, 0), |s| (s[0], s[1]));
         let next_w =
             NonZeroU32::new(configure.new_size.0).map_or(requested.0.max(1), NonZeroU32::get);
         let next_h =
             NonZeroU32::new(configure.new_size.1).map_or(requested.1.max(1), NonZeroU32::get);
-        if self.width != next_w || self.height != next_h {
-            self.dirty = true;
+        let entry = &mut self.surfaces[index];
+        if entry.width != next_w || entry.height != next_h {
+            entry.dirty = true;
         }
-        self.width = next_w;
-        self.height = next_h;
-        self.set_viewport_destination();
-        self.configured = true;
-        self.frame_pending = false;
-        self.draw(qh);
+        entry.width = next_w;
+        entry.height = next_h;
+        entry.set_viewport_destination();
+        entry.configured = true;
+        entry.frame_pending = false;
+        self.draw(index, qh);
     }
 }
 
 impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, ()> for ShmRuntime {
     fn event(
         state: &mut Self,
-        _proxy: &wp_fractional_scale_v1::WpFractionalScaleV1,
+        proxy: &wp_fractional_scale_v1::WpFractionalScaleV1,
         event: wp_fractional_scale_v1::Event,
         _data: &(),
         _conn: &Connection,
         qh: &QueueHandle<Self>,
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            let Some(index) = state
+                .surfaces
+                .iter()
+                .position(|surface| surface.fractional_scale.as_ref() == Some(proxy))
+            else {
+                return;
+            };
+            let entry = &mut state.surfaces[index];
             let next = fractional_scale_from_protocol(scale);
-            if state.preferred_scale != next {
-                state.preferred_scale = next;
-                state.set_viewport_destination();
-                state.dirty = true;
-                state.request_draw(qh);
+            if entry.preferred_scale != next {
+                entry.preferred_scale = next;
+                entry.set_viewport_destination();
+                entry.dirty = true;
+                state.request_draw(index, qh);
             }
         }
     }
@@ -555,7 +625,9 @@ impl Dispatch<wl_buffer::WlBuffer, ()> for ShmRuntime {
     ) {
         if let wl_buffer::Event::Release = event {
             proxy.destroy();
-            state.buffers.retain(|candidate| candidate != proxy);
+            for surface in &mut state.surfaces {
+                surface.buffers.retain(|candidate| candidate != proxy);
+            }
         }
     }
 }

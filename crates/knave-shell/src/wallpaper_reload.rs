@@ -2,10 +2,11 @@
 //! desktop socket, re-resolves the effective wallpaper (`[shell.wallpaper]`
 //! or the active theme's default) on `ConfigurationReloaded`, decodes replacements off the render loop and
 //! keeps at most one pending update: reloads are levels, so an unread event
-//! is superseded by the next one instead of being queued.
+//! is superseded by the next one instead of being queued. The same connection
+//! reports which outputs show the desktop.
 
 use knave_config::{ConfigDocument, DataDirectories, WallpaperFit};
-use knave_desktop_api::{DesktopEvent, DesktopSubscription, SubscriptionCancel};
+use knave_desktop_api::{DesktopEvent, DesktopResponse, DesktopSubscription, SubscriptionCancel};
 use knave_ui::ImageFit;
 use knave_wayland::Waker;
 use std::{
@@ -47,6 +48,8 @@ type ValidateImage = fn(&Path) -> Result<(), String>;
 struct Shared {
     applied: AppliedWallpaper,
     pending: Option<ReloadUpdate>,
+    /// Outputs the render loop has not seen yet.
+    outputs: Option<Vec<String>>,
     stopped: bool,
     cancel: Option<SubscriptionCancel>,
 }
@@ -65,6 +68,7 @@ impl ReloadWorker {
             Mutex::new(Shared {
                 applied,
                 pending: None,
+                outputs: None,
                 stopped: false,
                 cancel: None,
             }),
@@ -77,6 +81,7 @@ impl ReloadWorker {
                 let (shared, retry) = &*thread_shared;
                 let mut backoff = INITIAL_BACKOFF;
                 let mut last_error = None;
+                let mut outputs = Vec::new();
                 loop {
                     if shared.lock().unwrap().stopped {
                         return;
@@ -93,25 +98,32 @@ impl ReloadWorker {
                             state.cancel = Some(cancel);
                         }
                         loop {
-                            if matches!(
-                                subscription.next_event()?,
-                                DesktopEvent::ConfigurationReloaded
-                            ) {
-                                match default_config_path() {
-                                    Ok(path) => {
-                                        let notify = || waker.wake();
-                                        evaluate(
-                                            &path,
-                                            &DataDirectories::from_environment(),
-                                            thread_shared.as_ref(),
-                                            validate,
-                                            &notify,
-                                        );
+                            match subscription.next_update()? {
+                                DesktopResponse::Snapshot(snapshot) => {
+                                    if outputs != snapshot.outputs {
+                                        outputs.clone_from(&snapshot.outputs);
+                                        shared.lock().unwrap().outputs = Some(snapshot.outputs);
+                                        waker.wake();
                                     }
-                                    Err(error) => eprintln!(
-                                        "knave-shell: wallpaper reload: {error}; keeping previous image"
-                                    ),
                                 }
+                                DesktopResponse::Event(DesktopEvent::ConfigurationReloaded) => {
+                                    match default_config_path() {
+                                        Ok(path) => {
+                                            let notify = || waker.wake();
+                                            evaluate(
+                                                &path,
+                                                &DataDirectories::from_environment(),
+                                                thread_shared.as_ref(),
+                                                validate,
+                                                &notify,
+                                            );
+                                        }
+                                        Err(error) => eprintln!(
+                                            "knave-shell: wallpaper reload: {error}; keeping previous image"
+                                        ),
+                                    }
+                                }
+                                _ => {}
                             }
                             backoff = INITIAL_BACKOFF;
                             last_error = None;
@@ -145,9 +157,9 @@ impl ReloadWorker {
         }
     }
 
-    /// Whether an update is waiting to be applied by `frame`.
-    pub fn pending(&self) -> bool {
-        self.shared.0.lock().unwrap().pending.is_some()
+    /// Takes the outputs that show the desktop if they changed.
+    pub fn take_outputs(&self) -> Option<Vec<String>> {
+        self.shared.0.lock().unwrap().outputs.take()
     }
 
     /// Takes the pending update for the render loop.
@@ -297,6 +309,7 @@ mod tests {
             Mutex::new(Shared {
                 applied,
                 pending: None,
+                outputs: None,
                 stopped: false,
                 cancel: None,
             }),

@@ -333,7 +333,6 @@ impl ManagedChild {
 #[derive(Clone, Default)]
 struct SessionDisplay {
     name: String,
-    output_count: usize,
 }
 
 impl SessionDisplay {
@@ -342,21 +341,15 @@ impl SessionDisplay {
         let response = DesktopClient::connect_to_path(&socket)
             .and_then(|mut client| client.request(&DesktopRequest::Query(DesktopQuery::Workspaces)))
             .map_err(|error| {
-                SessionError::Process(format!("could not query display outputs: {error}"))
+                SessionError::Process(format!("could not query the desktop: {error}"))
             })?;
-        let DesktopResponse::Workspaces(workspaces) = response else {
+        // Any answer proves the compositor is serving its desktop socket.
+        let DesktopResponse::Workspaces(_) = response else {
             return Err(SessionError::Process(
                 "unexpected workspace query response".into(),
             ));
         };
-        Ok(Self {
-            name,
-            output_count: workspaces
-                .iter()
-                .filter(|workspace| workspace.output.is_some())
-                .count()
-                .max(1),
-        })
+        Ok(Self { name })
     }
 }
 
@@ -598,7 +591,6 @@ fn spawn_shells(
     gtk_config_dirs: Option<&OsStr>,
     graphics: Option<&graphics::Route>,
 ) -> Result<Vec<ManagedChild>, SessionError> {
-    let output_count = display.output_count.max(1);
     let display = &display.name;
     let start_polkit = polkit_session(&config.session.backend, inherited_display());
     let mut shells = Vec::new();
@@ -612,20 +604,12 @@ fn spawn_shells(
     }
     if config.shell.start_bar {
         host_roles.push("bar".to_owned());
-        if output_count > 1 {
-            host_roles.push("bar-secondary".to_owned());
-            host_roles.extend((2..output_count).map(|index| format!("bar@{index}")));
-        }
     }
     if config.shell.start_overview_service {
         host_roles.push("overview".to_owned());
     }
-    // Each wallpaper runs on its own host thread and follows config reloads.
+    // The host adds and removes bars and wallpapers as displays come and go.
     host_roles.push("wallpaper".to_owned());
-    if output_count > 1 {
-        host_roles.push("wallpaper-secondary".to_owned());
-        host_roles.extend((2..output_count).map(|index| format!("wallpaper@{index}")));
-    }
     // The agent shares the host's process and GPU context; it restarts with it.
     if start_polkit {
         host_roles.push("polkit-agent".to_owned());

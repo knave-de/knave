@@ -21,6 +21,7 @@ impl TextMeasurer for Metrics {
 }
 fn snapshot() -> DesktopSnapshot {
     DesktopSnapshot {
+        outputs: Vec::new(),
         generation: 7,
         overview_visible: true,
         overview_layout: None,

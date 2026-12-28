@@ -228,6 +228,7 @@ mod tests {
     fn snapshot_and_event_frames_drain_nonblocking_across_wouldblock() {
         let mut subscriptions = Subscriptions::default();
         let snapshot = DesktopSnapshot {
+            outputs: Vec::new(),
             generation: 0,
             overview_visible: false,
             overview_layout: None,
@@ -286,6 +287,7 @@ mod tests {
     fn visibility_only_changes_publish_snapshot_and_bump_generation() {
         let mut subscriptions = Subscriptions::default();
         let mut snapshot = DesktopSnapshot {
+            outputs: Vec::new(),
             generation: 0,
             overview_visible: false,
             overview_layout: None,

@@ -56,6 +56,16 @@ impl OutputPowerState {
         changed
     }
 
+    /// A display that returns starts powered on, with new control objects.
+    pub(crate) fn output_lost(&mut self, output_name: &str) {
+        self.powered_off.remove(output_name);
+        for (_, handle) in self.handles.remove(output_name).into_iter().flatten() {
+            if handle.is_alive() {
+                handle.failed();
+            }
+        }
+    }
+
     fn total_for_client(&self, owner: &ClientId) -> usize {
         self.handles
             .values()

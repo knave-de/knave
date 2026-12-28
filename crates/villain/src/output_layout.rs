@@ -331,23 +331,11 @@ impl Villain {
             self.set_overview_visible(false);
         }
         self.last_workspace = None;
+        let used = self.used_workspaces();
         if let Some(outputs) = self.output_layout.as_mut() {
             outputs.set_mirror(mirror, active);
-            if !mirror {
-                let used = self
-                    .workspaces
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, workspace)| (!workspace.is_empty()).then_some(index))
-                    .chain(self.children.iter().map(|(index, _)| *index))
-                    .chain(
-                        self.unmanaged_x11_windows
-                            .iter()
-                            .map(|window| window.workspace),
-                    );
-                for index in used {
-                    outputs.restore_workspace_assignment(index);
-                }
+            for index in used {
+                outputs.restore_workspace_assignment(index);
             }
         }
         if mirror {
@@ -370,6 +358,116 @@ impl Villain {
         self.trim_dynamic_workspaces();
         self.relayout_active_workspace();
         self.request_repaint();
+    }
+
+    /// Names of the outputs Shell draws on, primary first.
+    pub(crate) fn desktop_outputs(&self) -> Vec<String> {
+        match &self.output_layout {
+            Some(layout) if layout.mirror => vec![layout.primary().name()],
+            Some(layout) => layout.outputs().iter().map(Output::name).collect(),
+            None => self.space.outputs().map(Output::name).collect(),
+        }
+    }
+
+    fn used_workspaces(&self) -> Vec<usize> {
+        self.workspaces
+            .iter()
+            .enumerate()
+            .filter_map(|(index, workspace)| (!workspace.is_empty()).then_some(index))
+            .chain(self.children.iter().map(|(index, _)| *index))
+            .chain(
+                self.unmanaged_x11_windows
+                    .iter()
+                    .map(|window| window.workspace),
+            )
+            .collect()
+    }
+
+    /// Follow displays being plugged in or removed. `outputs` is the new
+    /// layout order and is never empty. Workspaces keep their IDs, so windows
+    /// return to a monitor that comes back.
+    pub(crate) fn replace_outputs(
+        &mut self,
+        outputs: &[Output],
+        added: &[Output],
+        removed: &[Output],
+    ) {
+        let Some(primary) = outputs.first() else {
+            return;
+        };
+        let had_external = self.has_external_output();
+        self.cancel_swipe(0);
+        self.cancel_workspace_motion();
+        self.cancel_touch();
+        self.cancel_tablet_tools();
+        self.release_pointer_buttons();
+        crate::screenshot::cancel(self, false);
+        if self.overview_visible {
+            self.set_overview_visible(false);
+        }
+        self.overview_motion.clear();
+        self.overview_panes.clear();
+        self.pending_overview_panes = None;
+
+        self.evacuate_layers(removed, primary);
+        for output in removed {
+            output.leave_all();
+            self.space.unmap_output(output);
+        }
+        let placed = self.tty.as_mut().and_then(|tty| {
+            tty.set_layout(
+                self.config.output_scale,
+                &self.config.output,
+                &mut self.space,
+            )
+        });
+        if placed.is_none() && outputs.len() == 1 {
+            // Only a disconnected placeholder is left, or there is no DRM device.
+            primary.change_current_state(None, None, None, Some((0, 0).into()));
+            self.space.map_output(primary, (0, 0));
+        }
+        if let Some(size) = placed.or_else(|| {
+            self.space
+                .output_geometry(primary)
+                .map(|geometry| geometry.size)
+        }) {
+            self.output_size = size;
+        }
+
+        self.output_layout = (outputs.len() > 1).then(|| self.rebuilt_output_layout(outputs));
+        self.last_workspace = None;
+        self.session_lock.outputs_changed(added, removed);
+        self.ipc_server.poll_lock_waiters();
+        self.lid_outputs_changed(had_external);
+        self.pointer_location = self.clamp_to_outputs(self.pointer_location);
+        self.trim_dynamic_workspaces();
+        self.relayout_active_workspace();
+        self.fit_lock_surfaces();
+        self.publish_output_scale();
+        crate::output_management::notify_changed(self);
+        self.request_repaint();
+    }
+
+    fn rebuilt_output_layout(&self, outputs: &[Output]) -> OutputLayout {
+        let mut layout = OutputLayout::from_outputs(outputs.to_vec())
+            .with_workspace_config(&self.config)
+            .unwrap_or_else(|error| {
+                // Startup rejects this, but a running session must keep going.
+                tracing::warn!(%error, "ignoring workspace rules for the connected displays");
+                OutputLayout::from_outputs(outputs.to_vec())
+            });
+        for index in self.used_workspaces() {
+            layout.restore_workspace_assignment(index);
+        }
+        if let Some(previous) = self.output_layout.as_ref().filter(|old| !old.mirror) {
+            for (output, workspace) in previous.displayed() {
+                if layout.owner(workspace) == output {
+                    layout.select(workspace);
+                }
+            }
+        }
+        layout.set_mirror(self.config.output.mirror, self.active_workspace);
+        layout
     }
 
     pub(crate) fn synchronized_workspaces(&self) -> bool {
@@ -942,5 +1040,123 @@ mod tests {
             vec![(1, "left".into()), (2, "right".into())]
         );
         assert_eq!(state.pointer_layout_size(), (2240, 800).into());
+    }
+
+    fn mode(output: &Output, size: (i32, i32)) {
+        output.change_current_state(
+            Some(smithay::output::Mode {
+                size: size.into(),
+                refresh: 60_000,
+            }),
+            None,
+            None,
+            None,
+        );
+    }
+
+    #[test]
+    #[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
+    fn workspaces_follow_displays_being_unplugged_and_replugged() {
+        let mut event_loop = EventLoop::try_new().unwrap();
+        let mut state = Villain::new(
+            &mut event_loop,
+            Display::new().unwrap(),
+            crate::config::RuntimeConfig::load().unwrap(),
+        );
+        let left = output("left");
+        let right = output("right");
+        let third = output("third");
+        for (output, x) in [(&left, 0), (&right, 1280), (&third, 2560)] {
+            mode(output, (1280, 800));
+            state.space.map_output(output, (x, 0));
+        }
+        state.space.unmap_output(&right);
+        state.space.unmap_output(&third);
+        assert_eq!(state.desktop_outputs(), ["left"]);
+
+        // Plugging in a second display gives it its own workspace.
+        let plug = |state: &mut Villain, outputs: &[Output], added: &Output, x| {
+            state.space.map_output(added, (x, 0));
+            state.replace_outputs(outputs, std::slice::from_ref(added), &[]);
+        };
+        let both = [left.clone(), right.clone()];
+        plug(&mut state, &both, &right, 1280);
+        assert!(state.outputs_extended());
+        assert_eq!(state.desktop_outputs(), ["left", "right"]);
+        assert_eq!(
+            displayed(&state),
+            [(1, "left".to_owned()), (2, "right".to_owned())]
+        );
+
+        // Unplugging the focused display keeps its workspace focused elsewhere.
+        state.switch_workspace_immediate(1);
+        state.pointer_location = (1900., 300.).into();
+        state.replace_outputs(
+            std::slice::from_ref(&left),
+            &[],
+            std::slice::from_ref(&right),
+        );
+        assert!(state.output_layout.is_none());
+        assert_eq!(state.active_workspace, 1);
+        assert_eq!(displayed(&state), [(2, "left".to_owned())]);
+        assert!(state.pointer_location.x < 1280.);
+        assert!(state.space.output_geometry(&right).is_none());
+
+        // Replugging restores the original arrangement.
+        plug(&mut state, &both, &right, 1280);
+        assert_eq!(state.active_workspace, 1);
+        assert_eq!(
+            displayed(&state),
+            [(1, "left".to_owned()), (2, "right".to_owned())]
+        );
+
+        // A surviving display keeps showing its workspace when others change.
+        let all = [left.clone(), right.clone(), third.clone()];
+        plug(&mut state, &all, &third, 2560);
+        assert_eq!(state.desktop_outputs(), ["left", "right", "third"]);
+        state.replace_outputs(
+            &[left.clone(), third.clone()],
+            &[],
+            std::slice::from_ref(&right),
+        );
+        assert_eq!(state.desktop_outputs(), ["left", "third"]);
+        assert_eq!(displayed(&state).len(), 2);
+
+        // A mirrored session stays mirrored, with one desktop.
+        state.config.output.mirror = true;
+        plug(&mut state, &all, &right, 1280);
+        assert!(state.outputs_mirrored());
+        assert_eq!(state.desktop_outputs(), ["left"]);
+    }
+
+    #[test]
+    #[ignore = "requires private Unix sockets and an isolated XDG_RUNTIME_DIR"]
+    fn the_last_display_stays_as_a_placeholder() {
+        let mut event_loop = EventLoop::try_new().unwrap();
+        let mut state = Villain::new(
+            &mut event_loop,
+            Display::new().unwrap(),
+            crate::config::RuntimeConfig::load().unwrap(),
+        );
+        let left = output("left");
+        let right = output("right");
+        for (output, x) in [(&left, 0), (&right, 1280)] {
+            mode(output, (1280, 800));
+            state.space.map_output(output, (x, 0));
+        }
+        state.output_layout = Some(OutputLayout::new(left.clone(), right.clone()));
+
+        // Both displays disconnected and the second one is the placeholder.
+        state.replace_outputs(
+            std::slice::from_ref(&right),
+            &[],
+            std::slice::from_ref(&left),
+        );
+        assert_eq!(state.desktop_outputs(), ["right"]);
+        assert_eq!(
+            state.space.output_geometry(&right),
+            Some(Rectangle::from_size((1280, 800).into()))
+        );
+        assert_eq!(state.output_size, (1280, 800).into());
     }
 }

@@ -23,6 +23,7 @@ fn focused_status_title_shapes_one_line_and_clips_to_its_allocation() {
         "first\nsecond\rthird".into(),
     ] {
         let snapshot = DesktopSnapshot {
+            outputs: Vec::new(),
             generation: 1,
             overview_visible: false,
             overview_layout: None,

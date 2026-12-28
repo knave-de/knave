@@ -9,8 +9,8 @@ The supervisor snapshots existing Wayland sockets and waits for a new
 compositor-owned socket before launching Shell. It hosts the enabled resident
 layer-shell surfaces (bars, initially hidden Overview, Quick Settings, and
 Notifications panels) inside one shared `shell-host` process. The host also
-draws one static `wl_shm` wallpaper per output, each on its own thread and
-Wayland connection, so wallpapers stay off the GPU. A wallpaper follows
+draws one static `wl_shm` wallpaper per output from a single thread with its own
+Wayland connection, so wallpapers stay off the GPU. Wallpapers follow
 configuration reloads, and a cleared wallpaper draws black like the
 compositor background. Notifications and Quick Settings run as threads of the
 supervisor and outlive compositor restarts. After a restart, Quick Settings
@@ -18,6 +18,10 @@ sends Night Light to the new compositor. Villain toggles Overview through the
 desktop contract. In direct sessions the Shell host also runs the native
 Polkit agent for the current logind session, so the agent restarts with the
 host.
+
+Bars, wallpapers and banners exist on each output listed in the desktop
+snapshot's `outputs`, and the host adds or removes them when that list changes.
+Session roles therefore do not depend on the number of displays.
 
 The agent displays prompts, errors and informational messages from the Polkit
 PAM conversation. A PAM policy with `pam_fprintd` can present scan instructions,
@@ -84,6 +88,29 @@ survives compositor restarts. On logout the supervisor stops its instance,
 restores `GTK_USE_PORTAL`, and clears shared activation variables only while it
 still owns the profile and display. Nested sessions leave the host activation
 environment alone.
+
+
+## Display changes
+
+In direct sessions Villain rescans connectors after a udev change on its DRM
+device and after a VT switch or resume. Rescans wait until the session is active.
+
+- Outputs keep the kernel's connector order, so the layout matches a fresh start.
+  Workspaces keep their IDs: windows on an unplugged display stay reachable on the
+  remaining ones and return when it is plugged in again. A new display can
+  therefore take over a workspace that another one was showing.
+- When the last display disconnects, its output stays as a placeholder so windows
+  and panels survive monitors that disconnect when powered off. Starting without
+  any display is still an error.
+- Layer surfaces that chose an output close with it. Surfaces placed by Villain
+  move to the primary output.
+- A new display must show the lock before a pending lock is confirmed.
+- Runtime output changes (power, gamma, output management) are dropped with the
+  display. Configured modes, scales and positions apply again on reconnect. A
+  lone display ignores its configured position.
+
+Not handled: a second GPU, and DisplayPort link retraining when the connector
+stays connected.
 
 ## Update checks
 

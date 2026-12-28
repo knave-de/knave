@@ -36,6 +36,8 @@ pub(crate) struct OutputPlacement {
 /// Compute per-output scale, transform, logical size, and origin from the
 /// configured layout and per-monitor overrides. Outputs without an explicit
 /// `position` stack sequentially along `config.layout` starting at `(0, 0)`.
+/// A lone output always sits at the origin: its configured position describes
+/// where it goes next to monitors that are not connected.
 pub(crate) fn compute_output_placements(
     outputs: &[(&str, Size<i32, Physical>)],
     default_scale: f64,
@@ -50,8 +52,8 @@ pub(crate) fn compute_output_placements(
         let transformed_size = smithay_transform(transform).transform_size(mode_size);
         let logical_size = crate::render::output_logical_size(transformed_size, scale);
         let location = match entry.position {
-            Some([x, y]) => Point::from((x, y)),
-            None => {
+            Some([x, y]) if outputs.len() > 1 => Point::from((x, y)),
+            _ => {
                 let loc = cursor;
                 match config.layout {
                     knave_config::OutputLayout::Horizontal => cursor.x += logical_size.w,

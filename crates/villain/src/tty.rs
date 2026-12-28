@@ -1,6 +1,9 @@
 //! Direct Linux output: libseat owns access, GBM allocates buffers, DRM scans
-//! them out. Connectors detected at startup each get a CRTC and are
-//! laid out left to right in connector order; hotplug is not handled yet.
+//! them out. Each connected display gets a CRTC and is laid out left to right
+//! in connector order; `hotplug` keeps that current while the session runs.
+mod hotplug;
+pub(crate) use hotplug::reconcile_if_needed;
+
 use crate::state::Villain;
 use smithay::{
     backend::{
@@ -26,7 +29,7 @@ use smithay::{
             gles::{GlesRenderer, GlesTexture},
         },
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
-        udev::{all_gpus, primary_gpu},
+        udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
     input::{
         pointer::{AxisFrame, ButtonEvent},
@@ -54,6 +57,7 @@ struct DrmOutput {
     surface: BufferedSurface,
     connector: connector::Handle,
     output: Output,
+    global: smithay::reexports::wayland_server::backend::GlobalId,
     damage: OutputDamageTracker,
     vrr: crate::vrr::VrrState,
     hdr: crate::drm_hdr::DrmHdrState,
@@ -90,8 +94,13 @@ pub struct Tty {
     // Display resources drop before the event loop's libseat notifier.
     // Index 0 sits at the layout origin.
     outputs: Vec<DrmOutput>,
+    /// Keeps the desktop alive while no display is connected.
+    placeholder: Option<hotplug::Advertised>,
     pub renderer: GlesRenderer,
+    allocator: GbmAllocator<DrmDeviceFd>,
     drm: DrmDevice,
+    /// Connectors may have changed since the last scan.
+    rescan: bool,
     active: bool,
     powered_down: bool,
     pub session: LibSeatSession,
@@ -403,61 +412,6 @@ fn clear_cursor_planes(surface: &smithay::backend::drm::DrmSurface) {
     }
 }
 
-struct Selected {
-    surface: smithay::backend::drm::DrmSurface,
-    mode: smithay::reexports::drm::control::Mode,
-    connector: connector::Info,
-}
-
-/// Claim a distinct CRTC for each of the first connected connectors.
-fn select_outputs(
-    drm: &mut DrmDevice,
-    rules: &[knave_config::DisplayConfig],
-) -> Result<Vec<Selected>, Box<dyn Error>> {
-    let resources = drm.resource_handles()?;
-    let mut selected: Vec<Selected> = Vec::new();
-    let mut claimed: Vec<crtc::Handle> = Vec::new();
-    'connectors: for handle in resources.connectors() {
-        let info = drm.get_connector(*handle, true)?;
-        if info.state() != connector::State::Connected {
-            continue;
-        }
-        let output_name = connector_output_name(info.interface(), info.interface_id());
-        let requested = resolve_output_mode(rules, &output_name);
-        let Some(mode) = select_connector_mode(info.modes(), requested, &output_name) else {
-            continue;
-        };
-        let encoders = info.encoders().to_vec();
-        for encoder in encoders {
-            let encoder = drm.get_encoder(encoder)?;
-            for crtc in resources.filter_crtcs(encoder.possible_crtcs()) {
-                if claimed.contains(&crtc) {
-                    continue;
-                }
-                match drm.create_surface(crtc, mode, &[*handle]) {
-                    Ok(surface) => {
-                        claimed.push(crtc);
-                        selected.push(Selected {
-                            surface,
-                            mode,
-                            connector: info,
-                        });
-                        continue 'connectors;
-                    }
-                    Err(error) => {
-                        tracing::debug!(?crtc, %error, "CRTC unusable for connector");
-                    }
-                }
-            }
-        }
-        tracing::warn!(
-            connector = ?info.interface(),
-            "connected display has no free usable CRTC; leaving it dark"
-        );
-    }
-    Ok(selected)
-}
-
 fn connector_output_name(interface: connector::Interface, interface_id: u32) -> String {
     format!("{}-{}", interface.as_str(), interface_id)
 }
@@ -676,22 +630,9 @@ pub fn init(
     let fd = DrmDeviceFd::new(DeviceFd::from(fd));
     let device_id = fd.dev_id()?;
     tracing::info!(gpu = %path.display(), "initializing DRM device and querying connectors");
-    let (mut drm, drm_notifier) = DrmDevice::new(fd.clone(), false)?;
-    let selected = select_outputs(&mut drm, &state.config.output.display)?;
-    if selected.is_empty() {
-        return Err(
-            "No connected display with a usable CRTC; connect a monitor before starting".into(),
-        );
-    }
-    for output in &selected {
-        tracing::info!(
-            gpu = %path.display(),
-            connector = ?output.connector.interface(),
-            crtc = ?output.surface.crtc(),
-            mode = ?output.mode.size(),
-            "selected direct display mode"
-        );
-    }
+    let (drm, drm_notifier) = DrmDevice::new(fd.clone(), false)?;
+    // Watch before the first scan so a display plugged in during startup is seen.
+    let displays = UdevBackend::new(&seat)?;
     tracing::info!(gpu = %path.display(), "initializing GBM device");
     let gbm = GbmDevice::new(fd)?;
     // EGL retains the cloned GBM native display. All rendering stays on the
@@ -717,126 +658,41 @@ pub fn init(
     } else {
         tracing::debug!("DRM device lacks syncobj_eventfd; not advertising linux-drm-syncobj-v1");
     }
-    let formats = renderer
-        .egl_context()
-        .dmabuf_render_formats()
-        .iter()
-        .copied()
-        .collect::<Vec<_>>();
-    let allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
-    let default_scale = state.config.output_scale;
-    let output_config = state.config.output.clone();
-    let specs: Vec<_> = selected
-        .iter()
-        .map(|s| {
-            (
-                connector_output_name(s.connector.interface(), s.connector.interface_id()),
-                smithay::utils::Size::<i32, smithay::utils::Physical>::from((
-                    i32::from(s.mode.size().0),
-                    i32::from(s.mode.size().1),
-                )),
-            )
-        })
-        .collect();
-    let spec_refs: Vec<_> = specs
-        .iter()
-        .map(|(name, size)| (name.as_str(), *size))
-        .collect();
-    let placements =
-        crate::output_pair::compute_output_placements(&spec_refs, default_scale, &output_config);
-    let mut outputs = Vec::with_capacity(selected.len());
-    for (
-        (
-            Selected {
-                surface,
-                mode,
-                connector,
-            },
-            (output_name, size),
-        ),
-        placement,
-    ) in selected.into_iter().zip(specs).zip(placements)
-    {
-        tracing::info!(gpu = %path.display(), crtc = ?surface.crtc(), "allocating direct display buffers");
-        let crtc = surface.crtc();
-        let surface = match GbmBufferedSurface::new(
-            surface,
-            allocator.clone(),
-            &[Fourcc::Argb8888, Fourcc::Abgr8888],
-            formats.iter().copied(),
-        ) {
-            Ok(surface) => surface,
-            Err(error) if !outputs.is_empty() => {
-                // An extra display must not prevent the first one from starting.
-                tracing::warn!(?crtc, %error, "could not allocate buffers; leaving display dark");
-                continue;
-            }
-            Err(error) => return Err(error.into()),
-        };
-        clear_cursor_planes(surface.surface());
-        let connector_handle = connector.handle();
-        let is_internal = crate::tablet_touch::is_internal_connector(connector.interface());
-        let vrr_support = query_vrr_support(&surface, connector_handle, &output_name);
-        resync_vrr_cache(&drm, &surface, crtc, &output_name);
-        if is_internal {
-            state.mark_internal_output(output_name.clone());
-        }
-        let output = Output::new(
-            output_name,
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "Villain".into(),
-                model: "DRM/KMS".into(),
-                serial_number: String::new(),
-            },
+    let mut tty = Tty {
+        outputs: Vec::new(),
+        placeholder: None,
+        renderer,
+        allocator: GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT),
+        drm,
+        rescan: false,
+        active: true,
+        powered_down: false,
+        session: session.clone(),
+        mirror_cache: None,
+        input_devices: Vec::new(),
+    };
+    tty.reconcile(state)?;
+    if tty.outputs.is_empty() {
+        return Err(
+            "No connected display with a usable CRTC; connect a monitor before starting".into(),
         );
-        output.create_global::<Villain>(&state.display_handle);
-        let wl_mode = Mode {
-            size,
-            refresh: mode_refresh_mhz(&mode) as i32,
-        };
-        output.change_current_state(
-            Some(wl_mode),
-            Some(crate::output_pair::smithay_transform(placement.transform)),
-            Some(Scale::Fractional(placement.scale)),
-            Some(placement.location),
-        );
-        output.set_preferred(wl_mode);
-        state.space.map_output(&output, placement.location);
-        let damage = OutputDamageTracker::from_output(&output);
-        let mut hdr = crate::drm_hdr::DrmHdrState::probe(&drm, connector_handle);
-        let want_hdr =
-            crate::color_management::resolve_hdr_enabled(&output_config.display, &output.name());
-        if want_hdr {
-            hdr.sync(&drm, connector_handle, &output.name(), true);
-        }
-        outputs.push(DrmOutput {
-            surface,
-            connector: connector_handle,
-            output,
-            damage,
-            vrr: crate::vrr::VrrState::new(vrr_support),
-            hdr,
-            mode_check_pending: false,
-            pending: false,
-            lock_flip: false,
-            dirty: true,
-            is_internal,
-            lid_powered_down: false,
-            runtime_powered_down: false,
-        });
     }
-    let primary = &outputs[0].output;
-    let primary_mode = primary.current_mode().ok_or("primary output has no mode")?;
-    let primary_scale = primary.current_scale().fractional_scale();
-    let primary_transformed = primary
-        .current_transform()
-        .transform_size(primary_mode.size);
-    state.output_size = crate::render::output_logical_size(primary_transformed, primary_scale);
+    let outputs: Vec<_> = tty
+        .outputs
+        .iter()
+        .map(|entry| entry.output.clone())
+        .collect();
+    state.output_size = layout_outputs(
+        &mut tty.outputs,
+        state.config.output_scale,
+        &state.config.output,
+        &mut state.space,
+    )
+    .ok_or("primary output has no mode")?;
+    state.tty = Some(tty);
     let primary_origin = state
         .space
-        .output_geometry(primary)
+        .output_geometry(&outputs[0])
         .map(|g| g.loc)
         .unwrap_or_default();
     state.pointer_location = (
@@ -844,11 +700,10 @@ pub fn init(
         f64::from(primary_origin.y) + f64::from(state.output_size.h) / 2.0,
     )
         .into();
-    if outputs.len() > 1 {
-        let mut layout = crate::output_layout::OutputLayout::from_outputs(
-            outputs.iter().map(|entry| entry.output.clone()).collect(),
-        )
-        .with_workspace_config(&state.config)?;
+    let output_count = outputs.len();
+    if output_count > 1 {
+        let mut layout = crate::output_layout::OutputLayout::from_outputs(outputs)
+            .with_workspace_config(&state.config)?;
         if !state.config.output.mirror {
             state.active_workspace = layout.initial_workspace();
         }
@@ -856,18 +711,16 @@ pub fn init(
         state.output_layout = Some(layout);
         state.trim_dynamic_workspaces();
     }
-    let size = primary_mode.size;
-    let output_count = outputs.len();
-    state.tty = Some(Tty {
-        outputs,
-        renderer,
-        drm,
-        active: true,
-        powered_down: false,
-        session: session.clone(),
-        mirror_cache: None,
-        input_devices: Vec::new(),
-    });
+    let size = state.output_size;
+    event_loop
+        .handle()
+        .insert_source(displays, move |event, _, state| {
+            if matches!(event, UdevEvent::Changed { device_id: changed } if changed == device_id)
+                && let Some(tty) = state.tty.as_mut()
+            {
+                tty.rescan = true;
+            }
+        })?;
 
     let mut input =
         Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.into());
@@ -1000,6 +853,8 @@ pub fn init(
                     clear_cursor_planes(output.surface.surface());
                 }
                 tty.active = true;
+                // Displays can change while suspended or on another VT.
+                tty.rescan = true;
                 state.host_focused = true;
                 state.activity();
                 state.refresh_pointer_surface(0);
@@ -1289,6 +1144,13 @@ pub fn render_if_needed(state: &mut Villain) {
     if !tty.active {
         state.tty = Some(tty);
         return;
+    }
+    if state.session_lock.active
+        && let Some(output) = tty.placeholder()
+    {
+        // Nothing can show the desktop, so locking need not wait for a frame.
+        state.session_lock.presented(output);
+        state.ipc_server.poll_lock_waiters();
     }
     if state.idle.power_off && state.session_lock.confirmed {
         // Drain queued flips before disabling any CRTC. A new frame re-enables it.

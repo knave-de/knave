@@ -18,6 +18,8 @@ pub struct ShellSurface {
     pub mapped: bool,
     pub hide_pending: bool,
     panel_output: Option<Output>,
+    /// The client chose this output, so the surface goes away with it.
+    pinned: bool,
 }
 
 impl WlrLayerShellHandler for Villain {
@@ -33,18 +35,24 @@ impl WlrLayerShellHandler for Villain {
         namespace: String,
     ) {
         tracing::info!(%namespace, ?layer, "new layer surface");
-        let output = output
+        let pinned = output.is_some();
+        let requested = output
             .and_then(|o| Output::from_resource(&o))
-            .filter(|o| self.space.outputs().any(|candidate| candidate == o))
-            .or_else(|| {
-                if (namespace == "knave-shell-overview" && self.overview_visible)
-                    || namespace == knave_desktop_api::notifications::CENTER_LAYER_NAMESPACE
-                {
-                    self.output_for_workspace(self.active_workspace).cloned()
-                } else {
-                    self.space.outputs().next().cloned()
-                }
-            });
+            .filter(|o| self.space.outputs().any(|candidate| candidate == o));
+        if pinned && requested.is_none() {
+            // The display was unplugged while this request was in flight.
+            surface.send_close();
+            return;
+        }
+        let output = requested.or_else(|| {
+            if (namespace == "knave-shell-overview" && self.overview_visible)
+                || namespace == knave_desktop_api::notifications::CENTER_LAYER_NAMESPACE
+            {
+                self.output_for_workspace(self.active_workspace).cloned()
+            } else {
+                self.space.outputs().next().cloned()
+            }
+        });
         let Some(output) = output else {
             surface.send_close();
             return;
@@ -55,6 +63,7 @@ impl WlrLayerShellHandler for Villain {
             mapped: false,
             hide_pending: false,
             panel_output: None,
+            pinned,
         });
     }
 
@@ -198,6 +207,41 @@ impl Villain {
         {
             self.keyboard.clone().unset_grab(self);
             self.release_pointer_buttons();
+        }
+    }
+
+    /// Close surfaces that belong to removed outputs and move the ones the
+    /// compositor placed there to `fallback`.
+    pub(crate) fn evacuate_layers(&mut self, removed: &[Output], fallback: &Output) {
+        for entry in std::mem::take(&mut self.shell_surfaces) {
+            let mut entry = entry;
+            if entry
+                .panel_output
+                .as_ref()
+                .is_some_and(|output| removed.contains(output))
+            {
+                entry.panel_output = None;
+            }
+            if !removed.contains(&entry.output) {
+                self.shell_surfaces.push(entry);
+                continue;
+            }
+            layer_map_for_output(&entry.output).unmap_layer(&entry.layer);
+            if entry.pinned {
+                entry.layer.layer_surface().send_close();
+                let surface = entry.layer.wl_surface().clone();
+                self.dismiss_layer_popups(&surface);
+                continue;
+            }
+            let mut map = layer_map_for_output(fallback);
+            if let Err(error) = map.map_layer(&entry.layer) {
+                tracing::warn!(%error, output = fallback.name(), "could not move layer surface");
+            } else if !entry.mapped {
+                map.unmap_layer(&entry.layer);
+            }
+            drop(map);
+            entry.output = fallback.clone();
+            self.shell_surfaces.push(entry);
         }
     }
 
