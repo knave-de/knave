@@ -75,7 +75,7 @@ async fn listen(connection: Connection) -> Result<(), Box<dyn std::error::Error 
             let body = (
                 "Knave",
                 0u32,
-                "",
+                "knave",
                 "Configuration reload failed",
                 "Check the file with knave config check and save it again.",
                 Vec::<String>::new(),

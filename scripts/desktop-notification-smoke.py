@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify notification delivery, persistence and actual shell interaction on a frozen bundle."""
+"""Verify notification delivery, persistence and actual shell interaction on the nested desktop."""
 import argparse
 import base64
 import struct
@@ -74,13 +74,14 @@ def wait(predicate, label, seconds=10):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', type=Path, required=True)
-    parser.add_argument('--bundle', type=Path, required=True)
+    parser.add_argument('--bundle', type=Path)
+    parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     parser.add_argument('--display', default='96')
     parser.add_argument('--size', default='1280x800')
     parser.add_argument('--light', action='store_true')
     parser.add_argument('--high-contrast', action='store_true')
     args = parser.parse_args()
-    directory, bundle = args.run.resolve(), args.bundle.resolve()
+    directory, bundle = args.run.resolve(), args.bundle.resolve() if args.bundle else None
     spec = importlib.util.spec_from_file_location('notification_harness', Path(__file__).with_name('desktop-harness.py'))
     harness = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(harness)
@@ -115,6 +116,8 @@ def main():
     def close_center():
         key('Escape')
         wait(lambda: not state(bus)['center_open'], 'Escape closes center')
+        # The service acknowledges before the overlay has unmapped.
+        time.sleep(.4)
 
     def sample(pid):
         base = Path('/proc') / str(pid)
@@ -127,9 +130,14 @@ def main():
 
     started = False
     try:
-        subprocess.run(['python3', str(Path(__file__).with_name('desktop-harness.py')), '--run', str(directory), 'start', '--bundle', str(bundle), '--display', args.display, '--no-vnc', '--size', args.size, '--config', str(config)], check=True, capture_output=True, text=True, timeout=90)
+        source = ['--bundle', str(bundle)] if bundle else ['--profile', args.profile]
+        subprocess.run(['python3', str(Path(__file__).with_name('desktop-harness.py')), '--run', str(directory), 'start', *source, '--display', args.display, '--no-vnc', '--size', args.size, '--config', str(config)], check=True, capture_output=True, text=True, timeout=90)
         started = True
         session = call('status')['processes']['session']
+        # The workspace harness starts the session through dbus-run-session.
+        if not bundle:
+            children = Path(f'/proc/{session}/task/{session}/children').read_text().split()
+            session = next(int(pid) for pid in children if Path(f'/proc/{pid}/comm').read_text().strip() == 'knave')
         raw = Path(f'/proc/{session}/environ').read_bytes().split(b'\0')
         session_env = dict(entry.decode().split('=', 1) for entry in raw if b'=' in entry)
         session_env['WAYLAND_DISPLAY'] = next(p.name for p in Path(session_env['XDG_RUNTIME_DIR']).glob('wayland-*') if p.is_socket())
@@ -182,7 +190,7 @@ def main():
         wait(lambda: any(not n['unread'] for n in state(bus)['notifications']), 'visible center entries become read')
         shot('notification-history')
         # Focus starts on Close; keyboard traversal reaches DND without relying on layout coordinates.
-        key('Tab', 'space')
+        key('shift+Tab', 'shift+Tab', 'shift+Tab', 'space')
         wait(lambda: state(bus)['dnd'], 'DND toggled through actual shell button')
         close_center()
         notify(bus, 'Arrived quietly', 'Do not disturb keeps this notification in history.', app='Mail', app_id='org.knave.Mail')
@@ -190,7 +198,7 @@ def main():
         check(len(state(bus)['notifications']) == 3, 'DND preserves delivery and history')
         shot('do-not-disturb')
         open_center()
-        key('Tab', 'space')
+        key('shift+Tab', 'shift+Tab', 'shift+Tab', 'space')
         wait(lambda: not state(bus)['dnd'], 'DND disabled through actual shell button')
         check(not any(n['banner'] for n in state(bus)['notifications']), 'disabling DND does not replay backlog')
         close_center()
@@ -203,8 +211,8 @@ def main():
         shot('actions-progress-critical')
         action_events = []
         subscription = bus.signal_subscribe(None, STANDARD, 'ActionInvoked', '/org/freedesktop/Notifications', None, Gio.DBusSignalFlags.NONE, lambda *event: action_events.append(event[5].unpack()))
-        # Close, DND, Mark read, Clear, Dismiss, then the first action.
-        key('Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'space')
+        # From Close, move past the app mute and dismiss controls to the default action.
+        key('Tab', 'Tab', 'Tab', 'space')
         wait(lambda: (action_id, 'default') in action_events, 'actual shell action reaches originating application')
         check(next(n for n in state(bus)['notifications'] if n['id'] == action_id)['live'], 'resident action keeps its live card')
         bus.signal_unsubscribe(subscription)
@@ -212,7 +220,7 @@ def main():
         command(bus, 'clear')
         muted = notify(bus, 'Per-application controls', 'Mute only this application’s future banners.', timeout=0)
         open_center()
-        key('Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'space')
+        key('Tab', 'space')
         wait(lambda: state(bus)['app_banners'].get('org.knave.Demo') is False, 'per-app banner preference saved by actual UI')
         close_center()
         notify(bus, 'Muted app still has history', 'This should not display a banner.')
@@ -226,7 +234,7 @@ def main():
         open_center()
         shot('long-content-and-pagination')
         # The footer remains outside the scroll region, even on narrow/short outputs.
-        call('click', width - 42, height - 52, 1)
+        call('click', width - 42, min(height - 12, 44 + 550) - 22, 1)
         shot('older-history-page')
         close_center()
         resources['normal'] = sample_set()
@@ -243,7 +251,7 @@ def main():
                 check(after['fds'] <= before['fds'] + 8, f'bounded descriptors for process {pid}')
         command(bus, 'set_dnd', enabled=False)
         open_center()
-        key('Tab', 'Tab', 'Tab', 'space')
+        key('shift+Tab', 'space')
         wait(lambda: not state(bus)['notifications'], 'Clear all works through shell control')
         shot('empty-history')
         close_center()
@@ -254,6 +262,7 @@ def main():
         notify(bus, 'Banners leave your keyboard alone', 'Keep working while a banner is visible.', timeout=1500)
         import shlex
         focus_file = directory / 'focus-restored.txt'
+        wait(lambda: any(w['app_id'] == 'kitty' and w['focused'] for w in call('snapshot')['payload']['windows']), 'focus returned to terminal')
         call('type', "printf 'focus restored' > " + shlex.quote(str(focus_file)))
         key('Return')
         wait(lambda: focus_file.exists() and focus_file.read_text() == 'focus restored', 'keyboard focus returns to application and passive banner does not steal it')
@@ -261,7 +270,8 @@ def main():
         shot('application-focus-restored')
         key('Super_L+q')
         call('record-stop')
-        standalone_checks(bundle, directory, session_env, checks)
+        binary = Path(json.loads((directory / 'manifest.json').read_text())['binaries']['knave']['path'])
+        standalone_checks(binary, directory, session_env, checks)
         (directory / 'notification-result.json').write_text(json.dumps(dict(passed=True, assertions=checks, resources=resources, bundle=str(bundle), size=args.size, light=args.light, high_contrast=args.high_contrast), indent=2)+'\n')
         print(json.dumps(dict(passed=True, assertions=len(checks), video=str(directory / 'notifications-demo.mp4'))))
     finally:
@@ -269,7 +279,7 @@ def main():
             call('stop')
 
 
-def standalone_checks(bundle, directory, inherited, checks):
+def standalone_checks(binary, directory, inherited, checks):
     """Restart the real service on a separate bus; never interrupt the desktop session."""
     private_services = directory / 'standalone-services'
     private_services.mkdir()
@@ -290,7 +300,7 @@ def standalone_checks(bundle, directory, inherited, checks):
         connection = connect(address)
         log = (directory / 'standalone.log').open('w')
         def start():
-            return subprocess.Popen([str(bundle / 'bin/knave-session'), 'notifications'], env=env, stdout=log, stderr=log)
+            return subprocess.Popen([str(binary), '--internal', 'notifications-service'], env=env, stdout=log, stderr=log)
         service = start()
         wait(lambda: state(connection)['owned'], 'standalone notification service starts')
         restart_hint, restart_pixels = image_hint(2,1)

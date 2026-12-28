@@ -8,11 +8,16 @@ pub const STYLESHEET: &str = concat!(
     "\n",
     include_str!("overview.css"),
     "\n",
+    include_str!("dialogs.css"),
+);
+
+// Keep the combined desktop + application + user theme below the toolkit rule limit.
+pub const DROPDOWNS: &str = concat!(
+    include_str!("common.css"),
+    "\n",
     include_str!("notifications.css"),
     "\n",
     include_str!("quick-settings.css"),
-    "\n",
-    include_str!("dialogs.css"),
 );
 
 pub fn root(element: Element, theme: Theme) -> Element {
@@ -35,7 +40,10 @@ mod tests {
                     let policy = ThemePolicy::new(theme, contrast, chroma);
                     let mut scene = Scene::new(Element::new(1, Widget::Panel)).unwrap();
                     scene
-                        .set_theme_policy_stylesheets(policy, STYLESHEET, "")
+                        .set_theme_policy_stylesheets(policy, STYLESHEET, theme.stylesheet())
+                        .unwrap();
+                    scene
+                        .set_theme_policy_stylesheets(policy, DROPDOWNS, theme.stylesheet())
                         .unwrap();
                 }
             }

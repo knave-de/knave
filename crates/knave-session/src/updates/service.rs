@@ -526,7 +526,7 @@ async fn notify(
             &(
                 APP_NAME,
                 replaces,
-                "",
+                "knave",
                 summary,
                 body,
                 actions.to_vec(),

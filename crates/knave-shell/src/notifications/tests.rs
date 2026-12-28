@@ -248,60 +248,21 @@ fn narrow_short_and_large_views_keep_panel_and_navigation_in_bounds() {
 }
 
 #[test]
-fn notification_panel_uses_proposed_surface_and_a_real_dnd_toggle() {
+fn dropdown_header_keeps_named_actions_inside_the_panel() {
     let mut app = app(2);
     app.state.dnd = true;
-    let list = app.frame([400.0, 800.0], &mut Metrics).clone();
+    app.frame([400., 800.], &mut Metrics);
+    let header = app.scene.bounds(ElementId(10)).unwrap();
     let panel = app.scene.bounds(PANEL).unwrap();
-    let toggle_bounds = app.scene.bounds(ElementId(DND)).unwrap();
-    let dnd_bounds = app.scene.bounds(ElementId(20)).unwrap();
-    assert!(toggle_bounds.x >= dnd_bounds.x);
-    assert!(toggle_bounds.x + toggle_bounds.width <= dnd_bounds.x + dnd_bounds.width);
-    assert!(toggle_bounds.y >= dnd_bounds.y);
-    assert!(toggle_bounds.y + toggle_bounds.height <= dnd_bounds.y + dnd_bounds.height);
-    assert_eq!(
-        app.scene.widget(ElementId(DND)),
-        Some(&Widget::Toggle {
-            label: String::new(),
-            checked: true,
-        })
-    );
-    assert!(app.scene.bounds(ElementId(READ)).unwrap().width > 0.0);
-    assert!(app.scene.bounds(ElementId(CLEAR)).unwrap().width > 0.0);
-    for id in [PANEL.0, 20, view::card_id(1)] {
-        let paint = app
-            .scene
-            .computed_style(ElementId(id))
-            .unwrap()
-            .style
-            .background
-            .expect("semantic panel component should receive a theme surface");
-        assert!(paint.fill.is_some_and(|fill| fill.alpha > 0));
+    assert!(panel.height <= 550.);
+    for id in [DND, READ, CLEAR, CLOSE] {
+        let r = app.scene.bounds(ElementId(id)).unwrap();
+        assert!(r.x >= header.x && r.x + r.width <= header.x + header.width);
+        assert!(r.y >= header.y && r.y + r.height <= header.y + header.height);
     }
-    assert!(list.commands.iter().any(|command| matches!(
-        command,
-        DisplayCommand::Text { text, style, .. }
-            if text == "Notifications" && style.font_size == TextStyle::default().font_size
-    )));
-    assert!(list.commands.iter().any(|command| matches!(
-        command,
-        DisplayCommand::Text { text, .. } if text == "RECENT · 2"
-    )));
-    assert_eq!(panel.width, 340.0);
-}
-
-#[test]
-fn dnd_toggle_retains_pointer_activation() {
-    let mut app = app(1);
-    app.state.dnd = false;
-    app.frame([400.0, 800.0], &mut Metrics);
-    click(&mut app, ElementId(DND));
     assert_eq!(
-        app.scene.widget(ElementId(DND)),
-        Some(&Widget::Toggle {
-            label: String::new(),
-            checked: true,
-        })
+        app.scene.widget(ElementId(24)),
+        Some(&Widget::Text("2".into()))
     );
 }
 
@@ -309,23 +270,17 @@ fn dnd_toggle_retains_pointer_activation() {
 fn external_notification_service_cannot_toggle_global_dnd() {
     let mut app = app(1);
     app.state.owned = false;
-    app.frame([400.0, 800.0], &mut Metrics);
-    assert_eq!(
-        app.scene.widget(ElementId(DND)),
-        Some(&Widget::Toggle {
-            label: String::new(),
-            checked: false,
-        })
-    );
-    click(&mut app, ElementId(DND));
-    assert_eq!(
-        app.scene.widget(ElementId(DND)),
-        Some(&Widget::Toggle {
-            label: String::new(),
-            checked: false,
-        })
-    );
+    app.frame([400., 800.], &mut Metrics);
+    let tree = app.compose();
+    let dnd = tree.children[0].children[0]
+        .children
+        .iter()
+        .find(|e| e.id == ElementId(DND))
+        .unwrap();
+    assert!(!dnd.enabled);
+    assert_eq!(dnd.semantics.name.as_deref(), Some("Do not disturb"));
 }
+
 #[test]
 fn paging_reaches_all_history_without_exceeding_scene_budget() {
     let mut app = app(500);
@@ -446,7 +401,7 @@ fn progress_widget_tracks_card_content_width_and_accessible_percentage() {
                 app.frame([width, 800.0], &mut Metrics);
                 let id = view::card_id(1);
                 let bounds = app.scene.bounds(ElementId(id + 9)).unwrap();
-                assert!(bounds.width > 0.0 && bounds.width <= 340.0);
+                assert!(bounds.width > 0.0 && bounds.width <= 372.0);
                 assert_eq!(
                     app.scene.widget(ElementId(id + 9)),
                     Some(&Widget::Progress {
@@ -509,7 +464,9 @@ fn missing_notification_icon_uses_app_identity_without_recoloring() {
                 .commands
                 .iter()
                 .find_map(|command| match command {
-                    DisplayCommand::Image { image, .. } => Some(image),
+                    DisplayCommand::Image { image, bounds, .. } if bounds.width == 20. => {
+                        Some(image)
+                    }
                     _ => None,
                 })
                 .expect("notification uses its app icon");
@@ -527,7 +484,7 @@ fn unavailable_app_icon_uses_bundled_bell_without_a_loader_result() {
         .commands
         .iter()
         .find_map(|command| match command {
-            DisplayCommand::Image { image, .. } => Some(image),
+            DisplayCommand::Image { image, bounds, .. } if bounds.width == 20. => Some(image),
             _ => None,
         })
         .expect("notification cards always have a fallback glyph");
@@ -669,6 +626,75 @@ fn transient_level_banner_omits_inbox_controls() {
     let id = view::card_id(1);
     assert!(app.scene.widget(ElementId(id + 4)).is_none());
     let track = app.scene.bounds(ElementId(id + 9)).unwrap();
-    let fill = app.scene.bounds(ElementId(id + 10)).unwrap();
-    assert!((fill.width / track.width - 0.65).abs() < 0.01);
+    assert!(track.width > 0.);
+    assert_eq!(
+        app.scene.widget(ElementId(id + 9)),
+        Some(&Widget::Progress { value: Some(0.65) })
+    );
+}
+
+#[test]
+fn banners_collapse_missing_fields_and_keep_themed_brand_separate_from_content() {
+    for theme in [Theme::Dark, Theme::Light] {
+        for contrast in [Contrast::Standard, Contrast::High] {
+            for chroma in [Chroma::FullColor, Chroma::Monochrome] {
+                let policy = ThemePolicy::new(theme, contrast, chroma);
+                let mut app = app(1);
+                app.theme_policy_changed(policy, "").unwrap();
+                for (summary, body) in [
+                    ("", ""),
+                    ("Copied", ""),
+                    ("", "Body only"),
+                    (
+                        "Saved",
+                        "/home/demo/Pictures/example.png\n1280 × 800 pixels",
+                    ),
+                ] {
+                    let mut state = app.state.clone();
+                    state.center_open = false;
+                    state.notifications[0] = Notification {
+                        id: 1,
+                        app: "Knave".into(),
+                        app_id: "org.knave.Screenshot".into(),
+                        summary: summary.into(),
+                        body: body.into(),
+                        banner: true,
+                        ..Default::default()
+                    };
+                    app.apply(state);
+                    app.frame([320., 568.], &mut Metrics);
+                    let id = view::card_id(1);
+                    let Some(Widget::Image(mark, _)) = app.scene.widget(ElementId(id + 2)) else {
+                        panic!("missing brand")
+                    };
+                    assert_eq!(
+                        mark.cache_key(),
+                        knave_shell_ui::brand_image(policy).unwrap().cache_key()
+                    );
+                    assert_eq!(
+                        app.scene.widget(ElementId(id + 5)).is_some(),
+                        !summary.is_empty() || body.is_empty()
+                    );
+                    assert_eq!(
+                        app.scene.widget(ElementId(id + 6)).is_some(),
+                        !body.is_empty()
+                    );
+                    if body.starts_with('/') {
+                        assert_eq!(
+                            app.scene.widget(ElementId(id + 6)),
+                            Some(&Widget::Text("1280 × 800 pixels".into()))
+                        );
+                        let mut state = app.state.clone();
+                        state.center_open = true;
+                        app.apply(state);
+                        app.frame([320., 568.], &mut Metrics);
+                        assert_eq!(
+                            app.scene.widget(ElementId(id + 6)),
+                            Some(&Widget::Text(body.into()))
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

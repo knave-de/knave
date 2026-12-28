@@ -1,4 +1,5 @@
 use super::*;
+use crate::dropdown_icons::{Icon, icon_image};
 use knave_ui::toolkit::{ButtonVariant, ComponentKind};
 use knave_ui::{ShapePaint, TextWrap};
 
@@ -79,16 +80,30 @@ impl Palette {
         self.style(&mut e);
         e
     }
-    fn text_button(&self, id: u64, value: &str) -> Element {
-        let mut e = Element::new(id, Widget::Button(value.into())).layout(Layout {
-            width: Length::Auto,
-            height: Length::Px(26.0),
-            padding: 4.0,
+    fn icon_button(&self, id: u64, icon: Icon, name: &str, color: Color) -> Element {
+        let mut e = self.button(id, "");
+        e.layout = Layout {
+            flow: Flow::Overlay,
+            width: Length::Px(30.),
+            height: Length::Px(30.),
+            padding: 6.,
             ..Default::default()
-        });
-        e = e.class("shell-control").class("notifications-text-button");
-        self.style(&mut e);
+        };
         e.button_variant = Some(ButtonVariant::Ghost);
+        e.semantics.name = Some(name.into());
+        e.tooltip = Some(name.into());
+        e.children.push(
+            Element::new(
+                // The card reserves offset 27 for the per-app button image.
+                if id < 1000 { id + 40 } else { id + 6 },
+                Widget::Image(icon_image(icon, color), Default::default()),
+            )
+            .layout(Layout {
+                width: Length::Px(18.),
+                height: Length::Px(18.),
+                ..Default::default()
+            }),
+        );
         e
     }
 }
@@ -101,7 +116,7 @@ fn short(s: &str, max: usize) -> String {
 }
 fn panel_geometry(width: f32) -> (f32, f32) {
     let gap = if width < 360.0 { 6.0 } else { 12.0 };
-    (gap, (width - gap * 2.0).clamp(1.0, 340.0))
+    (gap, (width - gap * 2.0).clamp(1.0, 372.0))
 }
 impl Notifications {
     pub(super) fn compose(&mut self) -> Element {
@@ -123,7 +138,7 @@ impl Notifications {
         let mut panel = p.surface_panel(PANEL.0).layout(Layout {
             width: Length::Px(panel_width),
             height: if self.show_center() {
-                Length::Px((height - top - gap).max(1.0))
+                Length::Px((height - top - gap).clamp(1., 550.))
             } else {
                 Length::Auto
             },
@@ -141,8 +156,8 @@ impl Notifications {
                 flow: Flow::Row,
                 align: Align::Center,
                 height: Length::Auto,
-                gap: 8.0,
-                padding: 12.0,
+                gap: 2.0,
+                padding_edges: Some(Insets::symmetric(5., 9.)),
                 ..Default::default()
             });
             heading = heading.class("notifications-heading");
@@ -150,91 +165,43 @@ impl Notifications {
             title.layout.height = Length::Auto;
             title = title.class("notifications-title");
             heading.children.push(title);
+            let color = self
+                .scene
+                .theme_color("--text-secondary")
+                .unwrap_or(Color::TEXT);
+            let mut count = p.text(24, self.state.history().count().to_string(), true);
+            count.layout.width = Length::Px(32.);
+            heading.children.push(count);
+            let mut dnd = p.icon_button(
+                DND,
+                Icon::Quiet,
+                "Do not disturb",
+                if self.state.dnd {
+                    self.scene.theme_color("--primary").unwrap_or(color)
+                } else {
+                    color
+                },
+            );
+            dnd.enabled = self.state.owned;
+            if self.state.dnd {
+                dnd = dnd.class("notifications-silenced");
+                dnd.tooltip = Some("Resume notification banners".into());
+                dnd.semantics.name = dnd.tooltip.clone();
+            }
+            heading.children.push(dnd);
+            for (id, icon, label) in [
+                (READ, Icon::Read, "Mark all read"),
+                (CLEAR, Icon::Clear, "Clear all notifications"),
+            ] {
+                let mut button = p.icon_button(id, icon, label, color);
+                button.enabled = self.state.history().next().is_some();
+                heading.children.push(button);
+            }
             let mut close = p.close_button(CLOSE, self.keyboard_focus_visible);
             close.tooltip = Some("Close notification center".into());
+            close.semantics.name = close.tooltip.clone();
             heading.children.push(close);
             panel.children.push(heading);
-            let mut dnd = p.surface_panel(20).layout(Layout {
-                flow: Flow::Row,
-                align: Align::Center,
-                gap: 10.0,
-                padding: 12.0,
-                margin: Insets::symmetric(8.0, content_inset),
-                ..Default::default()
-            });
-            dnd = dnd.class("notifications-dnd");
-            dnd.component = Some(ComponentKind::Card);
-            dnd.style.background = None;
-            let mut dnd_copy = p.panel(21).layout(Layout {
-                height: Length::Auto,
-                ..Default::default()
-            });
-            let mut dnd_title = p.text(22, "Do not disturb".into(), false);
-            dnd_title = dnd_title.class("notifications-dnd-title");
-            dnd_copy.children.push(dnd_title);
-            let mut dnd_subtitle = p.text(
-                23,
-                if self.state.dnd {
-                    "Banners paused · history stays on".into()
-                } else {
-                    "Silence banners, keep history".into()
-                },
-                true,
-            );
-            dnd_subtitle = dnd_subtitle.class("notifications-dnd-subtitle");
-            dnd_copy.children.push(dnd_subtitle);
-            dnd.children.push(dnd_copy);
-            let mut toggle = Element::new(
-                DND,
-                Widget::Toggle {
-                    label: String::new(),
-                    checked: self.state.dnd,
-                },
-            )
-            .layout(Layout {
-                width: Length::Px(40.0),
-                height: Length::Px(24.0),
-                ..Default::default()
-            });
-            toggle = toggle.class("shell-control").class("notifications-toggle");
-            p.style(&mut toggle);
-            toggle.style.background = Some(ShapePaint::fill(Color::rgba(0, 0, 0, 0)));
-            toggle.enabled = self.state.owned;
-            toggle.tooltip = Some("Hide popups from all apps. Notifications remain in history; turning this off does not replay them.".into());
-            dnd.children.push(toggle);
-            panel.children.push(dnd);
-            let mut controls = p.panel(12).layout(Layout {
-                flow: if panel_width < 290.0 {
-                    Flow::Column
-                } else {
-                    Flow::Row
-                },
-                align: if panel_width < 290.0 {
-                    Align::Start
-                } else {
-                    Align::Center
-                },
-                gap: 8.0,
-                padding_edges: Some(Insets::symmetric(4.0, content_inset)),
-                ..Default::default()
-            });
-            let mut recent = p.text(
-                24,
-                format!("RECENT · {}", self.state.history().count()),
-                true,
-            );
-            recent.layout.height = Length::Auto;
-            recent = recent.class("notifications-recent");
-            controls.children.push(recent);
-            let mut read = p.text_button(READ, "Mark all read");
-            read.layout.width = Length::Px(84.0);
-            read.enabled = self.state.history().next().is_some();
-            controls.children.push(read);
-            let mut clear = p.text_button(CLEAR, "Clear all");
-            clear.layout.width = Length::Px(64.0);
-            clear.enabled = self.state.history().next().is_some();
-            controls.children.push(clear);
-            panel.children.push(controls);
             if !self.state.owned {
                 let mut external = p.text(
                     13,
@@ -257,7 +224,7 @@ impl Notifications {
             }
             let mut scroll = Element::new(SCROLL, Widget::Scroll).layout(Layout {
                 height: Length::Fill,
-                padding: 12.0,
+                padding: 0.0,
                 ..Default::default()
             });
             let compact_controls = if height < 480.0 {
@@ -268,7 +235,7 @@ impl Notifications {
             let mut entries = p
                 .panel(16)
                 .layout(Layout {
-                    gap: 9.0,
+                    gap: 0.0,
                     ..Default::default()
                 })
                 .class("notifications-list");
@@ -281,9 +248,9 @@ impl Notifications {
                 .cloned()
                 .collect();
             if notifications.is_empty() {
-                entries
-                    .children
-                    .push(p.text(17, "You're all caught up".into(), true));
+                let mut empty = p.text(17, "You're all caught up".into(), true);
+                empty.layout.margin = Insets::symmetric(18., 12.);
+                entries.children.push(empty.class("notifications-empty"));
             }
             let mut groups: Vec<(String, Vec<Notification>)> = Vec::new();
             for n in notifications {
@@ -351,6 +318,7 @@ impl Notifications {
                 ..Default::default()
             });
             let mut stack = p.panel(16);
+            stack.layout.gap = 8.;
             for n in notifications {
                 stack.children.push(self.card(&n, &p, true));
             }
@@ -366,43 +334,17 @@ impl Notifications {
             .surface_panel(id)
             .component(ComponentKind::Card)
             .layout(Layout {
-                padding: 12.0,
-                gap: 7.0,
+                padding_edges: Some(Insets::symmetric(9., 12.)),
+                gap: 4.0,
                 ..Default::default()
             });
         card.style.background = None;
-        card = card.class("notifications-card");
-        if banner
-            && n.transient
-            && n.app_id == "Knave Controls"
-            && let Some(value) = n.progress
-        {
-            card.children.push(
-                p.text(
-                    id + 5,
-                    format!("{}  ·  {value}%", short(&n.summary, 60)),
-                    false,
-                )
-                .class("notifications-summary"),
-            );
-            let width = (panel_geometry(self.size[0]).1 - 24.0).max(1.0);
-            let mut track = p.surface_panel(id + 9).class("level-track").layout(Layout {
-                flow: Flow::Row,
-                height: Length::Px(6.0),
-                ..Default::default()
-            });
-            if value > 0 {
-                track
-                    .children
-                    .push(p.surface_panel(id + 10).class("level-fill").layout(Layout {
-                        width: Length::Px(width * f32::from(value) / 100.0),
-                        height: Length::Px(6.0),
-                        ..Default::default()
-                    }));
-            }
-            card.children.push(track);
-            return card;
-        }
+        card = card.class("notifications-card").class(if banner {
+            "notifications-banner"
+        } else {
+            "notifications-entry"
+        });
+        let level = banner && n.transient && n.app_id == "Knave Controls" && n.progress.is_some();
         if n.unread {
             card = card.class("notifications-unread");
         }
@@ -424,44 +366,112 @@ impl Notifications {
         } else {
             crate::overview::icons::FALLBACK
         };
-        if let Some(image) = self.icon_image(icon).or_else(fallback_icon) {
+        let image = if matches!(
+            n.app_id.as_str(),
+            "knave" | "org.knave.Screenshot" | "Knave Controls"
+        ) || icon == "knave"
+        {
+            knave_shell_ui::brand_image(self.scene.theme_policy())
+        } else {
+            self.icon_image(icon)
+        };
+        if let Some(image) = image.or_else(fallback_icon) {
             head.children.push(
                 Element::new(id + 2, Widget::Image(image, Default::default())).layout(Layout {
-                    width: Length::Px(24.0),
-                    height: Length::Px(24.0),
+                    width: Length::Px(20.0),
+                    height: Length::Px(20.0),
                     ..Default::default()
                 }),
             );
         }
         let age = crate::notifications::age(n.created_ms);
-        let mut metadata = p.text(
-            id + 3,
-            format!(
-                "{} · {}{}",
-                if n.app.is_empty() {
-                    "Application"
-                } else {
-                    &n.app
-                },
-                age,
-                if n.unread { " · Unread" } else { "" }
-            ),
-            true,
-        );
-        metadata = metadata.class("notifications-metadata");
+        let app = if level {
+            "Knave"
+        } else if n.app.trim().is_empty() {
+            "Notifications"
+        } else {
+            &n.app
+        };
+        let mut metadata = p
+            .text(id + 3, short(app, 64), true)
+            .ellipsize(true)
+            .class("notifications-metadata");
+        metadata.style.text.wrap = TextWrap::None;
+        metadata.semantics.name = Some(if n.unread {
+            format!("{app}, unread")
+        } else {
+            app.to_owned()
+        });
         head.children.push(metadata);
-        let mut dismiss = p.close_button(id + 4, self.keyboard_focus_visible);
-        dismiss.tooltip = Some("Dismiss notification".into());
-        self.targets.insert(dismiss.id, Target::Dismiss(n.id));
-        head.children.push(dismiss);
-        card.children.push(head);
-        let summary = short(&n.summary, if banner { 150 } else { 512 });
-        let mut title = p.text(id + 5, summary, false);
-        title = title.class("notifications-summary");
-        card.children.push(title);
+        if n.unread && !banner {
+            head.children
+                .push(p.surface_panel(id + 22).class("unread-dot").layout(Layout {
+                    width: Length::Px(6.),
+                    height: Length::Px(6.),
+                    ..Default::default()
+                }));
+        }
+        if !level {
+            let mut time = p.text(id + 23, age, true);
+            time.layout.width = Length::Px(60.);
+            head.children.push(time.class("notification-age"));
+            if !banner && !n.app_id.is_empty() && self.state.owned {
+                let enabled = *self.state.app_banners.get(&n.app_id).unwrap_or(&true);
+                let button = p.icon_button(
+                    id + 21,
+                    if enabled { Icon::Quiet } else { Icon::Bell },
+                    if enabled {
+                        "Silence this app"
+                    } else {
+                        "Resume this app’s banners"
+                    },
+                    self.scene
+                        .theme_color("--text-secondary")
+                        .unwrap_or(Color::TEXT),
+                );
+                self.targets
+                    .insert(button.id, Target::AppBanners(n.app_id.clone(), !enabled));
+                head.children.push(button);
+            }
+            let mut dismiss = p.close_button(id + 4, self.keyboard_focus_visible);
+            dismiss.tooltip = Some("Dismiss notification".into());
+            dismiss.semantics.name = dismiss.tooltip.clone();
+            self.targets.insert(dismiss.id, Target::Dismiss(n.id));
+            head.children.push(dismiss);
+        }
+        if banner {
+            head.paint_surface = true;
+            head.style.background = None;
+            head.layout.padding_edges = Some(Insets::symmetric(3., 12.));
+            card.layout.padding_edges = Some(Insets::symmetric(0., 0.));
+            card.layout.gap = 0.;
+        }
+        card.children.push(head.class("notification-source"));
+        let mut copy = p.panel(id + 24);
+        copy.layout.gap = 3.;
+        let summary = short(n.summary.trim(), if banner { 150 } else { 512 });
+        if !summary.is_empty() {
+            copy.children.push(
+                p.text(id + 5, summary, false)
+                    .class("notifications-summary"),
+            );
+        } else if n.body.trim().is_empty() && n.image.is_none() && n.progress.is_none() {
+            copy.children
+                .push(p.text(id + 5, "New notification".into(), false));
+        }
         let expanded = self.expanded.contains(&n.id);
+        // The sender puts the absolute path before the dimensions. Keep the
+        // full location in history without exposing the home path in a popup.
+        let message = if banner && n.app_id == "org.knave.Screenshot" && !expanded {
+            n.body
+                .trim()
+                .rsplit_once('\n')
+                .map_or(n.body.trim(), |(_, dimensions)| dimensions)
+        } else {
+            n.body.trim()
+        };
         let body = short(
-            &n.body,
+            message,
             if expanded {
                 4096
             } else if banner {
@@ -473,7 +483,14 @@ impl Notifications {
         if !body.is_empty() {
             let mut body = p.text(id + 6, body, false);
             body = body.class("notifications-body");
-            card.children.push(body);
+            copy.children.push(body);
+        }
+        let thumbnail = n.image.is_some() && !copy.children.is_empty() && self.size[0] >= 320.;
+        let mut row = p.panel(id + 25);
+        row.layout.flow = if thumbnail { Flow::Row } else { Flow::Column };
+        row.layout.gap = 8.;
+        if !copy.children.is_empty() {
+            row.children.push(copy);
         }
         if let Some(source) = &n.image {
             if !self.previews.contains_key(&n.id)
@@ -487,10 +504,22 @@ impl Notifications {
             }
             if let Some((_, image)) = self.previews.get(&n.id) {
                 let (_, panel_width) = panel_geometry(self.size[0]);
-                let available = (panel_width - if banner { 24.0 } else { 48.0 }).max(1.0);
-                let height = (available * source.height() as f32 / source.width() as f32)
-                    .min(if banner { 180.0 } else { 220.0 });
-                card.children.push(
+                let available = if thumbnail {
+                    96.
+                } else {
+                    (panel_width - 32.).max(1.)
+                };
+                let height = (available * source.height() as f32 / source.width() as f32).clamp(
+                    1.,
+                    if thumbnail {
+                        90.
+                    } else if banner {
+                        180.0
+                    } else {
+                        220.0
+                    },
+                );
+                row.children.push(
                     Element::new(
                         id + 11,
                         Widget::Image(
@@ -502,64 +531,94 @@ impl Notifications {
                         ),
                     )
                     .layout(Layout {
+                        width: if thumbnail {
+                            Length::Px(96.)
+                        } else {
+                            Length::Fill
+                        },
                         height: Length::Px(height),
                         ..Default::default()
                     }),
                 );
             }
         }
-        if !banner && n.body.chars().count() > 360 {
-            let more = p.button(id + 7, if expanded { "Show less" } else { "Show more" });
+        if banner {
+            row.layout.padding_edges = Some(Insets::symmetric(10., 12.));
+        }
+        if !row.children.is_empty() {
+            card.children.push(row);
+        }
+        if n.body.chars().count() > if banner { 180 } else { 360 } {
+            let mut more = p
+                .button(id + 7, if expanded { "Show less" } else { "Show more" })
+                .class("notification-action");
+            more.button_variant = Some(ButtonVariant::Ghost);
+            more.layout.padding = 4.;
             self.targets.insert(more.id, Target::Expand(n.id));
             card.children.push(more);
         }
         if let Some(value) = n.progress {
-            card.children
-                .push(p.text(id + 8, format!("Progress: {value}%"), true));
-            card.children.push(
-                Element::new(
-                    id + 9,
-                    Widget::Progress {
-                        value: Some(f64::from(value) / 100.0),
-                    },
-                )
-                .layout(Layout {
-                    height: Length::Px(4.0),
-                    ..Default::default()
-                })
-                .class("notifications-progress"),
-            );
+            let mut progress = p.panel(id + 10).layout(Layout {
+                flow: Flow::Row,
+                align: Align::Center,
+                gap: 8.,
+                ..Default::default()
+            });
+            let mut bar = Element::new(
+                id + 9,
+                Widget::Progress {
+                    value: Some(f64::from(value) / 100.),
+                },
+            )
+            .layout(Layout {
+                height: Length::Px(16.),
+                padding_edges: Some(Insets::all(0.)),
+                ..Default::default()
+            })
+            .class("notifications-progress");
+            bar.semantics.name = Some(n.summary.clone());
+            progress.children.push(bar);
+            let mut percent = p.text(id + 8, format!("{value}%"), true);
+            percent.layout.width = Length::Px(44.);
+            progress.children.push(percent.class("notification-age"));
+            card.children.push(progress);
         }
         if n.live {
-            for (index, action) in n
-                .actions
-                .iter()
-                .filter(|action| action.key != "default")
-                .take(MAX_ACTIONS)
-                .enumerate()
-            {
-                let mut button = p.button(id + 12 + index as u64, &short(&action.label, 100));
-                button.tooltip = Some(action.label.clone());
+            let mut actions = p.panel(id + 26);
+            actions.layout.flow = Flow::Row;
+            actions.layout.gap = 4.;
+            for (index, action) in n.actions.iter().take(MAX_ACTIONS).enumerate() {
+                let label = if action.label.trim().is_empty() {
+                    "Open"
+                } else {
+                    action.label.trim()
+                };
+                let mut button = p
+                    .button(id + 12 + index as u64, &short(label, 100))
+                    .ellipsize(true);
+                button.semantics.name = Some(label.into());
+                button.tooltip = Some(label.into());
+                button.button_variant = Some(ButtonVariant::Ghost);
+                button.layout.padding = 4.;
+                button.layout.height = Length::Px(32.);
+                button.style.text.wrap = TextWrap::None;
                 self.targets
                     .insert(button.id, Target::Invoke(n.id, action.key.clone()));
-                button.layout.padding = 8.0;
-                card.children.push(button);
+                actions.children.push(button.class("notification-action"));
+            }
+            if !actions.children.is_empty() {
+                if actions.children.len() > 2 {
+                    actions.layout.flow = Flow::Column;
+                }
+                card.children.push(actions);
             }
         }
-        if !banner && !n.app_id.is_empty() && self.state.owned {
-            let enabled = *self.state.app_banners.get(&n.app_id).unwrap_or(&true);
-            let mut button = p.button(
-                id + 21,
-                if enabled {
-                    "Hide this app’s popups"
-                } else {
-                    "Show this app’s popups"
-                },
-            );
-            button.tooltip = Some("Controls popups from this app only. Notifications remain in history and the unread count; missed popups are not replayed.".into());
-            self.targets
-                .insert(button.id, Target::AppBanners(n.app_id.clone(), !enabled));
-            card.children.push(button);
+        if banner {
+            for child in card.children.iter_mut().skip(1) {
+                if child.id != ElementId(id + 25) {
+                    child.layout.margin = Insets::symmetric(3., 12.);
+                }
+            }
         }
         card
     }

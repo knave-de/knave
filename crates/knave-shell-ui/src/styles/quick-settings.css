@@ -1,22 +1,24 @@
-.quick-settings-header-button,
-.quick-settings-confirm {
-    text-align: center;
+.quick-settings-header-button, .quick-settings-confirm { text-align: center; }
+.quick-settings-tile, .quick-settings-device-link {
+    background-color: transparent;
+    border: 0px solid transparent;
+    border-radius: 3px;
 }
-
-.quick-settings-tile {
-    background-color: var(--shell-card-surface);
-    border-color: var(--edge-control);
+.quick-settings-value { text-align: right; }
+.quick-settings-tile:hover, .quick-settings-device-link:hover,
+.quick-settings-icon-control:hover, .notifications-close:hover {
+    background-color: var(--surface-hover);
 }
-
-.quick-settings-active,
-.quick-settings-active:hover,
-.quick-settings-active:focus {
-    background-color: var(--primary);
-    border-color: transparent;
-    color: var(--on-primary);
+.quick-settings-device-link {
+    text-align: left;
+    color: var(--primary);
 }
-
-.quick-settings-active .quick-settings-text,
-.quick-settings-active .quick-settings-muted {
-    color: var(--on-primary);
+.quick-settings-icon-control.radio-enabled { background-color: var(--surface-selected); }
+.device-action, .saved-connection {
+    background-color: transparent;
+    border: 0px solid transparent;
+    color: var(--primary);
+    padding: 3px;
 }
+.saved-connection { text-align: left; }
+.device-action:hover, .saved-connection:hover { background-color: var(--surface-hover); }

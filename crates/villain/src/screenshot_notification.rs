@@ -301,7 +301,7 @@ async fn send(connection: &Connection, notice: &ScreenshotNotice) -> zbus::Resul
             &(
                 APP_NAME,
                 0u32,
-                "",
+                "knave",
                 notice.summary(),
                 body.as_str(),
                 actions,

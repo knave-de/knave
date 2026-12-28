@@ -1,7 +1,9 @@
 use super::*;
+#[cfg(test)]
+use crate::dropdown_icons::battery_fill_width;
+use crate::dropdown_icons::{Icon, battery_image, icon_image};
 use knave_ui::toolkit::{ButtonVariant, ComponentKind};
 use knave_ui::{ShapePaint, TextWrap, UiImage};
-use std::sync::{Mutex, OnceLock};
 
 struct Palette;
 impl Palette {
@@ -85,225 +87,6 @@ fn profile_name(profile: &str) -> &str {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Icon {
-    Power,
-    Close,
-    Network,
-    Secured,
-    Bluetooth,
-    Speaker,
-    Microphone,
-    Brightness,
-    Battery,
-}
-
-fn raster_icon(icon: Icon, color: Color, battery_percent: Option<u8>, charging: bool) -> UiImage {
-    const SIZE: usize = 24;
-    let mut pixels = vec![0; SIZE * SIZE * 4];
-    let mut segments: Vec<([f32; 2], [f32; 2])> = Vec::new();
-    let mut add_path = |points: &[[f32; 2]]| {
-        segments.extend(points.windows(2).map(|w| (w[0], w[1])));
-    };
-    match icon {
-        Icon::Power => {
-            let arc: Vec<_> = (0..=28)
-                .map(|i| {
-                    let a = (-45.0 + (270.0 * i as f32 / 28.0)).to_radians();
-                    [12.0 + 8.5 * a.cos(), 12.0 + 8.5 * a.sin()]
-                })
-                .collect();
-            add_path(&arc);
-            segments.push(([12.0, 3.0], [12.0, 12.0]));
-        }
-        Icon::Close => {
-            segments.push(([6.0, 6.0], [18.0, 18.0]));
-            segments.push(([18.0, 6.0], [6.0, 18.0]));
-        }
-        Icon::Network => {
-            add_path(&[
-                [4.0, 9.0],
-                [7.0, 6.5],
-                [10.0, 5.0],
-                [12.0, 4.5],
-                [14.0, 5.0],
-                [17.0, 6.5],
-                [20.0, 9.0],
-            ]);
-            add_path(&[
-                [7.0, 12.0],
-                [9.0, 10.5],
-                [12.0, 9.5],
-                [15.0, 10.5],
-                [17.0, 12.0],
-            ]);
-            add_path(&[[10.0, 15.0], [12.0, 14.0], [14.0, 15.0]]);
-            segments.push(([12.0, 18.0], [12.0, 18.2]));
-        }
-        Icon::Secured => {
-            add_path(&[
-                [6.0, 10.0],
-                [18.0, 10.0],
-                [18.0, 20.0],
-                [6.0, 20.0],
-                [6.0, 10.0],
-            ]);
-            add_path(&[
-                [8.0, 10.0],
-                [8.0, 7.0],
-                [9.5, 4.5],
-                [12.0, 4.0],
-                [14.5, 4.5],
-                [16.0, 7.0],
-                [16.0, 10.0],
-            ]);
-            segments.push(([12.0, 14.5], [12.0, 16.5]));
-        }
-        Icon::Bluetooth => {
-            add_path(&[
-                [7.0, 7.0],
-                [17.0, 17.0],
-                [12.0, 22.0],
-                [12.0, 2.0],
-                [17.0, 7.0],
-                [7.0, 17.0],
-            ]);
-        }
-        Icon::Speaker => {
-            add_path(&[
-                [4.0, 9.0],
-                [8.0, 9.0],
-                [13.0, 5.0],
-                [13.0, 19.0],
-                [8.0, 15.0],
-                [4.0, 15.0],
-                [4.0, 9.0],
-            ]);
-            add_path(&[[16.0, 9.0], [18.0, 12.0], [16.0, 15.0]]);
-            add_path(&[[18.0, 6.0], [21.0, 12.0], [18.0, 18.0]]);
-        }
-        Icon::Microphone => {
-            add_path(&[
-                [9.0, 6.0],
-                [9.0, 5.0],
-                [10.0, 4.0],
-                [14.0, 4.0],
-                [15.0, 5.0],
-                [15.0, 12.0],
-                [14.0, 14.0],
-                [10.0, 14.0],
-                [9.0, 12.0],
-                [9.0, 6.0],
-            ]);
-            add_path(&[
-                [6.0, 10.0],
-                [6.0, 14.0],
-                [8.0, 17.0],
-                [12.0, 19.0],
-                [16.0, 17.0],
-                [18.0, 14.0],
-                [18.0, 10.0],
-            ]);
-            add_path(&[[12.0, 19.0], [12.0, 22.0], [9.0, 22.0]]);
-        }
-        Icon::Brightness => {
-            add_path(&[[12.0, 4.0], [12.0, 6.0]]);
-            add_path(&[[12.0, 18.0], [12.0, 20.0]]);
-            add_path(&[[4.0, 12.0], [6.0, 12.0]]);
-            add_path(&[[18.0, 12.0], [20.0, 12.0]]);
-            add_path(&[[6.3, 6.3], [7.8, 7.8]]);
-            add_path(&[[16.2, 16.2], [17.7, 17.7]]);
-            add_path(&[[17.7, 6.3], [16.2, 7.8]]);
-            add_path(&[[7.8, 16.2], [6.3, 17.7]]);
-            for i in 0..32 {
-                let a = std::f32::consts::TAU * i as f32 / 32.0;
-                segments.push((
-                    [12.0 + 4.0 * a.cos(), 12.0 + 4.0 * a.sin()],
-                    [12.0 + 4.0 * (a + 0.2).cos(), 12.0 + 4.0 * (a + 0.2).sin()],
-                ));
-            }
-        }
-        Icon::Battery => {
-            add_path(&[
-                [4.0, 7.0],
-                [18.0, 7.0],
-                [18.0, 9.0],
-                [20.0, 9.0],
-                [20.0, 15.0],
-                [18.0, 15.0],
-                [18.0, 17.0],
-                [4.0, 17.0],
-                [4.0, 7.0],
-            ]);
-        }
-    }
-    const SAMPLES: usize = 4;
-    let bolt = [
-        [13.0, 8.5],
-        [10.5, 12.0],
-        [12.5, 12.0],
-        [11.0, 15.5],
-        [15.0, 11.0],
-        [13.0, 11.0],
-        [14.0, 8.5],
-    ];
-    let bolt_segments: Vec<_> = if icon == Icon::Battery && charging {
-        bolt.windows(2).map(|w| (w[0], w[1])).collect()
-    } else {
-        Vec::new()
-    };
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let mut coverage = 0u16;
-            let mut fill = 0u16;
-            for sy in 0..SAMPLES {
-                for sx in 0..SAMPLES {
-                    let point = [
-                        x as f32 + (sx as f32 + 0.5) / SAMPLES as f32,
-                        y as f32 + (sy as f32 + 0.5) / SAMPLES as f32,
-                    ];
-                    let in_battery_fill = icon == Icon::Battery
-                        && battery_percent.is_some_and(|percent| {
-                            point[0] >= 5.5
-                                && point[0] <= 5.5 + battery_fill_width(percent)
-                                && point[1] >= 8.5
-                                && point[1] <= 15.5
-                        });
-                    let bolt_pixel = bolt_segments
-                        .iter()
-                        .any(|(a, b)| distance(point, *a, *b) <= 0.8);
-                    fill += u16::from(in_battery_fill && !bolt_pixel);
-                    coverage += u16::from(
-                        segments.iter().any(|(a, b)| distance(point, *a, *b) <= 0.8)
-                            || (bolt_pixel && !in_battery_fill),
-                    );
-                }
-            }
-            let coverage = coverage as f32 / (SAMPLES * SAMPLES) as f32;
-            let fill = fill as f32 / (SAMPLES * SAMPLES) as f32;
-            let alpha = (coverage + fill).min(1.0);
-            if alpha > 0.0 {
-                let i = (y * SIZE + x) * 4;
-                pixels[i..i + 4].copy_from_slice(&[
-                    color.red,
-                    color.green,
-                    color.blue,
-                    (color.alpha as f32 * alpha).round() as u8,
-                ]);
-            }
-        }
-    }
-    UiImage::from_rgba(SIZE as u32, SIZE as u32, pixels).expect("icon dimensions are valid")
-}
-
-fn battery_fill_width(percent: u8) -> f32 {
-    11.0 * f32::from(percent.min(100)) / 100.0
-}
-
-fn is_charging(status: &str) -> bool {
-    status.eq_ignore_ascii_case("charging")
-}
-
 pub(super) fn text_color(
     policy: ThemePolicy,
     user_theme_css: &str,
@@ -322,7 +105,7 @@ pub(super) fn text_color(
     .expect("icon text style scene is valid");
     scene.set_theme_policy_stylesheets(
         policy,
-        knave_shell_ui::styles::STYLESHEET,
+        knave_shell_ui::styles::DROPDOWNS,
         user_theme_css,
     )?;
     Ok(scene
@@ -331,58 +114,6 @@ pub(super) fn text_color(
         .unwrap_or(Color::TEXT))
 }
 
-fn color_key(color: Color) -> [u8; 4] {
-    [color.red, color.green, color.blue, color.alpha]
-}
-
-fn icon_image(icon: Icon, color: Color) -> UiImage {
-    type IconCache = Mutex<std::collections::HashMap<([u8; 4], usize), UiImage>>;
-    static CACHE: OnceLock<IconCache> = OnceLock::new();
-    let key = (color_key(color), icon as usize);
-    let mut cache = CACHE
-        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !cache.contains_key(&key) && cache.len() >= 128 {
-        cache.clear();
-    }
-    cache
-        .entry(key)
-        .or_insert_with(|| raster_icon(icon, color, None, false))
-        .clone()
-}
-
-type BatteryIconCache = Mutex<std::collections::HashMap<(u8, bool, [u8; 4]), UiImage>>;
-
-fn battery_image(percent: u8, status: &str, color: Color) -> UiImage {
-    // Bound cached raster memory across user-theme color changes.
-    static CACHE: OnceLock<BatteryIconCache> = OnceLock::new();
-    let key = (percent.min(100), is_charging(status), color_key(color));
-    let mut cache = CACHE
-        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !cache.contains_key(&key) && cache.len() >= 256 {
-        cache.clear();
-    }
-    cache
-        .entry(key)
-        .or_insert_with(|| raster_icon(Icon::Battery, color, Some(key.0), key.1))
-        .clone()
-}
-
-fn distance(point: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
-    let delta = [b[0] - a[0], b[1] - a[1]];
-    let length = delta[0] * delta[0] + delta[1] * delta[1];
-    let t = if length == 0.0 {
-        0.0
-    } else {
-        (((point[0] - a[0]) * delta[0] + (point[1] - a[1]) * delta[1]) / length).clamp(0.0, 1.0)
-    };
-    let dx = point[0] - (a[0] + t * delta[0]);
-    let dy = point[1] - (a[1] + t * delta[1]);
-    (dx * dx + dy * dy).sqrt()
-}
 impl QuickSettings {
     fn id(&mut self) -> u64 {
         let id = self.next;
@@ -467,13 +198,28 @@ impl QuickSettings {
     }
     fn icon_control(&mut self, mut control: Element, icon: Icon, label: &str) -> Element {
         control.layout.flow = Flow::Overlay;
+        control.layout.align = Align::Center;
         control.layout.padding = 5.0;
         control.layout.padding_edges = None;
         control.button_variant = Some(ButtonVariant::Ghost);
         control = control.class("quick-settings-icon-control");
+        control.semantics.name = Some(label.into());
         control.tooltip = Some(label.into());
         control.children.push(self.icon(icon));
         control
+    }
+    fn action_icon(
+        &mut self,
+        p: &Palette,
+        icon: Icon,
+        label: &str,
+        target: Target,
+        enabled: bool,
+    ) -> Element {
+        let mut control = self.button(p, "", target, enabled);
+        control.layout.width = Length::Px(30.);
+        control.layout.height = Length::Px(30.);
+        self.icon_control(control, icon, label)
     }
     fn separator(&mut self) -> Element {
         Element::new(self.id(), Widget::Separator)
@@ -498,28 +244,62 @@ impl QuickSettings {
         b.layout.flow = Flow::Row;
         b.layout.align = Align::Center;
         b.layout.gap = 8.0;
-        b.layout.height = Length::Px(64.0);
+        b.layout.height = Length::Px(38.);
+        b.layout.padding = 5.;
+        b.button_variant = Some(ButtonVariant::Ghost);
+        b.semantics.name = b.tooltip.clone();
         b = b.class("quick-settings-tile");
-        let icon_color = if active {
-            self.scene
-                .theme_color("--on-primary")
-                .unwrap_or(self.icon_color)
-        } else {
-            self.icon_color
+        let radio = match icon {
+            Icon::Network => Some((
+                "Wi-Fi",
+                self.state.network.as_ref().map(|n| n.wifi),
+                QuickSettingsCommand::SetWifi { enabled: !active },
+            )),
+            Icon::Bluetooth => Some((
+                "Bluetooth",
+                self.state.bluetooth,
+                QuickSettingsCommand::SetBluetooth { enabled: !active },
+            )),
+            _ => None,
         };
-        b.children.push(self.icon_with_color(icon, icon_color));
-        let mut copy = self.stack(p);
-        copy.layout.gap = 2.0;
-        copy.children.push(self.label(p, title, false));
-        let mut sub = self.label(p, subtitle, true);
+        if radio.is_none() {
+            b.children.push(self.icon(icon));
+        }
+        let mut name = self.label(p, title, false);
+        name.layout.width = Length::Px(98.);
+        b.children.push(name);
+        let mut sub = self.label(p, subtitle, true).ellipsize(true);
         sub.style.text.wrap = TextWrap::None;
         sub.layout.clip = ClipMode::Bounds;
-        copy.children.push(sub);
-        b.children.push(copy);
+        b.children.push(sub.class("quick-settings-value"));
+        let mut arrow = self.label(p, "›", true);
+        arrow.layout.width = Length::Px(12.);
+        b.children.push(arrow);
+        let Some((name, available, cmd)) = radio else {
+            return b;
+        };
+        let mut row = self.row(p);
+        row.layout.gap = 0.;
+        let mut toggle = self.button(
+            p,
+            "",
+            Target::Command(cmd),
+            available.is_some() && !self.state.airplane_mode,
+        );
+        toggle.layout.width = Length::Px(30.);
+        toggle.layout.height = Length::Px(30.);
+        let label = format!("Turn {name} {}", if active { "off" } else { "on" });
+        let mut toggle = self.icon_control(toggle, icon, &label);
         if active {
-            b = b.class("quick-settings-active");
+            toggle = toggle.class("radio-enabled");
+            let color = self
+                .scene
+                .theme_color("--primary")
+                .unwrap_or(self.icon_color);
+            toggle.children[0].widget = Widget::Image(icon_image(icon, color), Default::default());
         }
-        b
+        row.children.extend([toggle, b]);
+        row
     }
     fn volume(&mut self, p: &Palette, input: bool) -> Element {
         let state = if input {
@@ -527,8 +307,7 @@ impl QuickSettings {
         } else {
             self.state.output
         };
-        let mut group = self.stack(p);
-        group.layout.gap = 4.0;
+
         let title = if input { "Microphone" } else { "Output volume" };
         let mute_label = if state.is_some_and(|s| s.muted) {
             format!("Unmute {title}")
@@ -557,10 +336,16 @@ impl QuickSettings {
             &mute_label,
         );
         heading.children.push(mute);
-        let mut name = self.label(p, title, false);
-        name.layout.height = Length::Auto;
-        name.layout.padding_edges = Some(Insets::all(0.0));
-        heading.children.push(name);
+        let mut slider = p.slider(
+            if input { INPUT } else { OUTPUT },
+            0.,
+            100.,
+            state.map_or(0., |v| f64::from(v.percent)),
+            1.,
+            state.is_some(),
+        );
+        slider.semantics.name = Some(title.into());
+        heading.children.push(slider);
         let mut value = self.label(
             p,
             state.map_or("Unavailable".into(), |v| {
@@ -568,28 +353,23 @@ impl QuickSettings {
             }),
             true,
         );
-        value.layout.width = Length::Px(90.0);
+        value.layout.width = Length::Px(if state.is_some_and(|v| !v.muted) {
+            48.
+        } else {
+            98.
+        });
         value.layout.height = Length::Auto;
         value.layout.padding_edges = Some(Insets::all(0.0));
         value = value.class("quick-settings-value");
         heading.children.push(value);
-        group.children.push(heading);
-        group.children.push(p.slider(
-            if input { INPUT } else { OUTPUT },
-            0.0,
-            100.0,
-            state.map_or(0.0, |v| f64::from(v.percent)),
-            1.0,
-            state.is_some(),
-        ));
-        group
+        heading
     }
     pub(super) fn compose(&mut self) -> Element {
         let p = Palette::new();
         self.targets.clear();
         self.next = 100;
         let gap = if self.size[0] < 360.0 { 8.0 } else { 12.0 };
-        let width = (self.size[0] - 2.0 * gap).clamp(1.0, 340.0);
+        let width = (self.size[0] - 2.0 * gap).clamp(1.0, 372.0);
         let top = if self.size[1] > 160.0 { 44.0 } else { 0.0 };
         let mut root = p.panel(0).layout(Layout {
             flow: Flow::Overlay,
@@ -603,7 +383,7 @@ impl QuickSettings {
         }
         let mut panel = p.surface_panel(PANEL.0).layout(Layout {
             width: Length::Px(width),
-            height: Length::Px((self.size[1] - top - gap).max(1.0)),
+            height: Length::Px((self.size[1] - top - gap).clamp(1.0, 560.0)),
             offset: [(self.size[0] - width - gap).max(0.0), top],
             padding: 0.0,
             gap: 0.0,
@@ -617,12 +397,14 @@ impl QuickSettings {
         header = header.class("quick-settings-header");
         header.paint_surface = true;
         header.style.background = None;
-        header.layout.padding = 12.0;
+        header.layout.padding_edges = Some(Insets::symmetric(6., 12.));
         if self.page != Page::Main {
-            header.children.push(p.header_button(BACK, "‹", 30.0));
+            let mut back = p.header_button(BACK, "‹", 30.);
+            back.semantics.name = Some("Back to Quick settings".into());
+            header.children.push(back);
         }
         let title = match self.page {
-            Page::Main => "Quick Settings",
+            Page::Main => "Quick settings",
             Page::Network => "Network",
             Page::Bluetooth => "Bluetooth",
 
@@ -659,7 +441,7 @@ impl QuickSettings {
             padding: 10.0,
             ..Default::default()
         });
-        let mut content = self.stack(&p);
+        let mut content = p.panel(21);
         content.layout.gap = 8.0;
         match self.page {
             Page::Main => {
@@ -705,6 +487,7 @@ impl QuickSettings {
                 profile.layout.padding_edges = Some(Insets::symmetric(0.0, 8.0));
                 profile = profile.class("quick-settings-profile");
                 profile.tooltip = Some("Power mode".into());
+                profile.semantics.name = profile.tooltip.clone();
                 profile.widget = Widget::Menu {
                     label: self
                         .state
@@ -720,7 +503,8 @@ impl QuickSettings {
                 };
                 summary.children.push(profile);
                 content.children.push(summary);
-                let mut tiles = self.row(&p);
+                let mut tiles = self.stack(&p);
+                tiles.layout.gap = 2.;
                 let network = self.state.network.as_ref().map_or_else(
                     || "Unavailable".to_owned(),
                     |network| {
@@ -737,11 +521,7 @@ impl QuickSettings {
                         }
                     },
                 );
-                let network_active = self
-                    .state
-                    .network
-                    .as_ref()
-                    .is_some_and(|n| n.ethernet.is_some() || n.wireless.is_some());
+                let network_active = self.state.network.as_ref().is_some_and(|n| n.wifi);
                 tiles.children.push(self.tile(
                     &p,
                     Icon::Network,
@@ -755,10 +535,16 @@ impl QuickSettings {
                         &p,
                         Icon::Bluetooth,
                         "Bluetooth",
-                        self.state
-                            .bluetooth
-                            .map_or("Unavailable", |v| if v { "On" } else { "Off" })
-                            .into(),
+                        match self.state.bluetooth {
+                            Some(true) => self
+                                .state
+                                .bluetooth_devices
+                                .iter()
+                                .find(|device| device.connected)
+                                .map_or_else(|| "On".into(), |device| device.name.clone()),
+                            Some(false) => "Off".into(),
+                            None => "Unavailable".into(),
+                        },
                         Target::Page(Page::Bluetooth),
                         (
                             self.state.bluetooth.is_some(),
@@ -767,8 +553,7 @@ impl QuickSettings {
                     ),
                 );
                 content.children.push(tiles);
-                let mut audio = self.group(&p);
-                audio.layout.padding = 10.0;
+                let mut audio = self.stack(&p);
                 audio.layout.gap = 6.0;
                 audio.children.push(self.volume(&p, false));
                 audio.children.push(self.separator());
@@ -797,9 +582,71 @@ impl QuickSettings {
                     })
                     .or_else(|| self.state.media.first())
                     .cloned();
+                let mut display = self.stack(&p);
+                display.layout.gap = 6.0;
+                let mut brightness = self.row(&p);
+                brightness.children.push(self.icon(Icon::Brightness));
+                let mut slider = p.slider(
+                    BRIGHTNESS,
+                    1.,
+                    100.,
+                    self.state.brightness.map_or(1., f64::from),
+                    1.,
+                    self.state.brightness.is_some(),
+                );
+                slider.semantics.name = Some("Brightness".into());
+                brightness.children.push(slider);
+                let mut value = self.label(
+                    &p,
+                    self.state
+                        .brightness
+                        .map_or("Unavailable".into(), |v| format!("{v}%")),
+                    true,
+                );
+                value.layout.width = Length::Px(if self.state.brightness.is_some() {
+                    48.
+                } else {
+                    98.
+                });
+                value = value.class("quick-settings-value");
+                brightness.children.push(value);
+                display.children.push(brightness);
+                display.children.push(self.separator());
+                let state = if self.state.night.active {
+                    "On"
+                } else if self.state.night.enabled {
+                    "Scheduled"
+                } else {
+                    "Off"
+                };
+                let night = self.tile(
+                    &p,
+                    Icon::Moon,
+                    "Night Light",
+                    state.into(),
+                    Target::Page(Page::Night),
+                    (true, false),
+                );
+                display.children.push(night);
+                content.children.push(display);
+                if let Some(b) = self.state.battery.clone() {
+                    let summary = b
+                        .configured_limit
+                        .or(b.driver_limit)
+                        .map_or_else(|| "Unavailable".to_owned(), |percent| format!("{percent}%"));
+                    let charge = self.tile(
+                        &p,
+                        Icon::Battery,
+                        "Charge limit",
+                        summary,
+                        Target::Page(Page::Battery),
+                        (true, false),
+                    );
+                    content.children.push(charge);
+                }
                 if let Some(player) = selected {
                     let mut media = self.group(&p);
-                    media.layout.padding = 10.0;
+                    media.layout.padding = 6.0;
                     media.layout.gap = 6.0;
                     if self.state.media.len() > 1 {
                         let mut switcher = p.button(MEDIA_PLAYER, player.name.clone(), true);
@@ -857,8 +704,7 @@ impl QuickSettings {
                             .push(self.label(&p, player.artist, true));
                     }
                     track.children.push(track_text);
-                    media.children.push(track);
-                    let mut controls = self.row(&p);
+
                     for (label, operation, enabled) in [
                         ("Previous", MediaAction::Previous, player.can_previous),
                         (
@@ -870,7 +716,7 @@ impl QuickSettings {
                     ] {
                         let mut control = self.button(
                             &p,
-                            label,
+                            "",
                             Target::Command(QuickSettingsCommand::ControlMedia {
                                 bus_name: player.bus_name.clone(),
                                 operation,
@@ -880,75 +726,17 @@ impl QuickSettings {
                         control.layout.height = Length::Px(32.0);
                         control.layout.padding = 0.0;
                         control.layout.padding_edges = Some(Insets::symmetric(0.0, 8.0));
-                        controls.children.push(control);
+                        control.layout.width = Length::Px(30.);
+                        let icon = match operation {
+                            MediaAction::Previous => Icon::Previous,
+                            MediaAction::Next => Icon::Next,
+                            MediaAction::PlayPause if player.playing => Icon::Pause,
+                            MediaAction::PlayPause => Icon::Play,
+                        };
+                        track.children.push(self.icon_control(control, icon, label));
                     }
-                    media.children.push(controls);
+                    media.children.push(track);
                     content.children.push(media);
-                }
-
-                let mut display = self.group(&p);
-                display.layout.padding = 10.0;
-                display.layout.gap = 6.0;
-                let mut brightness = self.row(&p);
-                brightness.children.push(self.icon(Icon::Brightness));
-                brightness
-                    .children
-                    .push(self.label(&p, "Brightness", false));
-                let mut value = self.label(
-                    &p,
-                    self.state
-                        .brightness
-                        .map_or("Unavailable".into(), |v| format!("{v}%")),
-                    true,
-                );
-                value.layout.width = Length::Px(80.0);
-                value = value.class("quick-settings-value");
-                brightness.children.push(value);
-                display.children.push(brightness);
-                display.children.push(p.slider(
-                    BRIGHTNESS,
-                    1.0,
-                    100.0,
-                    self.state.brightness.map_or(1.0, f64::from),
-                    1.0,
-                    self.state.brightness.is_some(),
-                ));
-                display.children.push(self.separator());
-                let state = if self.state.night.active {
-                    "On"
-                } else if self.state.night.enabled {
-                    "Scheduled"
-                } else {
-                    "Off"
-                };
-                let mut night = self.button(
-                    &p,
-                    format!("Night Light · {state}    ›"),
-                    Target::Page(Page::Night),
-                    true,
-                );
-                night = night.class("quick-settings-navigation");
-                night.layout.height = Length::Px(34.0);
-                night.layout.padding = 0.0;
-                night.layout.padding_edges = Some(Insets::symmetric(0.0, 10.0));
-                display.children.push(night);
-                content.children.push(display);
-                if let Some(b) = self.state.battery.clone() {
-                    let summary = b
-                        .configured_limit
-                        .or(b.driver_limit)
-                        .map_or_else(|| "Unavailable".to_owned(), |percent| format!("{percent}%"));
-                    let mut charge = self.button(
-                        &p,
-                        format!("Charge limit · {summary}    ›"),
-                        Target::Page(Page::Battery),
-                        true,
-                    );
-                    charge = charge.class("quick-settings-navigation");
-                    charge.layout.height = Length::Px(34.0);
-                    charge.layout.padding = 0.0;
-                    charge.layout.padding_edges = Some(Insets::symmetric(0.0, 10.0));
-                    content.children.push(charge);
                 }
             }
             Page::Network => {
@@ -961,25 +749,11 @@ impl QuickSettings {
                     content.children.push(self.label(&p, error, true));
                 }
                 if let Some(network) = self.state.network.clone() {
-                    let mut radios = self.group(&p);
-                    radios
-                        .children
-                        .push(self.label(&p, network.summary(), false));
-                    radios.children.push(self.button(
-                        &p,
-                        if self.state.airplane_mode {
-                            "Turn airplane mode off"
-                        } else {
-                            "Turn airplane mode on"
-                        },
-                        Target::Command(SetAirplaneMode {
-                            enabled: !self.state.airplane_mode,
-                        }),
-                        true,
-                    ));
+                    let mut radios = self.stack(&p);
                     let mut controls = self.row(&p);
-                    controls.children.push(self.button(
+                    controls.children.push(self.action_icon(
                         &p,
+                        Icon::Network,
                         if network.wifi {
                             "Turn Wi-Fi off"
                         } else {
@@ -990,27 +764,54 @@ impl QuickSettings {
                         }),
                         !self.state.airplane_mode,
                     ));
+                    controls
+                        .children
+                        .push(self.label(&p, network.summary(), false));
+                    let mut airplane = self.action_icon(
+                        &p,
+                        Icon::Airplane,
+                        if self.state.airplane_mode {
+                            "Turn airplane mode off"
+                        } else {
+                            "Turn airplane mode on"
+                        },
+                        Target::Command(SetAirplaneMode {
+                            enabled: !self.state.airplane_mode,
+                        }),
+                        true,
+                    );
+                    if self.state.airplane_mode {
+                        airplane = airplane.class("radio-enabled");
+                    }
+                    controls.children.push(airplane);
                     if network.wifi {
-                        controls.children.push(self.button(
+                        controls.children.push(self.action_icon(
                             &p,
-                            "Scan",
+                            Icon::Scan,
+                            "Scan for networks",
                             Target::Command(ScanWifi),
                             true,
                         ));
                     }
                     radios.children.push(controls);
-                    if network.ethernet.is_some() {
-                        radios.children.push(self.button(
-                            &p,
-                            "Disconnect Ethernet",
-                            Target::Command(DisconnectEthernet),
-                            true,
-                        ));
+                    if let Some(device) = &network.ethernet {
+                        let mut ethernet = self.row(&p);
+                        ethernet.children.push(self.label(&p, device, true));
+                        ethernet.children.push(
+                            self.button(
+                                &p,
+                                "Disconnect",
+                                Target::Command(DisconnectEthernet),
+                                true,
+                            )
+                            .class("device-action"),
+                        );
+                        radios.children.push(ethernet);
                     }
                     content.children.push(radios);
 
                     if network.wifi {
-                        let mut nearby = self.group(&p);
+                        let mut nearby = self.stack(&p);
                         nearby.children.push(self.label(&p, "Nearby Wi-Fi", false));
                         if network.access_points.is_empty() {
                             nearby.children.push(self.label(
@@ -1021,17 +822,14 @@ impl QuickSettings {
                         }
                         for point in network.access_points {
                             let detail = if point.active {
-                                "Disconnect"
+                                "Connected"
                             } else if point.secured {
                                 "Secured"
                             } else {
                                 "Open"
                             };
-                            let label = format!(
-                                "{}
-{} · {}% signal",
-                                point.name, detail, point.strength
-                            );
+                            let name = point.name.clone();
+                            let signal = format!("{}%", point.strength);
                             let saved = network
                                 .connections
                                 .iter()
@@ -1054,17 +852,32 @@ impl QuickSettings {
                             } else {
                                 Target::Command(ConnectOpen { path: point.path })
                             };
+                            let action = match &target {
+                                Target::Command(DisconnectWifi) => "Disconnect",
+                                Target::Command(OpenNetwork) => "Manage",
+                                _ => "Connect",
+                            };
                             let mut row = self.row(&p);
                             row.children.push(self.icon(row_icon));
-                            let mut network_button = self.button(&p, label, target, true);
-                            network_button.layout.width = Length::Fill;
-                            row.children.push(network_button);
+                            let mut ssid = self.label(&p, &name, false).ellipsize(true);
+                            ssid.style.text.wrap = TextWrap::None;
+                            ssid.tooltip = Some(name.clone());
+                            row.children.push(ssid);
+                            let mut strength = self.label(&p, &signal, true);
+                            strength.layout.width = Length::Px(42.);
+                            row.children.push(strength);
+                            let mut button =
+                                self.button(&p, action, target, true).class("device-action");
+                            button.layout.width = Length::Px(98.);
+                            button.semantics.name =
+                                Some(format!("{action} {name}, {detail}, {signal} signal"));
+                            row.children.push(button);
                             nearby.children.push(row);
                         }
                         content.children.push(nearby);
                     }
                     if !network.connections.is_empty() {
-                        let mut saved = self.group(&p);
+                        let mut saved = self.stack(&p);
                         saved
                             .children
                             .push(self.label(&p, "Saved connections", false));
@@ -1079,11 +892,13 @@ impl QuickSettings {
                                 connection.wired || network.wifi,
                             );
                             activate.layout.width = Length::Fill;
+                            activate = activate.class("saved-connection").ellipsize(true);
                             row.children.push(activate);
                             if !connection.wired {
-                                row.children.push(self.button(
+                                row.children.push(self.action_icon(
                                     &p,
-                                    "Forget…",
+                                    Icon::Clear,
+                                    "Forget network",
                                     Target::Confirm(ForgetWifi {
                                         uuid: connection.uuid,
                                     }),
@@ -1110,8 +925,9 @@ impl QuickSettings {
                 use BluetoothAction::*;
                 if let Some(powered) = self.state.bluetooth {
                     let mut controls = self.row(&p);
-                    controls.children.push(self.button(
+                    controls.children.push(self.action_icon(
                         &p,
+                        Icon::Bluetooth,
                         if powered {
                             "Turn Bluetooth off"
                         } else {
@@ -1120,10 +936,20 @@ impl QuickSettings {
                         Target::Command(QuickSettingsCommand::SetBluetooth { enabled: !powered }),
                         !self.state.airplane_mode,
                     ));
+                    controls.children.push(self.label(
+                        &p,
+                        if powered {
+                            "Bluetooth on"
+                        } else {
+                            "Bluetooth off"
+                        },
+                        false,
+                    ));
                     if powered {
-                        controls.children.push(self.button(
+                        controls.children.push(self.action_icon(
                             &p,
-                            "Scan",
+                            Icon::Scan,
+                            "Scan for devices",
                             Target::Command(QuickSettingsCommand::DiscoverBluetooth),
                             true,
                         ));
@@ -1147,7 +973,7 @@ impl QuickSettings {
                     }
                     if powered {
                         for paired in [true, false] {
-                            let mut group = self.group(&p);
+                            let mut group = self.stack(&p);
                             group.children.push(self.label(
                                 &p,
                                 if paired {
@@ -1184,8 +1010,10 @@ impl QuickSettings {
                                     _ if paired => "Disconnected".into(),
                                     _ => "Ready to pair".into(),
                                 };
-                                group.children.push(self.label(&p, device.name, false));
-                                group.children.push(self.label(&p, detail, true));
+                                let mut info = self.stack(&p);
+                                info.layout.gap = 2.;
+                                info.children.push(self.label(&p, &device.name, false));
+                                info.children.push(self.label(&p, detail, true));
                                 let (operation, label) = if device.connected {
                                     (Disconnect, "Disconnect")
                                 } else if paired {
@@ -1194,19 +1022,26 @@ impl QuickSettings {
                                     (Pair, "Pair")
                                 };
                                 let mut actions = self.row(&p);
-                                actions.children.push(self.button(
-                                    &p,
-                                    label,
-                                    Target::Command(QuickSettingsCommand::BluetoothDevice {
-                                        path: device.path.clone(),
-                                        operation,
-                                    }),
-                                    true,
-                                ));
-                                if paired {
-                                    actions.children.push(self.button(
+                                actions.children.push(info);
+                                let mut button = self
+                                    .button(
                                         &p,
-                                        "Remove…",
+                                        label,
+                                        Target::Command(QuickSettingsCommand::BluetoothDevice {
+                                            path: device.path.clone(),
+                                            operation,
+                                        }),
+                                        true,
+                                    )
+                                    .class("device-action");
+                                button.layout.width = Length::Px(96.);
+                                button.semantics.name = Some(format!("{label} {}", device.name));
+                                actions.children.push(button);
+                                if paired {
+                                    actions.children.push(self.action_icon(
+                                        &p,
+                                        Icon::Clear,
+                                        &format!("Remove {}", device.name),
                                         Target::Confirm(QuickSettingsCommand::BluetoothDevice {
                                             path: device.path,
                                             operation: Remove,

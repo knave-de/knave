@@ -349,7 +349,7 @@ async fn recovery_notice(service: &Service, connection: &Connection) -> Result<(
         replaces: 0,
         app: "Knave".into(),
         app_id: "knave".into(),
-        icon: String::new(),
+        icon: "knave".into(),
         image: None,
         summary: "Knave started in recovery mode".into(),
         body: "Run knave config check, repair the configuration and run knave reload.".into(),

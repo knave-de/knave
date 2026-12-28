@@ -10,6 +10,8 @@ pub mod shortcut_assignment;
 
 pub mod wallpaper;
 
+mod dropdown;
+mod dropdown_icons;
 pub mod notifications;
 pub mod wallpaper_reload;
 

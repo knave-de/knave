@@ -980,6 +980,14 @@ impl Painter<'_> {
         }
     }
 
+    fn underline(&mut self, id: u64, x: f32, width: f32) {
+        self.scene.push(crate::UiNode::Panel {
+            id: crate::NodeId(id),
+            bounds: Rect::new(x, self.metrics.bar_h - 3.0, width, 2.0),
+            color: Color::ACCENT,
+        });
+    }
+
     fn notifications(&mut self, x: f32, snapshot: Option<&NotificationSnapshot>) {
         let bounds = Rect::new(x, self.metrics.island_y, BELL_WIDTH, self.metrics.island_h);
         self.scene
@@ -989,6 +997,9 @@ impl Painter<'_> {
         }
         self.island(4_001, x, BELL_WIDTH);
         append_bell(self.scene, x, self.metrics, snapshot);
+        if snapshot.is_some_and(|s| s.center_open) {
+            self.underline(40_016, x, BELL_WIDTH);
+        }
     }
 
     fn system(&mut self, x: f32, width: f32) {
@@ -1029,6 +1040,9 @@ impl Painter<'_> {
             cursor += item_width + SYSTEM_ITEM_GAP;
         }
         self.island(8_000, x, width);
+        if self.status.open {
+            self.underline(40_015, x, width);
+        }
     }
 
     fn standalone(&mut self, module: BarModule, x: f32, width: f32) {
@@ -1277,6 +1291,9 @@ fn node_class(node: &crate::UiNode) -> &'static str {
         crate::UiNode::Panel { id, .. } if id.0 == 7_000 => "statusbar__focus-island",
         crate::UiNode::Panel { id, .. } if id.0 == 8_000 => "statusbar__system-island",
         crate::UiNode::Panel { id, .. } if id.0 == 40_010 => "statusbar__unread-badge",
+        crate::UiNode::Panel { id, .. } if matches!(id.0, 40_016 | 40_015) => {
+            "statusbar__dropdown-line"
+        }
         crate::UiNode::Panel { .. } => "statusbar__applet-attention",
         crate::UiNode::Label { id, .. } => match id.0 {
             40_014 => "statusbar__clock",
@@ -1287,7 +1304,6 @@ fn node_class(node: &crate::UiNode) -> &'static str {
             40_024 => "statusbar__power-label",
             40_030..=40_033 => "statusbar__system-item",
             8 => "statusbar__focused-title",
-            40_011 => "statusbar__unread-count",
             40_012 => "statusbar__dnd-marker",
             40_013 => "statusbar__notification-state",
             10..=9_999 => "statusbar__workspace-label",
@@ -1344,6 +1360,15 @@ fn build_toolkit_root(
         };
         let mut element = element_at(element_id, widget, target.bounds, class, class);
         element.button_variant = variant;
+        match target.action {
+            crate::UiAction::ToggleNotifications => {
+                element.semantics.name = Some("Notifications".into())
+            }
+            crate::UiAction::ToggleQuickSettings => {
+                element.semantics.name = Some("Quick settings".into())
+            }
+            _ => {}
+        }
         if let crate::UiAction::FocusWorkspace(workspace_id) = target.action {
             let number = desktop
                 .and_then(|snapshot| {
@@ -1485,22 +1510,10 @@ fn append_bell(
         .filter(|s| s.owned)
         .map_or(0, NotificationSnapshot::unread);
     if count > 0 {
-        let text = if count > 99 {
-            "99+".to_owned()
-        } else {
-            count.to_string()
-        };
-        let w = if count > 99 { 16.0 } else { 14.0 };
         scene.push(crate::UiNode::Panel {
             id: crate::NodeId(40_010),
-            bounds: Rect::new(x + 14.0, metrics.island_y, w, 14.0),
+            bounds: Rect::new(x + 21.0, metrics.island_y, 5.0, 5.0),
             color: Color::ACCENT,
-        });
-        scene.push(crate::UiNode::Label {
-            id: crate::NodeId(40_011),
-            bounds: Rect::new(x + 14.0, metrics.island_y, w, 14.0),
-            color: Color::TEXT,
-            text,
         });
     }
     if snapshot.is_some_and(|s| s.dnd) {
@@ -2414,11 +2427,11 @@ mod tests {
             bar.set_theme(theme).unwrap();
             assert_eq!(fill(&bar, 1), Some(palette(theme, "--panel-surface")));
             assert_eq!(fill(&bar, 100_010), Some(palette(theme, "--accent")));
-            let badge = bar
-                .toolkit_scene
-                .computed_style(ElementId(100_011))
-                .unwrap();
-            assert_eq!(badge.style.text.color, palette(theme, "--on-accent"));
+            assert!(
+                bar.toolkit_scene
+                    .computed_style(ElementId(100_011))
+                    .is_none()
+            );
             for id in [1, 64_000, 64_999, 66_000, 68_000, 64_001] {
                 let style = bar.toolkit_scene.computed_style(ElementId(id)).unwrap();
                 assert!(style.outline.is_none_or(|outline| outline.width == 0.0));
@@ -2427,10 +2440,11 @@ mod tests {
     }
 
     #[test]
-    fn notification_count_and_dnd_state_remain_in_the_styled_scene() {
+    fn unread_dot_open_underline_and_dnd_state_remain_in_the_styled_scene() {
         let mut notifications = NotificationSnapshot {
             owned: true,
             dnd: true,
+            center_open: true,
             ..Default::default()
         };
         notifications
@@ -2448,8 +2462,11 @@ mod tests {
             Some(&notifications),
             &[],
         );
+        assert!(bar.scene.nodes().iter().any(
+            |node| matches!(node,UiNode::Panel{id,bounds,..} if id.0==40_016 && bounds.height==2.)
+        ));
         assert!(bar.scene.nodes().iter().any(|node| matches!(node,
-            UiNode::Label { id, text, .. } if id.0 == 40_011 && text == "1")));
+            UiNode::Panel { id, bounds, .. } if id.0 == 40_010 && bounds.width == 5.0)));
         assert!(bar.scene.nodes().iter().any(|node| matches!(node,
             UiNode::Label { id, text, .. } if id.0 == 40_012 && text == "z")));
         assert!(

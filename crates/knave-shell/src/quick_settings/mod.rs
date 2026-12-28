@@ -97,7 +97,7 @@ impl QuickSettings {
     pub fn with_theme(theme: Theme) -> Self {
         let mut scene = Scene::new(Element::new(0, Widget::Panel)).unwrap();
         scene
-            .set_theme_stylesheets(theme, knave_shell_ui::styles::STYLESHEET, "")
+            .set_theme_stylesheets(theme, knave_shell_ui::styles::DROPDOWNS, "")
             .expect("panel accessibility stylesheet is valid");
         Self {
             theme,
@@ -469,7 +469,7 @@ impl Application for QuickSettings {
         css: &str,
     ) -> Result<(), StylesheetError> {
         self.scene
-            .set_theme_policy_stylesheets(policy, knave_shell_ui::styles::STYLESHEET, css)?;
+            .set_theme_policy_stylesheets(policy, knave_shell_ui::styles::DROPDOWNS, css)?;
         let icon_color = view::text_color(policy, css)?;
         self.theme = policy.scheme;
         self.icon_color = icon_color;
@@ -493,7 +493,7 @@ impl Application for QuickSettings {
         self.scene = Scene::new(Element::new(0, Widget::Panel)).expect("valid empty scene");
         let _ = self.scene.set_theme_policy_stylesheets(
             policy,
-            knave_shell_ui::styles::STYLESHEET,
+            knave_shell_ui::styles::DROPDOWNS,
             &css,
         );
         self.dirty = true;
@@ -711,6 +711,7 @@ impl Application for QuickSettings {
                 self.scene.close_popup();
             }
             let tree = self.compose();
+            let panel_layout = tree.children[0].layout;
             if let Err(e) = self.scene.replace(tree) {
                 self.error = Some(e.to_string())
             }
@@ -718,6 +719,15 @@ impl Application for QuickSettings {
                 let _ = self.scene.open_popup(ElementId(CONFIRMATION));
             }
             self.scene.layout(size, text);
+            crate::dropdown::fit(
+                &mut self.scene,
+                PANEL,
+                panel_layout,
+                ElementId(20),
+                ElementId(21),
+                size,
+                text,
+            );
             if self.focus_password {
                 let _ = self.scene.set_focus(Some(WIFI_PASSWORD));
                 self.focus_password = false;

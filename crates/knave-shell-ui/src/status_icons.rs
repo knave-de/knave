@@ -114,6 +114,7 @@ symbol!(audio_unknown, "audio-unknown");
 /// Compact Quick Settings projection; `Copy` keeps bar rebuilds allocation-free.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct SystemStatus {
+    pub(super) open: bool,
     network: NetworkIcon,
     audio: AudioIcon,
     battery_percent: Option<u8>,
@@ -145,6 +146,7 @@ enum AudioIcon {
 impl From<&knave_desktop_api::quick_settings::QuickSettingsSnapshot> for SystemStatus {
     fn from(snapshot: &knave_desktop_api::quick_settings::QuickSettingsSnapshot) -> Self {
         Self {
+            open: snapshot.open,
             network: match &snapshot.network {
                 None => NetworkIcon::Unknown,
                 Some(n) if n.ethernet.is_some() => NetworkIcon::Ethernet,

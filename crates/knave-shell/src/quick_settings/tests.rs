@@ -126,33 +126,23 @@ fn all_pages_fit_narrow_and_short_outputs() {
 }
 
 #[test]
-fn active_tile_uses_primary_fill_and_on_primary_content() {
+fn active_radio_uses_accent_icon() {
     let mut app = app();
     app.state.bluetooth = Some(true);
-    app.dirty = true;
-    app.frame([1280.0, 800.0], &mut Metrics);
-
-    let accent = app.scene.theme_color("--primary").unwrap();
-    let foreground = app.scene.theme_color("--on-primary").unwrap();
-    let tile = app
-        .scene
-        .computed_style(ElementId(115))
-        .expect("Bluetooth tile style");
-    assert_eq!(
-        tile.style.background.as_ref().and_then(|paint| paint.fill),
-        Some(accent)
-    );
-    assert_eq!(
-        app.scene
-            .computed_style(ElementId(119))
-            .expect("Bluetooth description style")
-            .style
-            .text
-            .color,
-        foreground
-    );
-
-    let icon_bounds = app.scene.bounds(ElementId(116)).unwrap();
+    app.frame([1280., 800.], &mut Metrics);
+    let foreground = app.scene.theme_color("--primary").unwrap();
+    let id = app
+        .targets
+        .iter()
+        .find(|(_, t)| {
+            matches!(
+                t,
+                Target::Command(QuickSettingsCommand::SetBluetooth { .. })
+            )
+        })
+        .unwrap()
+        .0;
+    let icon_bounds = app.scene.bounds(ElementId(id.0 + 1)).unwrap();
     let icon = app
         .display
         .commands
@@ -467,11 +457,12 @@ fn trimmed_subtitles_keep_status_and_charge_policy_text() {
 }
 
 #[test]
-fn compact_root_keeps_device_controls_visible_and_tiles_side_by_side() {
+fn compact_root_keeps_device_controls_visible_and_rows_stacked() {
     let mut app = app();
     app.frame([1280.0, 800.0], &mut Metrics);
     let panel = app.scene.bounds(PANEL).unwrap();
-    assert_eq!(panel.width, 340.0);
+    assert_eq!(panel.width, 372.0);
+    assert!(panel.height <= 560.);
     let target = |predicate: fn(&Target) -> bool| {
         app.targets
             .iter()
@@ -481,8 +472,8 @@ fn compact_root_keeps_device_controls_visible_and_tiles_side_by_side() {
     };
     let network = target(|t| matches!(t, Target::Page(Page::Network)));
     let bluetooth = target(|t| matches!(t, Target::Page(Page::Bluetooth)));
-    assert_eq!(network.y, bluetooth.y);
-    assert!(network.x + network.width <= bluetooth.x);
+    assert_eq!(network.x, bluetooth.x);
+    assert!(network.y + network.height <= bluetooth.y);
     assert!(app.scene.bounds(ElementId(PROFILE)).unwrap().y < network.y);
     for rect in [
         app.scene.bounds(ElementId(OUTPUT)).unwrap(),
@@ -552,13 +543,18 @@ fn row_icons_are_vertically_centered() {
     let network = *app
         .targets
         .iter()
-        .find(|(_, t)| matches!(t, Target::Page(Page::Network)))
+        .find(|(_, t)| matches!(t, Target::Command(QuickSettingsCommand::SetWifi { .. })))
         .unwrap()
         .0;
     let bluetooth = *app
         .targets
         .iter()
-        .find(|(_, t)| matches!(t, Target::Page(Page::Bluetooth)))
+        .find(|(_, t)| {
+            matches!(
+                t,
+                Target::Command(QuickSettingsCommand::SetBluetooth { .. })
+            )
+        })
         .unwrap()
         .0;
     for owner in [ElementId(POWER), network, bluetooth] {
@@ -684,7 +680,11 @@ fn custom_limit_summary_and_support_do_not_follow_upower_preset_toggle() {
         .unwrap()
         .enabled = false;
     let main = app.frame([1280.0, 800.0], &mut Metrics).clone();
-    assert!(main.commands.iter().any(|c|matches!(c,knave_ui::DisplayCommand::Text{text,..} if text.contains("Charge limit · 95%"))));
+    assert!(
+        main.commands
+            .iter()
+            .any(|c| matches!(c,knave_ui::DisplayCommand::Text{text,..} if text=="95%"))
+    );
 
     app.page = Page::Battery;
     app.state.battery.as_mut().unwrap().driver_limit = None;

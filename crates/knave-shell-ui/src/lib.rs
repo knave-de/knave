@@ -1,5 +1,6 @@
 //! Desktop presentation owned by Knave Shell.
 mod brand;
+pub use brand::image_for as brand_image;
 pub mod status_bar;
 pub mod status_icons;
 pub mod styles;
