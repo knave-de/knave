@@ -73,9 +73,11 @@ forwarding loops with daemons such as Fcitx5 or IBus.
 
 ## Dialogs, cross-client parents, activation, and icons
 
-- **`xdg-dialog-v1`**: Toplevels marked `Dialog` or `Modal` float and center
-  over their parent (or output) instead of tiling; destroying the dialog object
-  restores normal tiling eligibility.
+- **`xdg-dialog-v1`**: Toplevels marked `Modal` float and center over their
+  parent (or output) instead of tiling; calling `unset_modal` or destroying the
+  dialog object restores tiling eligibility unless a parent or fixed size
+  requires floating. Parentless non-modal `Dialog` hints remain tiled because
+  GTK 4 attaches `xdg_dialog_v1` to ordinary windows.
 - **`xdg-foreign` v2 (`zxdg_exporter_v2` / `zxdg_importer_v2`)**: Imported
   parents feed the existing `parent_changed` / `refresh_window_hints` path so
   portal dialogs (such as `knave-files` FileChooser) attach to their caller.

@@ -17,7 +17,7 @@ pub(crate) fn init(display: &DisplayHandle) -> XdgDialogState {
     XdgDialogState::new::<Villain>(display)
 }
 
-pub(crate) fn is_dialog(toplevel: &ToplevelSurface) -> bool {
+pub(crate) fn is_modal(toplevel: &ToplevelSurface) -> bool {
     let hint = with_states(toplevel.wl_surface(), |states| {
         states
             .data_map
@@ -25,7 +25,10 @@ pub(crate) fn is_dialog(toplevel: &ToplevelSurface) -> bool {
             .and_then(|data| data.lock().ok().map(|role| role.dialog_hint))
             .unwrap_or_default()
     });
-    matches!(hint, ToplevelDialogHint::Dialog | ToplevelDialogHint::Modal)
+    // GTK 4 attaches xdg_dialog_v1 (hint = Dialog) even to parentless normal
+    // windows, so only Modal auto-floats here; parented dialogs float via
+    // `parent.is_some()` in `refresh_window_hints`.
+    matches!(hint, ToplevelDialogHint::Modal)
 }
 
 impl XdgDialogHandler for Villain {
