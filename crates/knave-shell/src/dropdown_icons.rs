@@ -10,6 +10,7 @@ pub(crate) enum Icon {
     Bell,
     ChevronDown,
     ChevronRight,
+    Send,
     Previous,
     Next,
     Pause,
@@ -95,6 +96,10 @@ fn raster_icon(icon: Icon, color: Color, battery_percent: Option<u8>, charging: 
         }
         Icon::ChevronDown => add_path(&[[6., 9.], [12., 15.], [18., 9.]]),
         Icon::ChevronRight => add_path(&[[9., 6.], [15., 12.], [9., 18.]]),
+        Icon::Send => {
+            add_path(&[[21., 3.], [14., 21.], [11., 13.], [3., 10.], [21., 3.]]);
+            segments.push(([21., 3.], [11., 13.]));
+        }
         Icon::Play => add_path(&[[6., 4.], [19., 12.], [6., 20.], [6., 4.]]),
         Icon::Pause => {
             for x in [8., 16.] {

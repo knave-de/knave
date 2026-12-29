@@ -19,7 +19,11 @@ pub(super) fn reply_input_id(id: u64) -> u64 {
     card_id(id) + 33
 }
 pub(super) fn reply_send_id(id: u64) -> u64 {
-    card_id(id) + 34
+    // Keep `+6` for the button image clear of `link_id` slots (`+36..+44`).
+    card_id(id) + 50
+}
+pub(super) fn reply_send_icon_id(id: u64) -> u64 {
+    reply_send_id(id) + 6
 }
 pub(super) fn link_row_id(id: u64) -> u64 {
     card_id(id) + 35
@@ -815,14 +819,16 @@ impl Notifications {
                 input = input.class("notification-reply-input");
                 input.semantics.name = Some(placeholder);
                 row.children.push(input);
-                let mut send = p
-                    .button(reply_send_id(n.id), "Send")
-                    .class("notification-reply-send");
-                send.layout.width = Length::Px(68.0);
-                send.layout.height = Length::Px(32.0);
-                send.layout.padding_edges = Some(Insets::symmetric(4.0, 10.0));
+                let icon_color = if has_text {
+                    self.scene.theme_color("--primary").unwrap_or(Color::ACCENT)
+                } else {
+                    self.scene
+                        .theme_color("--text-secondary")
+                        .unwrap_or(Color::TEXT)
+                };
+                let mut send =
+                    p.icon_button(reply_send_id(n.id), Icon::Send, "Send reply", icon_color);
                 send.enabled = has_text;
-                send.semantics.name = Some("Send reply".into());
                 self.targets.insert(send.id, Target::ReplySend(n.id));
                 row.children.push(send);
                 card.children.push(row);

@@ -421,13 +421,33 @@ impl Notifications {
         let Some(notif_id) = self.reply_id_for_element(element) else {
             return;
         };
+        let had_text = self
+            .reply_drafts
+            .get(&notif_id)
+            .is_some_and(|edit| !edit.text().trim().is_empty());
         if let Some(Widget::TextInput(edit)) = self.scene.widget(element) {
             self.reply_drafts.insert(notif_id, edit.clone());
         }
-        let _ = self.scene.set_enabled(
-            ElementId(view::reply_send_id(notif_id)),
-            !text.trim().is_empty(),
-        );
+        let has_text = !text.trim().is_empty();
+        let _ = self
+            .scene
+            .set_enabled(ElementId(view::reply_send_id(notif_id)), has_text);
+        if had_text != has_text {
+            let color = if has_text {
+                self.scene.theme_color("--primary").unwrap_or(Color::ACCENT)
+            } else {
+                self.scene
+                    .theme_color("--text-secondary")
+                    .unwrap_or(Color::TEXT)
+            };
+            let _ = self.scene.set_widget(
+                ElementId(view::reply_send_icon_id(notif_id)),
+                Widget::Image(
+                    crate::dropdown_icons::icon_image(crate::dropdown_icons::Icon::Send, color),
+                    Default::default(),
+                ),
+            );
+        }
     }
     fn submit_reply(&mut self, id: u64, raw: &str) {
         let text = raw.trim();

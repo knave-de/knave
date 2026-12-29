@@ -776,10 +776,18 @@ fn inline_reply_renders_in_cards_and_manages_banner_keyboard_mode() {
             .bounds(ElementId(view::reply_input_id(1)))
             .is_some()
     );
+    let send_bounds = app.scene.bounds(ElementId(view::reply_send_id(1))).unwrap();
+    assert_eq!([send_bounds.width, send_bounds.height], [30.0, 30.0]);
+    assert_eq!(
+        app.scene.widget(ElementId(view::reply_send_id(1))),
+        Some(&Widget::Button(String::new()))
+    );
     assert!(
-        app.scene
-            .bounds(ElementId(view::reply_send_id(1)))
-            .is_some()
+        matches!(
+            app.scene.widget(ElementId(view::reply_send_icon_id(1))),
+            Some(Widget::Image(..))
+        ),
+        "inline reply send button should render Icon::Send"
     );
 
     // Clicking the reply field requests keyboard focus and expands the input region.
@@ -845,4 +853,31 @@ fn safe_markup_renders_paragraph_and_links_while_blocking_unsafe_html() {
         })
     );
     assert!(app.scene.widget(ElementId(view::link_id(1, 1))).is_none());
+}
+
+#[test]
+fn inline_reply_with_max_links_keeps_element_ids_distinct() {
+    let mut app = app(1);
+    app.state.notifications[0].actions = vec![NotificationAction {
+        key: INLINE_REPLY_KEY.into(),
+        label: "Reply…".into(),
+    }];
+    app.state.notifications[0].body = (0..8)
+        .map(|i| format!("<a href=\"https://example.com/{i}\">Link {i}</a>"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    app.dirty = true;
+    app.frame([400.0, 800.0], &mut Metrics);
+
+    assert!(app.error.is_none(), "{:?}", app.error);
+    for i in 0..8 {
+        assert!(matches!(
+            app.scene.widget(ElementId(view::link_id(1, i))),
+            Some(Widget::Link { .. })
+        ));
+    }
+    assert!(matches!(
+        app.scene.widget(ElementId(view::reply_send_icon_id(1))),
+        Some(Widget::Image(..))
+    ));
 }
