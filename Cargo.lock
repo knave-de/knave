@@ -1378,6 +1378,7 @@ dependencies = [
  "knave-apps",
  "knave-config",
  "knave-desktop-api",
+ "knave-ui",
  "libc",
  "notify",
  "percent-encoding",

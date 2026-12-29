@@ -27,14 +27,21 @@ async fn listen(connection: Connection) -> Result<(), Box<dyn std::error::Error 
     std::fs::create_dir_all(parent)?;
     let wake = Arc::new(Notify::new());
     let target = Arc::new(RwLock::new(path.clone()));
+    let theme_path = Arc::new(RwLock::new(None::<PathBuf>));
     let mut watcher = notify::recommended_watcher({
+        let theme_path = theme_path.clone();
         let path = path.clone();
         let target = target.clone();
         let wake = wake.clone();
         move |event: notify::Result<Event>| match event {
             Ok(e)
                 if e.need_rescan()
-                    || relevant(&e, &path, &target.read().unwrap_or_else(|e| e.into_inner())) =>
+                    || relevant(&e, &path, &target.read().unwrap_or_else(|e| e.into_inner()))
+                    || theme_path
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                        .is_some_and(|css| relevant(&e, css, css)) =>
             {
                 wake.notify_one()
             }
@@ -45,6 +52,8 @@ async fn listen(connection: Connection) -> Result<(), Box<dyn std::error::Error 
     watcher.watch(parent, RecursiveMode::NonRecursive)?;
     let mut extra: Option<PathBuf> = None;
     let mut initial = true;
+    let mut theme_dir: Option<PathBuf> = None;
+    let mut exporter = super::theme::Exporter::default();
     loop {
         let resolved = path.canonicalize().unwrap_or_else(|_| path.clone());
         let next = resolved
@@ -94,6 +103,35 @@ async fn listen(connection: Connection) -> Result<(), Box<dyn std::error::Error 
                 Ok(Ok(_))
             ) {
                 eprintln!("knave-session: could not display reload failure");
+            }
+        } else if let Ok(doc) = ConfigDocument::at_default_path() {
+            let appearance = &doc.config().appearance;
+            match super::theme::source(appearance) {
+                Ok(css) => {
+                    let dir = css.parent().expect("named theme CSS has a parent");
+                    if theme_dir.as_deref() != Some(dir) {
+                        if let Some(old) = theme_dir.take()
+                            && old != parent
+                            && Some(&old) != extra.as_ref()
+                            && let Err(e) = watcher.unwatch(&old)
+                        {
+                            eprintln!("knave-session: release theme watch: {e}");
+                        }
+                        match std::fs::create_dir_all(dir).and_then(|_| {
+                            watcher
+                                .watch(dir, RecursiveMode::NonRecursive)
+                                .map_err(std::io::Error::other)
+                        }) {
+                            Ok(()) => theme_dir = Some(dir.to_owned()),
+                            Err(e) => eprintln!("knave-session: watch theme: {e}"),
+                        }
+                    }
+                    *theme_path.write().unwrap_or_else(|e| e.into_inner()) = Some(css.clone());
+                    if let Err(e) = exporter.refresh(appearance, &css) {
+                        eprintln!("knave-session: theme export failed: {e}");
+                    }
+                }
+                Err(e) => eprintln!("knave-session: resolve theme path: {e}"),
             }
         }
         initial = false;
