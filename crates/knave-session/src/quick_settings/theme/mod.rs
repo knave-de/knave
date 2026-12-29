@@ -227,6 +227,7 @@ fn write(root: &Path, p: &Palette) -> Result<(), Error> {
         ("themes/Knave/gtk-4.0/gtk.css", gtk::render(p, 4)),
         ("qt5ct/colors/Knave.conf", qt::render(p, 5)),
         ("qt6ct/colors/Knave.conf", qt::render(p, 6)),
+        ("knave/generated/Knave.qss", qt::widgets(p)),
         ("color-schemes/Knave.colors", qt::kde(p)),
         ("knave/generated/qtquickcontrols2.conf", qt::quick(p)),
     ] {
@@ -302,6 +303,13 @@ mod tests {
                         ..Default::default()
                     };
                     let p = resolve(&a, "").unwrap();
+                    assert!(!qt::widgets(&p).contains('@'));
+                    for major in [3, 4] {
+                        let css = gtk::render(&p, major);
+                        assert!(css.contains("border-bottom: 2px solid transparent;"));
+                        assert!(css.contains("label {\n  color: inherit;"));
+                        assert_eq!(css.contains("popover > contents"), major == 4);
+                    }
                     assert_eq!(p["selection-background"], p["accent"]);
                     assert_eq!(p["selection-foreground"], p["on-accent"]);
                     write(tempfile::tempdir().unwrap().path(), &p).unwrap();
