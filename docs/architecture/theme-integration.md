@@ -41,8 +41,7 @@ external controls even if the light/dark preference stays constant.
    threads, descriptors and processes against the unmodified build. Capture
    nested screenshots and an MP4 with the coordinated workspace binaries.
 
-Publish the tested UI package first, then update dependent lockfiles together.
-Until release use a local Cargo patch for coordinated builds. No configuration
+Use the published Knave UI 0.0.8 packages with the workspace lockfile. No configuration
 schema change is required. Roll back consumers before the UI dependency and
 restore the previous toolkit choice. Remove only unchanged generated files.
 
@@ -56,6 +55,7 @@ is separate and selecting a profile does not change other desktop settings.
 | --- | --- | --- |
 | GTK 3 and 4 | `themes/Knave/gtk-{3,4}.0/gtk.css` | Select the Knave GTK theme in the toolkit settings. |
 | Qt Widgets | `qt5ct/colors/Knave.conf`, `qt6ct/colors/Knave.conf` | Choose the matching palette in qt5ct or qt6ct when using its platform plugin. |
+| Qt Widgets styling | `knave/generated/Knave.qss` | With the palette selected, pass `-stylesheet /absolute/path/to/Knave.qss` to an application supporting Qt Widgets stylesheets. |
 | KDE | `color-schemes/Knave.colors` | Select Knave in a KColorScheme consumer. |
 | Qt Quick Controls | `knave/generated/qtquickcontrols2.conf` | Set `QT_QUICK_CONTROLS_CONF` to the absolute file path before starting the app. |
 
@@ -64,22 +64,6 @@ file. Libadwaita receives appearance preferences through the portal. The
 session leaves modified outputs in place. To resume generation for one file,
 move the edited file aside and restart the session.
 
-## Coordinated development build
-
-With sibling checkouts of Knave UI, Files and Settings, create an external
-Cargo config containing the following entries. Substitute the absolute
-checkout directory for `/work`.
-
-```toml
-[patch.crates-io]
-knave-ui = { path = "/work/knave-ui/crates/knave-ui" }
-knave-renderer = { path = "/work/knave-ui/crates/knave-renderer" }
-knave-app = { path = "/work/knave-ui/crates/knave-app" }
-```
-
-Use `cargo build --config /work/coordinated.toml` and
-`cargo test --config /work/coordinated.toml` in the dependent checkouts.
-Local patches remove registry checksums from the working lockfiles. Restore
-the registry resolution with `cargo metadata --format-version 1` before
-committing. Files and Settings need the new UI sidebar constructors before
-they can build with a registry-only lockfile.
+The optional stylesheet targets Qt Widgets, including default push buttons and
+buttons with the dynamic property `destructive=true`. Applications supply those
+roles. The exporter does not infer them from translated button labels.

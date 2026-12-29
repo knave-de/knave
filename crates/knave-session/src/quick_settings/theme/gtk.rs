@@ -188,7 +188,7 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
     rule(
         &mut out,
         "label",
-        &["color: @knave_text;", "caret-color: @knave_accent;"],
+        &["color: inherit;", "caret-color: @knave_accent;"],
     );
     rule(
         &mut out,
@@ -315,12 +315,32 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
     );
     rule(
         &mut out,
-        "button.flat,\nbutton.ghost,\ntoolbar button,\nheaderbar button,\nactionbar button,\nsearchbar button",
+        "button.flat,\nbutton.ghost",
         &[
             "color: @knave_text_secondary;",
             "background-color: transparent;",
             "border-color: transparent;",
             "box-shadow: none;",
+        ],
+    );
+    rule(
+        &mut out,
+        "headerbar button, headerbar button.flat, toolbar button, toolbar button.flat, actionbar button, searchbar button",
+        &[
+            "background-color: @knave_surface;",
+            "border: 1px solid @knave_border_strong;",
+            "box-shadow: 0 1px 2px alpha(black, 0.15);",
+            "padding: 3px 8px;",
+            "margin: 4px 2px;",
+            "color: @knave_text;",
+        ],
+    );
+    rule(
+        &mut out,
+        "headerbar button:checked, toolbar button:checked",
+        &[
+            "background-color: @knave_surface_selected;",
+            "border-color: @knave_accent;",
         ],
     );
     rule(
@@ -453,14 +473,24 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
         "entry:disabled,\nspinbutton:disabled,\ntextview:disabled,\ntextview text:disabled",
         &[
             "color: @knave_text_disabled;",
-            "background-color: @knave_surface_disabled;",
+            "background-color: @knave_control_muted;",
             "border-color: @knave_border;",
         ],
     );
     rule(
         &mut out,
+        "button:disabled, button:disabled label, entry:disabled, entry:disabled text, entry:disabled placeholder",
+        &["opacity: 1;"],
+    );
+    rule(
+        &mut out,
         "placeholder,\nentry placeholder,\nentry > text > placeholder",
         &["color: @knave_text_placeholder;"],
+    );
+    rule(
+        &mut out,
+        "entry:disabled placeholder, entry:disabled > text > placeholder",
+        &["color: @knave_text_disabled;"],
     );
     rule(
         &mut out,
@@ -528,6 +558,46 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
             "border-color: @knave_accent;",
         ],
     );
+    // Named themes replace the toolkit defaults, including indicator artwork.
+    rule(
+        &mut out,
+        "check:checked",
+        &[r#"-gtk-icon-source: -gtk-icontheme("object-select-symbolic");"#],
+    );
+    rule(
+        &mut out,
+        "radio:checked",
+        &[
+            "-gtk-icon-source: none;",
+            "box-shadow: inset 0 0 0 4px @knave_accent;",
+            "background-color: @knave_on_accent;",
+        ],
+    );
+    rule(
+        &mut out,
+        "check:indeterminate, radio:indeterminate",
+        &[
+            r#"-gtk-icon-source: -gtk-icontheme("list-remove-symbolic");"#,
+            "color: @knave_text;",
+        ],
+    );
+    rule(&mut out, "check, radio", &["margin: 0 5px;"]);
+    rule(
+        &mut out,
+        "modelbutton accelerator, menuitem accelerator",
+        &["margin: 0 8px;", "color: @knave_text_secondary;"],
+    );
+    rule(
+        &mut out,
+        "combobox arrow, dropdown arrow, menubutton arrow.down",
+        &[
+            r#"-gtk-icon-source: -gtk-icontheme("pan-down-symbolic");"#,
+            "min-width: 16px;",
+            "min-height: 16px;",
+            "margin: 0 4px;",
+        ],
+    );
+    rule(&mut out, "entry", &["padding: 0 8px;", "min-height: 30px;"]);
     rule(
         &mut out,
         "checkbutton check:disabled,\ncheckbutton radio:disabled,\ncheck:disabled,\nradio:disabled",
@@ -564,7 +634,7 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
         &mut out,
         "switch slider",
         &[
-            "background-color: @knave_surface_raised;",
+            "background-color: @knave_text_secondary;",
             "background-image: none;",
             "border: 1px solid @knave_border;",
             "border-radius: 100%;",
@@ -576,7 +646,7 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
     rule(
         &mut out,
         "switch:checked slider",
-        &["background-color: @knave_surface_raised;"],
+        &["background-color: @knave_on_accent;"],
     );
     rule(
         &mut out,
@@ -599,7 +669,43 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
     rule(
         &mut out,
         "scale",
-        &["color: @knave_accent;", "background-color: transparent;"],
+        &[
+            "padding: 10px;",
+            "color: @knave_accent;",
+            "background-color: transparent;",
+        ],
+    );
+    rule(
+        &mut out,
+        "scale.horizontal marks indicator",
+        &[
+            "min-height: 10px;",
+            "min-width: 1px;",
+            "background-color: @knave_border_strong;",
+        ],
+    );
+    rule(
+        &mut out,
+        "scale.vertical marks indicator",
+        &[
+            "min-width: 10px;",
+            "min-height: 1px;",
+            "background-color: @knave_border_strong;",
+        ],
+    );
+    rule(
+        &mut out,
+        "expander > title > arrow, expander > title > expander",
+        &[
+            r#"-gtk-icon-source: -gtk-icontheme("pan-end-symbolic");"#,
+            "min-height: 16px;",
+            "min-width: 16px;",
+        ],
+    );
+    rule(
+        &mut out,
+        "expander > title > arrow:checked, expander > title > expander:checked",
+        &[r#"-gtk-icon-source: -gtk-icontheme("pan-down-symbolic");"#],
     );
     rule(
         &mut out,
@@ -622,6 +728,8 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
         &mut out,
         "scale slider",
         &[
+            // Center the 20px thumb over the 4px track in either orientation.
+            "margin: -8px;",
             "background-color: @knave_surface_raised;",
             "background-image: none;",
             "border: 2px solid @knave_accent;",
@@ -674,7 +782,13 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
     rule(
         &mut out,
         "progressbar progress",
-        &["background-color: @knave_accent;", "border-radius: 3px;"],
+        &[
+            "background: @knave_accent;",
+            "border: none;",
+            "box-shadow: none;",
+            "border-radius: 3px;",
+            "min-height: 6px;",
+        ],
     );
     rule(
         &mut out,
@@ -909,13 +1023,22 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
         &[
             "background-color: @knave_canvas;",
             "color: @knave_text;",
+            "border: 1px solid @knave_border_strong;",
+        ],
+    );
+    rule(
+        &mut out,
+        "notebook > header",
+        &[
+            "background: @knave_surface_raised;",
             "border: none;",
+            "box-shadow: none;",
         ],
     );
     rule(
         &mut out,
         "notebook > stack",
-        &["background-color: @knave_surface_raised;"],
+        &["background-color: @knave_canvas;"],
     );
     rule(
         &mut out,
@@ -924,7 +1047,7 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
             "color: @knave_text_secondary;",
             "background-color: @knave_nav_surface;",
             "border: 1px solid @knave_edge_control;",
-            "border-bottom: 1px solid @knave_border;",
+            "border-bottom: 2px solid transparent;",
             "border-radius: 3px 3px 0 0;",
             "padding: 6px 12px;",
             "box-shadow: none;",
@@ -942,20 +1065,26 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
         &mut out,
         "notebook tab:checked",
         &[
-            "color: @knave_text_selected;",
-            "background-color: @knave_surface_selected;",
+            "color: @knave_accent;",
+            "background-color: @knave_canvas;",
             "border-bottom-color: @knave_accent;",
+            "box-shadow: inset 0 -1px @knave_accent;",
         ],
     );
 
     rule(
         &mut out,
-        "menu,\nmenu.background,\npopover,\npopover.background,\npopover > contents,\n.context-menu",
+        if gtk4 {
+            "popover > contents"
+        } else {
+            "menu, menu.background, popover, popover.background, .context-menu"
+        },
         &[
             "background-color: @knave_surface_menu;",
             "color: @knave_text;",
             "border: 1px solid @knave_border_strong;",
-            "border-radius: 8px;",
+            "border-radius: 6px;",
+            "padding: 4px;",
             "box-shadow: none;",
         ],
     );
@@ -967,7 +1096,8 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
             "background-color: transparent;",
             "border: none;",
             "border-radius: 3px;",
-            "padding: 6px 10px;",
+            "padding: 2px 8px;",
+            "min-height: 24px;",
             "box-shadow: none;",
             "outline-width: 0;",
         ],
@@ -1014,9 +1144,9 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
 
     rule(
         &mut out,
-        "headerbar,\n.titlebar,\ntoolbar,\nactionbar,\nsearchbar",
+        "headerbar, .titlebar, toolbar, actionbar, searchbar, searchbar > revealer > box, searchbar > box",
         &[
-            "background-color: @knave_surface_raised;",
+            "background: @knave_surface_raised;",
             "color: @knave_text;",
             "border-color: @knave_border;",
             "box-shadow: none;",
@@ -1047,10 +1177,34 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
     );
     rule(
         &mut out,
-        "headerbar button.titlebutton",
-        &["min-width: 24px;", "min-height: 24px;", "padding: 0;"],
+        "headerbar button.titlebutton, headerbar windowcontrols button",
+        &[
+            "min-width: 24px;",
+            "min-height: 28px;",
+            "padding: 0;",
+            "margin: 7px -2px;",
+            "background: transparent;",
+            "border-color: transparent;",
+            "box-shadow: none;",
+            "border-radius: 5px;",
+        ],
     );
 
+    rule(
+        &mut out,
+        "headerbar button.titlebutton:hover, headerbar windowcontrols button:hover",
+        &["background-color: @knave_surface_hover;"],
+    );
+    rule(
+        &mut out,
+        "headerbar button.titlebutton:active, headerbar windowcontrols button:active",
+        &["background-color: @knave_surface_pressed;"],
+    );
+    rule(
+        &mut out,
+        "windowcontrols button image, headerbar button.titlebutton image",
+        &["background: none;", "box-shadow: none;", "padding: 0;"],
+    );
     rule(
         &mut out,
         "dialog,\nmessagedialog,\nwindow.dialog,\nwindow.messagedialog",
@@ -1128,6 +1282,26 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
         &["border: 1px solid @knave_border;", "border-radius: 3px;"],
     );
 
+    if gtk4 {
+        rule(
+            &mut out,
+            "popover, popover.background",
+            &[
+                "background: transparent;",
+                "border: none;",
+                "box-shadow: none;",
+                "padding: 0;",
+            ],
+        );
+        rule(
+            &mut out,
+            "popover arrow",
+            &[
+                "background: @knave_surface_menu;",
+                "border-color: @knave_border_strong;",
+            ],
+        );
+    }
     out
 }
 
@@ -1261,6 +1435,22 @@ mod tests {
                 })
                 .expect("sidebar focus rule");
             assert!(focus_rule.contains("border-color: @knave_text_secondary;"));
+        }
+    }
+
+    #[test]
+    fn standalone_themes_supply_indicator_icons_and_geometry() {
+        for major in [3, 4] {
+            let css = render(&palette(), major);
+            for expected in [
+                "object-select-symbolic",
+                "pan-down-symbolic",
+                "radio:checked {\n  -gtk-icon-source: none;",
+                "scale slider {\n  margin: -8px;",
+                "modelbutton accelerator",
+            ] {
+                assert!(css.contains(expected), "GTK {major}: missing {expected}");
+            }
         }
     }
 

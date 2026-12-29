@@ -1,5 +1,14 @@
 use std::{collections::BTreeMap, fmt::Write};
 
+/// Optional Qt Widgets geometry. A QPalette alone cannot style Fusion subcontrols.
+pub(super) fn widgets(p: &BTreeMap<String, String>) -> String {
+    let mut sheet = include_str!("widgets.qss").to_owned();
+    for key in super::PALETTE_KEYS {
+        sheet = sheet.replace(&format!("@{key};"), &format!("{};", p[*key]));
+    }
+    sheet
+}
+
 const WHITE: Rgb = Rgb(255, 255, 255);
 const BLACK: Rgb = Rgb(0, 0, 0);
 
