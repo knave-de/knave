@@ -575,29 +575,103 @@ fn xdg_dialog_foreign_and_activation_manage_windows_correctly() {
         top_a.set_app_id("app-a".into());
         surf_a.commit();
 
-        // Second toplevel on client A marked as a dialog via xdg-dialog-v1.
+        // Second toplevel on client A with xdg-dialog-v1 but no parent or modal hint
+        // (matching what GTK 4 sends for normal windows) must stay tiled.
         let dlg_surf = comp_a.create_surface(&qh_a, ());
         let dlg_xdg = wm_a.get_xdg_surface(&dlg_surf, &qh_a, ());
         let dlg_top = dlg_xdg.get_toplevel(&qh_a, ());
         dlg_top.set_app_id("app-dialog".into());
         let dlg = dialog_mgr_a.get_xdg_dialog(&dlg_top, &qh_a, ());
-        dlg.set_modal();
         dlg_surf.commit();
         queue_a.roundtrip(&mut a).unwrap();
 
         inspect(&sender, |state| {
             let windows = state.window_info();
             let dialog = windows.iter().find(|w| w.app_id == "app-dialog").unwrap();
+            assert!(
+                !dialog.floating,
+                "parentless non-modal xdg-dialog-v1 must stay tiled"
+            );
+        });
+
+        dlg.unset_modal();
+        queue_a.roundtrip(&mut a).unwrap();
+        inspect(&sender, |state| {
+            let windows = state.window_info();
+            let dialog = windows.iter().find(|w| w.app_id == "app-dialog").unwrap();
+            assert!(
+                !dialog.floating,
+                "parentless unset_modal xdg-dialog-v1 must stay tiled"
+            );
+        });
+
+        // Setting modal floats the dialog; unset_modal returns it to tiled.
+        dlg.set_modal();
+        queue_a.roundtrip(&mut a).unwrap();
+        inspect(&sender, |state| {
+            let windows = state.window_info();
+            let dialog = windows.iter().find(|w| w.app_id == "app-dialog").unwrap();
             assert!(dialog.floating, "xdg-dialog-v1 modal must float");
         });
 
-        // Destroying xdg_dialog_v1 clears the dialog hint and returns to tiled.
+        dlg.unset_modal();
+        queue_a.roundtrip(&mut a).unwrap();
+        inspect(&sender, |state| {
+            let windows = state.window_info();
+            let dialog = windows.iter().find(|w| w.app_id == "app-dialog").unwrap();
+            assert!(
+                !dialog.floating,
+                "unset_modal on parentless xdg-dialog-v1 should unfloat"
+            );
+        });
+
+        // Re-enabling modal floats again; destroying xdg_dialog_v1 returns to tiled.
+        dlg.set_modal();
+        queue_a.roundtrip(&mut a).unwrap();
+        inspect(&sender, |state| {
+            let windows = state.window_info();
+            let dialog = windows.iter().find(|w| w.app_id == "app-dialog").unwrap();
+            assert!(dialog.floating, "xdg-dialog-v1 modal must float again");
+        });
+
         dlg.destroy();
         queue_a.roundtrip(&mut a).unwrap();
         inspect(&sender, |state| {
             let windows = state.window_info();
             let dialog = windows.iter().find(|w| w.app_id == "app-dialog").unwrap();
             assert!(!dialog.floating, "destroying xdg-dialog-v1 should unfloat");
+        });
+
+        // Parented non-modal xdg-dialog-v1 still floats via parent.is_some().
+        let parented_surf = comp_a.create_surface(&qh_a, ());
+        let parented_xdg = wm_a.get_xdg_surface(&parented_surf, &qh_a, ());
+        let parented_top = parented_xdg.get_toplevel(&qh_a, ());
+        parented_top.set_app_id("app-parented-dialog".into());
+        parented_top.set_parent(Some(&top_a));
+        let parented_dlg = dialog_mgr_a.get_xdg_dialog(&parented_top, &qh_a, ());
+        parented_dlg.unset_modal();
+        parented_surf.commit();
+        queue_a.roundtrip(&mut a).unwrap();
+        inspect(&sender, |state| {
+            let windows = state.window_info();
+            let dialog = windows
+                .iter()
+                .find(|w| w.app_id == "app-parented-dialog")
+                .unwrap();
+            assert!(dialog.floating, "parented non-modal dialog must float");
+        });
+        parented_dlg.destroy();
+        queue_a.roundtrip(&mut a).unwrap();
+        inspect(&sender, |state| {
+            let windows = state.window_info();
+            let dialog = windows
+                .iter()
+                .find(|w| w.app_id == "app-parented-dialog")
+                .unwrap();
+            assert!(
+                dialog.floating,
+                "parented dialog must stay floating after destroying xdg-dialog-v1"
+            );
         });
 
         // xdg-foreign v2: export A, import in B, attach B's child to A.
