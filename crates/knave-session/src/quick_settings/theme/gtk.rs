@@ -1101,10 +1101,10 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
         &mut out,
         "headerbar button.titlebutton, headerbar windowcontrols button",
         &[
-            "min-width: 28px;",
+            "min-width: 24px;",
             "min-height: 28px;",
             "padding: 0;",
-            "margin: 7px 2px;",
+            "margin: 7px -2px;",
             "background: transparent;",
             "border-color: transparent;",
             "box-shadow: none;",
