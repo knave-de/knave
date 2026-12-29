@@ -137,6 +137,10 @@ impl OutputManagementState {
         self.adaptive_sync_overrides.clear();
     }
 
+    pub(crate) fn forget_output(&mut self, output_name: &str) {
+        self.adaptive_sync_overrides.remove(output_name);
+    }
+
     pub(crate) fn adaptive_sync_override(&self, output_name: &str) -> Option<bool> {
         self.adaptive_sync_overrides.get(output_name).copied()
     }

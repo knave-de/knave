@@ -239,6 +239,15 @@ impl Dispatch<Control, ControlData> for Villain {
     }
 }
 
+/// The CRTC behind an output is gone, and its ramp with it.
+pub(crate) fn output_lost(state: &mut Villain, output_name: &str) {
+    if let Some(entry) = state.gamma_control.active.remove(output_name)
+        && entry.control.is_alive()
+    {
+        entry.control.failed();
+    }
+}
+
 fn restore_ramp(
     tty: &mut crate::tty::Tty,
     output_name: &str,

@@ -163,6 +163,9 @@ pub struct DesktopSnapshot {
     /// Whether the session-owned Overview layer should currently be mapped.
     pub overview_visible: bool,
     pub overview_layout: Option<OverviewLayout>,
+    /// Connector names of the outputs that show the desktop, primary first.
+    /// Mirrored copies are left out.
+    pub outputs: Vec<String>,
     pub workspaces: Vec<WorkspaceSummary>,
     pub windows: Vec<WindowSummary>,
 }
@@ -734,6 +737,17 @@ impl DesktopSubscription {
         Self::connect_to_path(&socket_path()?)
     }
 
+    /// Waits for the next frame, whether a snapshot or an event.
+    pub fn next_update(&mut self) -> Result<DesktopResponse, ClientError> {
+        if let Some(snapshot) = self.initial.take() {
+            return Ok(DesktopResponse::Snapshot(snapshot));
+        }
+        match self.read_frame()? {
+            update @ (DesktopResponse::Snapshot(_) | DesktopResponse::Event(_)) => Ok(update),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     /// Connects to an explicit desktop socket, for session-owned consumers
     /// that resolve the compositor display themselves instead of through
     /// the environment.
@@ -1061,6 +1075,7 @@ mod tests {
     #[test]
     fn snapshot_readers_skip_interleaved_event_frames() {
         let snapshot = DesktopSnapshot {
+            outputs: Vec::new(),
             generation: 2,
             overview_visible: false,
             overview_layout: None,

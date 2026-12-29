@@ -185,13 +185,6 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool, seconda
                 .parse::<i32>()
                 .ok()
         };
-        let host_args = fs::read_to_string(root.join("host-args")).unwrap();
-        assert_eq!(
-            host_args
-                .split_whitespace()
-                .any(|arg| arg == "bar-secondary"),
-            secondary
-        );
         for attempt in 0..=if restart { 3 } else { 0 } {
             let host = pid("host").unwrap();
             assert_eq!(unsafe { libc::kill(host, libc::SIGKILL) }, 0);
@@ -210,16 +203,12 @@ fn exercise(status: &str, restart: bool, launches: usize, success: bool, seconda
     assert_policy_cleaned(&fixture);
     assert_eq!(recorded_pids(&root, "compositors").len(), launches);
     let host_args = fs::read_to_string(root.join("host-args")).unwrap();
-    assert_eq!(
-        host_args
-            .split_whitespace()
-            .any(|arg| arg == "bar-secondary"),
-        secondary
-    );
-    // Wallpapers run inside the host, one per output.
+    // The host follows displays itself, so its roles never depend on them.
     let roles: Vec<_> = host_args.split_whitespace().collect();
-    assert!(roles.contains(&"wallpaper"), "{host_args}");
-    assert_eq!(roles.contains(&"wallpaper-secondary"), secondary);
+    for role in ["bar", "wallpaper"] {
+        let matching = roles.iter().filter(|arg| arg.starts_with(role)).count();
+        assert_eq!(matching, 1, "{host_args}");
+    }
     // Direct sessions host the Polkit agent, so it restarts with the host.
     assert!(
         host_args

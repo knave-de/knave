@@ -1056,6 +1056,7 @@ impl Villain {
         self.desktop_state_dirty = false;
         crate::capture_sources::update_windows(self);
         let snapshot = DesktopSnapshot {
+            outputs: self.desktop_outputs(),
             generation: 0,
             overview_visible: self.overview_visible,
             overview_layout: self.overview_visible.then(|| self.overview_layout()),

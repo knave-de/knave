@@ -23,7 +23,7 @@ pub use application::{
 };
 use gpu::GpuContext;
 use knave_ui::toolkit::{Input, KeyModifiers};
-pub use shm_layer::{ShmLayerApp, run_shm_layer, run_shm_layer_on_output};
+pub use shm_layer::{ShmLayerApp, run_shm_layer};
 use snapshot::SnapshotWorker;
 
 use std::{
@@ -590,7 +590,6 @@ fn place_panel(panel: knave_desktop_api::ShellPanel, output: String) -> Result<(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OutputTarget {
     Compositor,
-    Secondary,
     /// Output position in the compositor's advertised layout order.
     Index(usize),
 }
@@ -604,15 +603,64 @@ pub fn run_with_theme(
     role: ShellRole,
     theme: knave_ui::toolkit::Theme,
 ) -> Result<(), WaylandError> {
-    run_on_output(role, theme, OutputTarget::Compositor)
+    run_host(vec![HostSurface::role(role)], theme)
 }
 
-pub fn run_on_output(
-    role: ShellRole,
-    theme: knave_ui::toolkit::Theme,
-    output: OutputTarget,
-) -> Result<(), WaylandError> {
-    run_host(vec![HostSurface::role(role, output)], theme)
+/// Outputs in the compositor's layout order, primary first. Outputs it has not
+/// listed yet, such as one that was just plugged in, come last.
+fn outputs_in_layout_order(
+    output_state: &OutputState,
+    layout: &[String],
+) -> Vec<(wl_output::WlOutput, String)> {
+    let mut outputs: Vec<_> = output_state
+        .outputs()
+        .filter_map(|output| {
+            let name = output_state.info(&output).and_then(|info| info.name)?;
+            Some((output, name))
+        })
+        .collect();
+    outputs.sort_by_key(|(_, name)| {
+        layout
+            .iter()
+            .position(|known| known == name)
+            .unwrap_or(usize::MAX)
+    });
+    outputs
+}
+
+/// The outputs a per-output surface should exist on, given the ones it already
+/// has. Until the compositor names the outputs that show the desktop, only the
+/// first is used, so mirrored copies never get surfaces of their own.
+fn desktop_surface_outputs(
+    output_state: &OutputState,
+    layout: Option<&[String]>,
+    current: &[wl_output::WlOutput],
+) -> Vec<wl_output::WlOutput> {
+    let Some(layout) = layout.filter(|layout| !layout.is_empty()) else {
+        return if current.is_empty() {
+            output_state.outputs().take(1).collect()
+        } else {
+            current.to_vec()
+        };
+    };
+    let mut wanted: Vec<_> = outputs_in_layout_order(output_state, layout)
+        .into_iter()
+        .filter(|(_, name)| layout.contains(name))
+        .map(|(output, _)| output)
+        .collect();
+    // An output's name can arrive after its first surface was created.
+    wanted.extend(
+        current
+            .iter()
+            .filter(|output| {
+                output_state
+                    .info(output)
+                    .and_then(|info| info.name)
+                    .is_none()
+            })
+            .cloned(),
+    );
+    wanted
 }
 
 pub(crate) fn run_host_runtime(
@@ -721,22 +769,14 @@ pub(crate) fn run_host_runtime(
             mut app,
             factory,
         } = surface_spec;
-        if let Some(factory) = factory {
-            if let Some(options) = options {
-                per_output_templates.push(PerOutputTemplate { options, factory });
-            }
+        if factory.is_some() || (role == ShellRole::Bar && options.is_none()) {
+            per_output_templates.push(PerOutputTemplate { options, factory });
             continue;
         }
         let slot_id = next_slot_id;
         next_slot_id = next_slot_id.wrapping_add(1);
         let output = match output_target {
             OutputTarget::Compositor => None,
-            OutputTarget::Secondary => Some(
-                // Villain creates its output globals in layout order.
-                output_state.outputs().nth(1).ok_or_else(|| {
-                    WaylandError::Globals("the second output is unavailable".into())
-                })?,
-            ),
             OutputTarget::Index(index) => {
                 Some(output_state.outputs().nth(index).ok_or_else(|| {
                     WaylandError::Globals("the requested output is unavailable".into())
@@ -767,14 +807,7 @@ pub(crate) fn run_host_runtime(
             ),
             output.as_ref(),
         );
-        let secondary = matches!(
-            output_target,
-            OutputTarget::Secondary | OutputTarget::Index(1..)
-        );
         apply_layer_settings(&layer, role, options.as_ref());
-        if role == ShellRole::Bar && options.is_none() {
-            apply_bar(&layer, &selected_theme.bar, secondary, false);
-        }
         if fractional_scale.is_some() && viewport.is_some() {
             layer.wl_surface().set_buffer_scale(1);
         }
@@ -805,7 +838,7 @@ pub(crate) fn run_host_runtime(
             harness_ready,
             harness_frame: Default::default(),
             role,
-            secondary,
+            secondary: false,
             bar_hovered: false,
             options,
             app,
@@ -967,9 +1000,10 @@ pub(crate) fn run_host_runtime(
     Ok(())
 }
 
+/// A surface created once per output. The status bar has no options or factory.
 struct PerOutputTemplate {
-    options: SurfaceOptions,
-    factory: application::AppFactory,
+    options: Option<SurfaceOptions>,
+    factory: Option<application::AppFactory>,
 }
 
 struct SurfaceSlot {
@@ -1330,10 +1364,11 @@ impl Runtime {
         if self.per_output_templates.is_empty() {
             return;
         }
-        let outputs: Vec<wl_output::WlOutput> = self.output_state.outputs().collect();
         let mut created = false;
         for template_index in 0..self.per_output_templates.len() {
-            for output in &outputs {
+            let is_bar = self.per_output_templates[template_index].factory.is_none();
+            let outputs = self.sync_template_outputs(template_index);
+            for (output_index, output) in outputs.iter().enumerate() {
                 if self.slots.iter().any(|slot| {
                     slot.template_index == Some(template_index)
                         && slot.bound_output.as_ref() == Some(output)
@@ -1341,15 +1376,29 @@ impl Runtime {
                     continue;
                 }
                 let options = self.per_output_templates[template_index].options.clone();
-                let mut app = (self.per_output_templates[template_index].factory)();
-                app.bar_config_changed(&self.bar_config);
-                if app.uses_theme()
-                    && let Err(error) =
-                        app.theme_policy_changed(self.theme_policy, &self.user_theme_css)
-                {
-                    eprintln!("knave-shell: banner theme init failed: {error}");
+                let mut app = self.per_output_templates[template_index]
+                    .factory
+                    .as_mut()
+                    .map(|factory| factory());
+                if let Some(app) = &mut app {
+                    app.bar_config_changed(&self.bar_config);
+                    if app.uses_theme()
+                        && let Err(error) =
+                            app.theme_policy_changed(self.theme_policy, &self.user_theme_css)
+                    {
+                        eprintln!("knave-shell: banner theme init failed: {error}");
+                    }
+                    app.set_waker(application::Waker::new(self.wake_sender.clone()));
                 }
-                app.set_waker(application::Waker::new(self.wake_sender.clone()));
+                let role = if is_bar {
+                    ShellRole::Bar
+                } else {
+                    ShellRole::Overview
+                };
+                let namespace = options
+                    .as_ref()
+                    .map_or(role.namespace(), |options| options.namespace.as_str());
+                let secondary = is_bar && self.is_secondary_output(output);
                 let slot_id = self.next_slot_id;
                 self.next_slot_id = self.next_slot_id.wrapping_add(1);
                 let wl_surface = self.compositor.create_surface(qh);
@@ -1366,11 +1415,16 @@ impl Runtime {
                 let layer = self.layer_shell.create_layer_surface(
                     qh,
                     wl_surface,
-                    options.layer.wayland(),
-                    Some(options.namespace.as_str()),
+                    options
+                        .as_ref()
+                        .map_or_else(|| role.layer(), |options| options.layer.wayland()),
+                    Some(namespace),
                     Some(output),
                 );
-                apply_layer_settings(&layer, ShellRole::Overview, Some(&options));
+                apply_layer_settings(&layer, role, options.as_ref());
+                if is_bar {
+                    apply_bar(&layer, &self.bar_config, secondary, false);
+                }
                 if fractional_scale.is_some() && viewport.is_some() {
                     layer.wl_surface().set_buffer_scale(1);
                 }
@@ -1379,13 +1433,16 @@ impl Runtime {
                     id: slot_id,
                     template_index: Some(template_index),
                     bound_output: Some(output.clone()),
-                    harness_ready: harness_ready::ReadySignal::default(),
+                    harness_ready: harness_ready::ReadySignal::from_env(
+                        namespace,
+                        OutputTarget::Index(output_index),
+                    ),
                     harness_frame: harness_ready::ReadySignal::default(),
-                    role: ShellRole::Overview,
-                    secondary: false,
+                    role,
+                    secondary,
                     bar_hovered: false,
-                    options: Some(options),
-                    app: Some(app),
+                    options,
+                    app,
                     wgpu_surface: None,
                     surface_format: None,
                     wgpu_configured: false,
@@ -1425,8 +1482,63 @@ impl Runtime {
                 created = true;
             }
         }
+        self.update_secondary_bars();
         if created {
             self.sync_banner_outputs(qh);
+        }
+    }
+
+    fn layout(&self) -> Option<&[String]> {
+        self.snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.outputs.as_slice())
+    }
+
+    /// Drop surfaces from outputs that stopped showing the desktop and return
+    /// the outputs that need one.
+    fn sync_template_outputs(&mut self, template_index: usize) -> Vec<wl_output::WlOutput> {
+        let current: Vec<_> = self
+            .slots
+            .iter()
+            .filter(|slot| slot.template_index == Some(template_index))
+            .filter_map(|slot| slot.bound_output.clone())
+            .collect();
+        let wanted = desktop_surface_outputs(&self.output_state, self.layout(), &current);
+        while let Some(index) = self.slots.iter().position(|slot| {
+            slot.template_index == Some(template_index)
+                && slot
+                    .bound_output
+                    .as_ref()
+                    .is_some_and(|output| !wanted.contains(output))
+        }) {
+            self.remove_dynamic_slot(index);
+        }
+        wanted
+    }
+
+    fn is_secondary_output(&self, output: &wl_output::WlOutput) -> bool {
+        outputs_in_layout_order(&self.output_state, self.layout().unwrap_or_default())
+            .first()
+            .is_some_and(|(primary, _)| primary != output)
+    }
+
+    /// Unplugging the primary display makes another one primary.
+    fn update_secondary_bars(&mut self) {
+        for index in 0..self.slots.len() {
+            let slot = &self.slots[index];
+            if slot.closed || !slot.is_legacy_bar() {
+                continue;
+            }
+            let Some(output) = &slot.bound_output else {
+                continue;
+            };
+            let secondary = self.is_secondary_output(output);
+            let slot = &mut self.slots[index];
+            if slot.secondary != secondary {
+                slot.secondary = secondary;
+                apply_bar(&slot.layer, &self.bar_config, secondary, slot.bar_hovered);
+                slot.layer.commit();
+            }
         }
     }
 
@@ -1434,14 +1546,8 @@ impl Runtime {
         if self.per_output_templates.is_empty() {
             return;
         }
-        let ordered: Vec<(wl_output::WlOutput, String)> = self
-            .output_state
-            .outputs()
-            .filter_map(|output| {
-                let name = self.output_state.info(&output).and_then(|info| info.name)?;
-                Some((output, name))
-            })
-            .collect();
+        let ordered =
+            outputs_in_layout_order(&self.output_state, self.layout().unwrap_or_default());
         let focused = self.snapshot.as_ref().and_then(|snapshot| {
             snapshot
                 .workspaces
@@ -1719,7 +1825,15 @@ impl Runtime {
                             slot.scene_dirty = true;
                         }
                     }
-                    self.snapshot = Some(snapshot);
+                    let outputs_changed = self
+                        .snapshot
+                        .replace(snapshot)
+                        .map(|previous| previous.outputs)
+                        .as_deref()
+                        != self.layout();
+                    if outputs_changed {
+                        self.sync_per_output_slots(qh);
+                    }
                     self.sync_banner_outputs(qh);
                 }
                 Err(_) => {

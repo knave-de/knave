@@ -587,31 +587,7 @@ impl Villain {
         self.release_pointer_buttons();
 
         if self.has_external_output() {
-            if self.outputs_extended()
-                && let Some((external_output, external_workspace)) =
-                    self.output_layout.as_ref().and_then(|pair| {
-                        pair.displayed()
-                            .find(|(output, _)| !self.is_internal_output(output))
-                            .map(|(output, workspace)| (output.clone(), workspace))
-                    })
-            {
-                if self
-                    .output_for_workspace(self.active_workspace)
-                    .is_some_and(|output| self.is_internal_output(output))
-                {
-                    self.switch_workspace_immediate(external_workspace);
-                }
-                if let Some(geometry) = self.space.output_geometry(&external_output)
-                    && !geometry.to_f64().contains(self.pointer_location)
-                {
-                    self.pointer_location = (
-                        f64::from(geometry.loc.x) + f64::from(geometry.size.w) / 2.0,
-                        f64::from(geometry.loc.y) + f64::from(geometry.size.h) / 2.0,
-                    )
-                        .into();
-                }
-                self.refresh_pointer(0);
-            }
+            self.leave_internal_output();
             tracing::info!("lid closed with external output connected; entering clamshell mode");
         } else {
             if !self.session_lock.active
@@ -622,6 +598,53 @@ impl Villain {
             tracing::info!("lid closed without external output; locking session");
         }
         self.request_repaint();
+    }
+
+    /// Move focus and the pointer off the panel a closed lid turns off.
+    fn leave_internal_output(&mut self) {
+        if !self.outputs_extended() {
+            return;
+        }
+        let Some((external_output, external_workspace)) =
+            self.output_layout.as_ref().and_then(|pair| {
+                pair.displayed()
+                    .find(|(output, _)| !self.is_internal_output(output))
+                    .map(|(output, workspace)| (output.clone(), workspace))
+            })
+        else {
+            return;
+        };
+        if self
+            .output_for_workspace(self.active_workspace)
+            .is_some_and(|output| self.is_internal_output(output))
+        {
+            self.switch_workspace_immediate(external_workspace);
+        }
+        if let Some(geometry) = self.space.output_geometry(&external_output)
+            && !geometry.to_f64().contains(self.pointer_location)
+        {
+            self.pointer_location = (
+                f64::from(geometry.loc.x) + f64::from(geometry.size.w) / 2.0,
+                f64::from(geometry.loc.y) + f64::from(geometry.size.h) / 2.0,
+            )
+                .into();
+        }
+        self.refresh_pointer(0);
+    }
+
+    /// Apply the closed-lid policy again after displays changed.
+    pub(crate) fn lid_outputs_changed(&mut self, had_external: bool) {
+        if !self.input_ext.lid_closed {
+            return;
+        }
+        if self.has_external_output() {
+            self.leave_internal_output();
+        } else if had_external
+            && !self.session_lock.active
+            && let Err(error) = self.launch_locker()
+        {
+            tracing::warn!(%error, "could not lock session after undocking with the lid closed");
+        }
     }
 }
 

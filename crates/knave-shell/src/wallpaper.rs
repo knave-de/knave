@@ -1,4 +1,4 @@
-//! Static `wl_shm` wallpaper surface.
+//! Static `wl_shm` wallpaper, one surface per output.
 //!
 //! Streams PNG scanlines directly into the target `Xrgb8888` buffer on
 //! startup, resize/scale changes, and configuration reloads without
@@ -6,7 +6,7 @@
 
 use crate::wallpaper_reload::{AppliedWallpaper, ReloadUpdate, ReloadWorker};
 use knave_ui::ImageFit;
-use knave_wayland::{KeyboardMode, OutputTarget, ShmLayerApp, SurfaceLayer, SurfaceOptions, Waker};
+use knave_wayland::{KeyboardMode, ShmLayerApp, SurfaceLayer, SurfaceOptions, Waker};
 use std::{
     fs::File,
     io::BufReader,
@@ -18,12 +18,9 @@ const MAX_PNG_SIDE: u32 = 16384;
 const MAX_PNG_PIXELS: u64 = 16 * 1024 * 1024;
 
 /// Starts the configured wallpaper on its own thread and Wayland connection.
-/// The `wl_shm` surface stays outside the host's GPU render loop, and reloads
-/// that clear or assign the wallpaper update the running surface.
-pub(crate) fn spawn(
-    config: &knave_config::Config,
-    output: OutputTarget,
-) -> Result<std::thread::JoinHandle<()>, String> {
+/// The `wl_shm` surfaces stay outside the host's GPU render loop, and reloads
+/// that clear or assign the wallpaper update the running surfaces.
+pub(crate) fn spawn(config: &knave_config::Config) -> Result<std::thread::JoinHandle<()>, String> {
     let (path, fit) =
         match config.effective_wallpaper(&knave_config::DataDirectories::from_environment()) {
             Some(effective) => (Some(effective.image), image_fit(effective.fit.as_str())?),
@@ -32,14 +29,14 @@ pub(crate) fn spawn(
     std::thread::Builder::new()
         .name("knave-wallpaper".into())
         .spawn(move || {
-            if let Err(error) = run(path.as_deref(), fit, output) {
+            if let Err(error) = run(path.as_deref(), fit) {
                 eprintln!("knave-shell: wallpaper stopped: {error}");
             }
         })
         .map_err(|e| e.to_string())
 }
 
-fn run(path: Option<&str>, fit: ImageFit, output: OutputTarget) -> Result<(), String> {
+fn run(path: Option<&str>, fit: ImageFit) -> Result<(), String> {
     let startup_path = path.and_then(|path| match validate_png(Path::new(path)) {
         Ok(()) => Some(PathBuf::from(path)),
         Err(error) => {
@@ -47,7 +44,7 @@ fn run(path: Option<&str>, fit: ImageFit, output: OutputTarget) -> Result<(), St
             None
         }
     });
-    knave_wayland::run_shm_layer_on_output(
+    knave_wayland::run_shm_layer(
         SurfaceOptions {
             keyboard: KeyboardMode::None,
             layer: SurfaceLayer::Background,
@@ -57,10 +54,9 @@ fn run(path: Option<&str>, fit: ImageFit, output: OutputTarget) -> Result<(), St
         Wallpaper {
             path: startup_path,
             fit,
+            outputs: None,
             worker: None,
-            stale: false,
         },
-        output,
     )
     .map_err(|e| e.to_string())
 }
@@ -134,10 +130,8 @@ pub(crate) fn validate_png(path: &Path) -> Result<(), String> {
 struct Wallpaper {
     path: Option<PathBuf>,
     fit: ImageFit,
+    outputs: Option<Vec<String>>,
     worker: Option<ReloadWorker>,
-    // The host drains updates before asking whether to redraw, so an applied
-    // update must stay visible here until it is rendered.
-    stale: bool,
 }
 
 impl Wallpaper {
@@ -149,7 +143,6 @@ impl Wallpaper {
             }
             ReloadUpdate::FitChange { fit } => self.fit = fit,
         }
-        self.stale = true;
     }
 }
 
@@ -169,19 +162,25 @@ impl ShmLayerApp for Wallpaper {
         ));
     }
 
-    fn update(&mut self) {
-        if let Some(update) = self.worker.as_ref().and_then(ReloadWorker::take_update) {
-            self.apply(update);
+    fn update(&mut self) -> bool {
+        let Some(worker) = &self.worker else {
+            return false;
+        };
+        if let Some(outputs) = worker.take_outputs() {
+            self.outputs = Some(outputs);
         }
+        let Some(update) = worker.take_update() else {
+            return false;
+        };
+        self.apply(update);
+        true
     }
 
-    fn needs_redraw(&self) -> bool {
-        self.stale || self.worker.as_ref().is_some_and(ReloadWorker::pending)
+    fn outputs(&self) -> Option<&[String]> {
+        self.outputs.as_deref()
     }
 
     fn render(&mut self, width: u32, height: u32, pixels: &mut [u8]) {
-        self.update();
-        self.stale = false;
         if let Some(path) = &self.path {
             if let Err(error) = render_png_xrgb8888(path, self.fit, width, height, pixels) {
                 eprintln!(
@@ -432,24 +431,6 @@ mod tests {
                 .unwrap();
         }
         bytes
-    }
-
-    #[test]
-    fn an_applied_reload_stays_pending_until_rendered() {
-        let mut wallpaper = Wallpaper {
-            path: None,
-            fit: ImageFit::Cover,
-            worker: None,
-            stale: false,
-        };
-        assert!(!wallpaper.needs_redraw());
-        wallpaper.apply(ReloadUpdate::FitChange {
-            fit: ImageFit::Contain,
-        });
-        assert!(wallpaper.needs_redraw());
-        let mut pixels = vec![0; 4 * 4 * 4];
-        wallpaper.render(4, 4, &mut pixels);
-        assert!(!wallpaper.needs_redraw());
     }
 
     #[test]

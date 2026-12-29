@@ -237,12 +237,12 @@ pub struct HostSurface {
 }
 
 impl HostSurface {
-    /// Creates a managed built-in shell surface (for example primary or
-    /// secondary status bar).
-    pub fn role(role: super::ShellRole, output: super::OutputTarget) -> Self {
+    /// Creates a managed built-in shell surface. The status bar gets one
+    /// surface on every output that shows the desktop.
+    pub fn role(role: super::ShellRole) -> Self {
         Self {
             role,
-            output,
+            output: super::OutputTarget::Compositor,
             options: None,
             app: None,
             factory: None,

@@ -167,6 +167,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Result<(), Box<dyn std::er
     event_loop.run(None, &mut state, |state| {
         state.maintain_swipe();
         state.reap_children();
+        tty::reconcile_if_needed(state);
         state.space.refresh();
         state.update_inhibition();
         state.popups.cleanup();

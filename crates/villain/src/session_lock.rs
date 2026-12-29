@@ -78,6 +78,18 @@ impl Lock {
             surfaces: vec![],
         }
     }
+    /// Follow a display change. A new display must show the lock before a
+    /// pending lock is confirmed; a removed one no longer holds it up.
+    pub(crate) fn outputs_changed(&mut self, added: &[Output], removed: &[Output]) {
+        self.surfaces
+            .retain(|(output, _)| !removed.contains(output));
+        if self.pending.is_some() {
+            self.waiting.extend_from_slice(added);
+        }
+        for output in removed {
+            self.presented(output);
+        }
+    }
     pub fn presented(&mut self, output: &Output) {
         self.waiting.retain(|o| o != output);
         if self.waiting.is_empty()
@@ -173,6 +185,35 @@ impl Villain {
             },
         ) {
             tracing::warn!(pid, %error, "could not register lock screen exit watcher");
+        }
+    }
+
+    /// Resize lock surfaces to their outputs and keep one of them focused, so
+    /// removing a display never leaves the password prompt without a keyboard.
+    pub(crate) fn fit_lock_surfaces(&mut self) {
+        self.session_lock.surfaces.retain(|(_, s)| s.alive());
+        for (output, surface) in &self.session_lock.surfaces {
+            let Some(geometry) = self.space.output_geometry(output) else {
+                continue;
+            };
+            let size = Some((geometry.size.w as u32, geometry.size.h as u32).into());
+            if surface.with_pending_state(|s| std::mem::replace(&mut s.size, size) != size) {
+                surface.send_configure();
+            }
+        }
+        let focused = self.keyboard.current_focus();
+        let mut surfaces = self
+            .session_lock
+            .surfaces
+            .iter()
+            .map(|(_, s)| KeyboardFocus::Wayland(s.wl_surface().clone()));
+        if self.session_lock.active
+            && !surfaces.clone().any(|surface| Some(surface) == focused)
+            && let Some(next) = surfaces.next()
+        {
+            self.keyboard
+                .clone()
+                .set_focus(self, Some(next), SERIAL_COUNTER.next_serial());
         }
     }
 

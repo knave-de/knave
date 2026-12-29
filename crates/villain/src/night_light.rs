@@ -32,7 +32,7 @@ pub struct NightLight {
     pub temperature: Option<u16>,
     program: Option<GlesTexProgram>,
     // One frame cache per simultaneously rendered output.
-    cache: [Option<NightCache>; 2],
+    cache: Vec<Option<NightCache>>,
 }
 impl NightLight {
     pub fn set(&mut self, temperature: Option<u16>) -> Result<(), &'static str> {
@@ -43,7 +43,7 @@ impl NightLight {
         self.cache = Default::default();
         Ok(())
     }
-    /// `slot` selects the output's frame cache; it must be below two.
+    /// `slot` selects the output's frame cache.
     pub fn apply(
         &mut self,
         slot: usize,
@@ -66,6 +66,9 @@ impl NightLight {
                 )
             })
             .collect();
+        if self.cache.len() <= slot {
+            self.cache.resize_with(slot + 1, || None);
+        }
         let cache = &mut self.cache[slot];
         let hit = cache.as_ref().is_some_and(|(old, t, s, scale, _)| {
             *old == keys && *t == temperature && *s == size && *scale == output_scale

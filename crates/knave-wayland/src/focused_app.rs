@@ -327,6 +327,7 @@ mod tests {
 
     fn snapshot() -> DesktopSnapshot {
         DesktopSnapshot {
+            outputs: Vec::new(),
             generation: 1,
             overview_visible: false,
             overview_layout: None,
