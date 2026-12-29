@@ -3,6 +3,13 @@ QPushButton, QToolButton {
     border-radius: 5px; padding: 5px 12px; min-height: 18px;
 }
 QToolButton { padding: 3px 6px; margin: 3px; }
+QPushButton::menu-indicator {
+    subcontrol-origin: padding; subcontrol-position: center right; right: 10px;
+    width: 12px; height: 12px;
+}
+QPushButton:checked, QToolButton:checked {
+    background: @surface-selected; color: @text-selected; border-color: @accent;
+}
 QPushButton:hover, QToolButton:hover { background: @surface-hover; }
 QPushButton:pressed, QToolButton:pressed { background: @surface-pressed; }
 QPushButton:default { background: @accent; color: @on-accent; border-color: @accent; }
@@ -15,14 +22,14 @@ QPushButton:disabled, QToolButton:disabled, QLineEdit:disabled, QTextEdit:disabl
     background: @control-muted; color: @text-disabled; border-color: @border;
 }
 QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QPushButton:focus, QToolButton:focus { border-color: @accent; }
-QCheckBox::indicator, QRadioButton::indicator {
+QCheckBox::indicator:unchecked, QRadioButton::indicator {
     width: 14px; height: 14px; background: @surface-sunken; border: 1px solid @text-secondary; border-radius: 3px;
 }
 QRadioButton::indicator { border-radius: 8px; }
-QCheckBox::indicator:checked, QRadioButton::indicator:checked {
+QRadioButton::indicator:checked {
     background: @accent; border: 3px solid @surface-selected; width: 10px; height: 10px;
 }
-QCheckBox::indicator:indeterminate { background: @text-secondary; }
+
 QTabWidget::pane { background: @canvas; border: 1px solid @border-strong; }
 QTabBar::tab { background: @surface-raised; color: @text-secondary; padding: 7px 12px; border-bottom: 2px solid @border; }
 QTabBar::tab:hover { background: @surface-hover; }

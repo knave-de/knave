@@ -990,6 +990,7 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
             "color: @knave_accent;",
             "background-color: @knave_canvas;",
             "border-bottom-color: @knave_accent;",
+            "box-shadow: inset 0 -1px @knave_accent;",
         ],
     );
 
@@ -1098,16 +1099,29 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
     );
     rule(
         &mut out,
-        "headerbar button.titlebutton, windowcontrols button",
+        "headerbar button.titlebutton, headerbar windowcontrols button",
         &[
             "min-width: 28px;",
             "min-height: 28px;",
             "padding: 0;",
             "margin: 7px 2px;",
+            "background: transparent;",
+            "border-color: transparent;",
+            "box-shadow: none;",
             "border-radius: 5px;",
         ],
     );
 
+    rule(
+        &mut out,
+        "headerbar button.titlebutton:hover, headerbar windowcontrols button:hover",
+        &["background-color: @knave_surface_hover;"],
+    );
+    rule(
+        &mut out,
+        "headerbar button.titlebutton:active, headerbar windowcontrols button:active",
+        &["background-color: @knave_surface_pressed;"],
+    );
     rule(
         &mut out,
         "windowcontrols button image, headerbar button.titlebutton image",
