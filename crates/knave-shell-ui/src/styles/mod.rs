@@ -40,10 +40,10 @@ mod tests {
                     let policy = ThemePolicy::new(theme, contrast, chroma);
                     let mut scene = Scene::new(Element::new(1, Widget::Panel)).unwrap();
                     scene
-                        .set_theme_policy_stylesheets(policy, STYLESHEET, theme.stylesheet())
+                        .set_theme_policy_stylesheets(policy, STYLESHEET, "")
                         .unwrap();
                     scene
-                        .set_theme_policy_stylesheets(policy, DROPDOWNS, theme.stylesheet())
+                        .set_theme_policy_stylesheets(policy, DROPDOWNS, "")
                         .unwrap();
                 }
             }
