@@ -12,6 +12,7 @@ mod status;
 mod system;
 #[cfg(test)]
 pub(crate) mod test_bus;
+mod theme;
 mod upower;
 mod wifi_auth;
 use knave_config::{
