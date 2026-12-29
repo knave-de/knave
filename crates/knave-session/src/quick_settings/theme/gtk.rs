@@ -558,6 +558,46 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
             "border-color: @knave_accent;",
         ],
     );
+    // Named themes replace the toolkit defaults, including indicator artwork.
+    rule(
+        &mut out,
+        "check:checked",
+        &[r#"-gtk-icon-source: -gtk-icontheme("object-select-symbolic");"#],
+    );
+    rule(
+        &mut out,
+        "radio:checked",
+        &[
+            "-gtk-icon-source: none;",
+            "box-shadow: inset 0 0 0 4px @knave_accent;",
+            "background-color: @knave_on_accent;",
+        ],
+    );
+    rule(
+        &mut out,
+        "check:indeterminate, radio:indeterminate",
+        &[
+            r#"-gtk-icon-source: -gtk-icontheme("list-remove-symbolic");"#,
+            "color: @knave_text;",
+        ],
+    );
+    rule(&mut out, "check, radio", &["margin: 0 5px;"]);
+    rule(
+        &mut out,
+        "modelbutton accelerator, menuitem accelerator",
+        &["margin: 0 8px;", "color: @knave_text_secondary;"],
+    );
+    rule(
+        &mut out,
+        "combobox arrow, dropdown arrow, menubutton arrow.down",
+        &[
+            r#"-gtk-icon-source: -gtk-icontheme("pan-down-symbolic");"#,
+            "min-width: 16px;",
+            "min-height: 16px;",
+            "margin: 0 4px;",
+        ],
+    );
+    rule(&mut out, "entry", &["padding: 0 8px;", "min-height: 30px;"]);
     rule(
         &mut out,
         "checkbutton check:disabled,\ncheckbutton radio:disabled,\ncheck:disabled,\nradio:disabled",
@@ -629,7 +669,43 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
     rule(
         &mut out,
         "scale",
-        &["color: @knave_accent;", "background-color: transparent;"],
+        &[
+            "padding: 10px;",
+            "color: @knave_accent;",
+            "background-color: transparent;",
+        ],
+    );
+    rule(
+        &mut out,
+        "scale.horizontal marks indicator",
+        &[
+            "min-height: 10px;",
+            "min-width: 1px;",
+            "background-color: @knave_border_strong;",
+        ],
+    );
+    rule(
+        &mut out,
+        "scale.vertical marks indicator",
+        &[
+            "min-width: 10px;",
+            "min-height: 1px;",
+            "background-color: @knave_border_strong;",
+        ],
+    );
+    rule(
+        &mut out,
+        "expander > title > arrow, expander > title > expander",
+        &[
+            r#"-gtk-icon-source: -gtk-icontheme("pan-end-symbolic");"#,
+            "min-height: 16px;",
+            "min-width: 16px;",
+        ],
+    );
+    rule(
+        &mut out,
+        "expander > title > arrow:checked, expander > title > expander:checked",
+        &[r#"-gtk-icon-source: -gtk-icontheme("pan-down-symbolic");"#],
     );
     rule(
         &mut out,
@@ -652,6 +728,8 @@ pub(super) fn render(p: &BTreeMap<String, String>, major: u8) -> String {
         &mut out,
         "scale slider",
         &[
+            // Center the 20px thumb over the 4px track in either orientation.
+            "margin: -8px;",
             "background-color: @knave_surface_raised;",
             "background-image: none;",
             "border: 2px solid @knave_accent;",
@@ -1357,6 +1435,22 @@ mod tests {
                 })
                 .expect("sidebar focus rule");
             assert!(focus_rule.contains("border-color: @knave_text_secondary;"));
+        }
+    }
+
+    #[test]
+    fn standalone_themes_supply_indicator_icons_and_geometry() {
+        for major in [3, 4] {
+            let css = render(&palette(), major);
+            for expected in [
+                "object-select-symbolic",
+                "pan-down-symbolic",
+                "radio:checked {\n  -gtk-icon-source: none;",
+                "scale slider {\n  margin: -8px;",
+                "modelbutton accelerator",
+            ] {
+                assert!(css.contains(expected), "GTK {major}: missing {expected}");
+            }
         }
     }
 
