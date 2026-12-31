@@ -250,7 +250,13 @@ impl LockRuntime {
                 continue;
             }
             let render_list = self.app.frame([width as f32, height as f32]);
-            let render_list = crate::scale_list(&render_list, scale as f32);
+            let scaled;
+            let render_list = if scale != 1 {
+                scaled = crate::scale_list(&render_list, scale as f32);
+                &scaled
+            } else {
+                &render_list
+            };
             let frame = match gpu_surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(frame)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -308,7 +314,7 @@ impl LockRuntime {
                 &view,
                 text_view.as_ref(),
                 (pixel_w, pixel_h),
-                &render_list,
+                render_list,
             );
             wl_surface.set_buffer_scale(scale);
             gpu.queue.submit(Some(encoder.finish()));

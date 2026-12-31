@@ -7,7 +7,7 @@ mod raster;
 mod theme;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
 };
@@ -15,6 +15,7 @@ use theme::{Dir, Kind};
 
 const MAX_INDEX_BYTES: u64 = 256 * 1024;
 const MAX_THEMES: usize = 64;
+const MAX_FOUND_CACHE: usize = 512;
 
 #[derive(Debug, thiserror::Error)]
 pub enum IconError {
@@ -32,6 +33,8 @@ pub struct Icon {
 
 struct Theme {
     dirs: Vec<Dir>,
+    /// Cached `dirs` indices ordered by distance for a requested icon size.
+    dir_order: HashMap<u32, Vec<usize>>,
     /// Every icon root that contains this theme; files may live in any of them.
     roots: Vec<PathBuf>,
 }
@@ -40,6 +43,7 @@ pub struct IconLookup {
     roots: Vec<PathBuf>,
     pixmaps: Vec<PathBuf>,
     themes: Option<Vec<Theme>>,
+    found_cache: HashMap<(String, u32), Option<PathBuf>>,
 }
 
 impl IconLookup {
@@ -48,6 +52,7 @@ impl IconLookup {
             roots,
             pixmaps,
             themes: None,
+            found_cache: HashMap::new(),
         }
     }
 
@@ -94,24 +99,41 @@ impl IconLookup {
         if name.contains('/') || name == ".." {
             return None;
         }
-        for theme in self.themes() {
-            let mut dirs: Vec<&Dir> = theme.dirs.iter().collect();
-            // Closest size first; on ties scalable art beats bitmaps.
-            dirs.sort_by_key(|d| (d.distance(size), d.kind != Kind::Scalable));
-            for dir in dirs {
+        let cache_key = (name.to_owned(), size);
+        if let Some(cached) = self.found_cache.get(&cache_key) {
+            return cached.clone();
+        }
+        let mut found = None;
+        let roots = &self.roots;
+        let themes = self.themes.get_or_insert_with(|| discover(roots));
+        'search: for theme in themes.iter_mut() {
+            let order = theme.dir_order.entry(size).or_insert_with(|| {
+                let mut indices: Vec<usize> = (0..theme.dirs.len()).collect();
+                // Closest size first; on ties scalable art beats bitmaps.
+                indices.sort_by_key(|&i| {
+                    let d = &theme.dirs[i];
+                    (d.distance(size), d.kind != Kind::Scalable)
+                });
+                indices
+            });
+            for &idx in order.iter() {
+                let dir = &theme.dirs[idx];
                 for root in &theme.roots {
-                    if let Some(found) = existing(&root.join(&dir.path), name) {
-                        return Some(found);
+                    if let Some(path) = existing(&root.join(&dir.path), name) {
+                        found = Some(path);
+                        break 'search;
                     }
                 }
             }
         }
-        self.pixmaps.iter().find_map(|dir| existing(dir, name))
-    }
-
-    fn themes(&mut self) -> &[Theme] {
-        let roots = &self.roots;
-        self.themes.get_or_insert_with(|| discover(roots))
+        if found.is_none() {
+            found = self.pixmaps.iter().find_map(|dir| existing(dir, name));
+        }
+        if self.found_cache.len() >= MAX_FOUND_CACHE {
+            self.found_cache.clear();
+        }
+        self.found_cache.insert(cache_key, found.clone());
+        found
     }
 }
 
@@ -153,6 +175,7 @@ fn discover(roots: &[PathBuf]) -> Vec<Theme> {
             let dirs = theme::parse_index(&text);
             (!dirs.is_empty()).then_some(Theme {
                 dirs,
+                dir_order: HashMap::new(),
                 roots: holders,
             })
         })
@@ -161,13 +184,12 @@ fn discover(roots: &[PathBuf]) -> Vec<Theme> {
 
 fn read_index(path: &Path) -> Option<String> {
     use std::io::Read;
-    if !fs::metadata(path).ok()?.is_file() {
+    let file = fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
         return None;
     }
     let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(MAX_INDEX_BYTES + 1)
+    file.take(MAX_INDEX_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
     (bytes.len() as u64 <= MAX_INDEX_BYTES)

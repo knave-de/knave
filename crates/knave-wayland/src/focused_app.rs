@@ -74,24 +74,35 @@ pub(super) struct Worker {
 
 impl Worker {
     pub fn start(waker: Waker) -> Self {
+        const MISS_RELOAD_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
         let mut catalog: Option<Option<Catalog>> = None;
         let mut lookup = None;
+        let mut fallback: Option<UiImage> = None;
+        let mut last_reload: Option<std::time::Instant> = None;
         Self::start_with(waker, move |app_id| {
             if let Some(image) = resolve_specific_icon(&mut catalog, &mut lookup, app_id) {
                 return (Some(image), true);
             }
             // Reload desktop entries and icon themes on a miss so newly installed apps
-            // pick up their icon on next focus without restarting the session.
-            catalog = Some(Catalog::load().ok());
-            lookup = Some(IconLookup::from_process());
-            if let Some(image) = resolve_specific_icon(&mut catalog, &mut lookup, app_id) {
-                return (Some(image), true);
+            // pick up their icon without restarting, rate-limited to avoid rescanning
+            // the full catalog and theme tree on every focus change to an iconless app.
+            let should_reload = last_reload.is_none_or(|t| t.elapsed() >= MISS_RELOAD_COOLDOWN);
+            if should_reload {
+                last_reload = Some(std::time::Instant::now());
+                catalog = Some(Catalog::load().ok());
+                lookup = Some(IconLookup::from_process());
+                fallback = None;
+                if let Some(image) = resolve_specific_icon(&mut catalog, &mut lookup, app_id) {
+                    return (Some(image), true);
+                }
             }
-            let lookup_ref = lookup.get_or_insert_with(IconLookup::from_process);
-            (
-                load(lookup_ref, FALLBACK).or_else(|| Some(generic_icon())),
-                false,
-            )
+            let image = fallback
+                .get_or_insert_with(|| {
+                    let lookup_ref = lookup.get_or_insert_with(IconLookup::from_process);
+                    load(lookup_ref, FALLBACK).unwrap_or_else(generic_icon)
+                })
+                .clone();
+            (Some(image), false)
         })
     }
 

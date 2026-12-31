@@ -1951,7 +1951,7 @@ impl Runtime {
         if slot.app.is_none() && slot.scene_dirty {
             if slot.role == ShellRole::Bar {
                 let output_name = slot.surface_output_name(&self.output_state);
-                let mut bar = knave_shell_ui::status_bar::StatusBar::with_config(
+                let bar = knave_shell_ui::status_bar::StatusBar::with_config_and_policy(
                     slot.revision,
                     slot.width as f32,
                     slot.height as f32,
@@ -1966,9 +1966,9 @@ impl Runtime {
                     ),
                     self.system_status,
                     &self.bar_config,
-                );
-                bar.set_user_policy(self.theme_policy, &self.user_theme_css)
-                    .expect("bundled shell theme stylesheet is valid");
+                    Some((self.theme_policy, &self.user_theme_css)),
+                )
+                .expect("bundled shell theme stylesheet is valid");
                 slot.scene = bar.scene;
                 slot.render_list = bar.display;
             } else {
