@@ -4,11 +4,27 @@ use smithay::backend::input::ButtonState;
 
 impl Villain {
     pub(crate) fn stack_divider_under_pointer(&self) -> Option<Operation> {
-        if !self.can_start_interaction() || self.layer_under_pointer(true).is_some() {
+        let has_top_layer = self.layer_under_pointer(true).is_some();
+        let layout = self.workspace_layout(self.active_workspace);
+        let hit =
+            self.input_window_at_with_layout(self.pointer_location, self.active_workspace, &layout);
+        self.stack_divider_under_pointer_with(has_top_layer, hit.as_ref(), &layout)
+    }
+
+    pub(crate) fn stack_divider_under_pointer_with(
+        &self,
+        has_top_layer: bool,
+        hit: Option<&(
+            smithay::desktop::Window,
+            smithay::utils::Point<i32, smithay::utils::Logical>,
+        )>,
+        layout: &[crate::workspaces::WindowPlacement],
+    ) -> Option<Operation> {
+        if !self.can_start_interaction() || has_top_layer {
             return None;
         }
-        if let Some((window, origin)) = self.input_window_at_pointer() {
-            if self.floating_geometry(&window).is_some() {
+        if let Some((window, origin)) = hit {
+            if self.floating_geometry(window).is_some() {
                 return None;
             }
             if let Some((surface, _)) = window.surface_under(
@@ -18,13 +34,13 @@ impl Villain {
                 let root =
                     std::iter::successors(Some(surface), smithay::wayland::compositor::get_parent)
                         .last();
-                if root != Self::window_surface(&window) {
+                if root != Self::window_surface(window) {
                     return None;
                 }
             }
         }
         let context = self.split_context()?;
-        let slots = self.tiled_slots();
+        let slots = self.tiled_slots_with_layout(layout);
         if slots.len() < 3 {
             return None;
         }

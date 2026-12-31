@@ -12,12 +12,39 @@ use smithay::{
     },
 };
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct LayerLayoutKey {
+    layer: Layer,
+    size: smithay::utils::Size<i32, Logical>,
+    anchor: wlr_layer::Anchor,
+    exclusive_zone: wlr_layer::ExclusiveZone,
+    margin: [i32; 4],
+}
+
+impl LayerLayoutKey {
+    fn from_cached(cached: &wlr_layer::LayerSurfaceCachedState) -> Self {
+        Self {
+            layer: cached.layer,
+            size: cached.size,
+            anchor: cached.anchor,
+            exclusive_zone: cached.exclusive_zone,
+            margin: [
+                cached.margin.top,
+                cached.margin.right,
+                cached.margin.bottom,
+                cached.margin.left,
+            ],
+        }
+    }
+}
+
 pub struct ShellSurface {
     pub layer: LayerSurface,
     pub output: Output,
     pub mapped: bool,
     pub hide_pending: bool,
     panel_output: Option<Output>,
+    layout_key: Option<LayerLayoutKey>,
 }
 
 impl WlrLayerShellHandler for Villain {
@@ -55,6 +82,7 @@ impl WlrLayerShellHandler for Villain {
             mapped: false,
             hide_pending: false,
             panel_output: None,
+            layout_key: None,
         });
     }
 
@@ -108,17 +136,24 @@ impl Villain {
         {
             layer_map_for_output(&entry.output).unmap_layer(&entry.layer);
             entry.output = panel_output.clone();
+            entry.layout_key = None;
         }
         let workspace = self.workspace_on_output(&self.shell_surfaces[index].output);
         let old_area = self.workspace_usable_area(workspace);
         let entry = &mut self.shell_surfaces[index];
         let mut reopen_overview = false;
         let was_mapped = entry.mapped;
+        let layout_key = {
+            let cached = entry.layer.cached_state();
+            LayerLayoutKey::from_cached(&cached)
+        };
+        let layout_changed = entry.layout_key != Some(layout_key);
         {
             let mut map = layer_map_for_output(&entry.output);
             if was_mapped && !mapped {
                 map.unmap_layer(&entry.layer);
-            } else {
+                entry.layout_key = None;
+            } else if !was_mapped || !mapped || layout_changed {
                 // Arrange even the initial bufferless commit to negotiate its size.
                 map.map_layer(&entry.layer)
                     .expect("layer belongs to its assigned output");
@@ -136,6 +171,9 @@ impl Villain {
                 }
                 if !mapped {
                     map.unmap_layer(&entry.layer);
+                    entry.layout_key = None;
+                } else {
+                    entry.layout_key = Some(layout_key);
                 }
             }
         }

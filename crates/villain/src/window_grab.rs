@@ -484,12 +484,27 @@ impl Villain {
         if self.layer_under_pointer(true).is_some() || self.exclusive_layer_focus().is_some() {
             return None;
         }
-        let hit_window = self.input_window_at_pointer().map(|hit| hit.0);
         let layout = self.workspace_layout(self.active_workspace);
+        let hit_window = self
+            .input_window_at_with_layout(self.pointer_location, self.active_workspace, &layout)
+            .map(|hit| hit.0);
+        self.floating_edge_under_pointer_with(false, false, hit_window.as_ref(), &layout)
+    }
+
+    pub(crate) fn floating_edge_under_pointer_with(
+        &self,
+        has_top_layer: bool,
+        has_exclusive_layer: bool,
+        hit_window: Option<&Window>,
+        layout: &[crate::workspaces::WindowPlacement],
+    ) -> Option<(Window, ResizeEdges)> {
+        if has_top_layer || has_exclusive_layer {
+            return None;
+        }
         for window in self.space.elements().rev() {
             let Some(rect) = self.floating_geometry(window) else {
                 // A visible higher window occludes resize handles below it.
-                if hit_window.as_ref() == Some(window) {
+                if hit_window == Some(window) {
                     return None;
                 }
                 continue;
@@ -556,6 +571,32 @@ impl Villain {
     }
 
     pub(crate) fn update_interaction_cursor(&mut self) {
+        let has_top_layer = self.layer_under_pointer(true).is_some();
+        let has_exclusive_layer = self.exclusive_layer_focus().is_some();
+        let layout = self.workspace_layout(self.active_workspace);
+        let hit =
+            self.input_window_at_with_layout(self.pointer_location, self.active_workspace, &layout);
+        let split_hit = self.split_drag_active
+            || self
+                .split_under_pointer_with(has_top_layer, has_exclusive_layer)
+                .is_some();
+        self.update_interaction_cursor_with(
+            has_top_layer,
+            has_exclusive_layer,
+            hit.as_ref(),
+            &layout,
+            split_hit,
+        );
+    }
+
+    pub(crate) fn update_interaction_cursor_with(
+        &mut self,
+        has_top_layer: bool,
+        has_exclusive_layer: bool,
+        hit: Option<&(Window, Point<i32, Logical>)>,
+        layout: &[crate::workspaces::WindowPlacement],
+        split_hit: bool,
+    ) {
         let icon = if let Some(drag) = &self.interaction {
             Some(match &drag.operation {
                 Operation::Floating {
@@ -579,26 +620,30 @@ impl Villain {
             })
         } else if self.can_start_interaction() {
             let position = self.master_position(self.active_workspace);
-            self.floating_edge_under_pointer()
-                .map(|(_, edges)| edges.cursor())
-                .or_else(|| {
-                    self.stack_divider_under_pointer().map(|_| {
+            self.floating_edge_under_pointer_with(
+                has_top_layer,
+                has_exclusive_layer,
+                hit.map(|(w, _)| w),
+                layout,
+            )
+            .map(|(_, edges)| edges.cursor())
+            .or_else(|| {
+                self.stack_divider_under_pointer_with(has_top_layer, hit, layout)
+                    .map(|_| {
                         if position.is_horizontal_split() {
                             CursorIcon::RowResize
                         } else {
                             CursorIcon::ColResize
                         }
                     })
+            })
+            .or_else(|| {
+                split_hit.then_some(if position.is_horizontal_split() {
+                    CursorIcon::ColResize
+                } else {
+                    CursorIcon::RowResize
                 })
-                .or_else(|| {
-                    self.split_under_pointer().map(|_| {
-                        if position.is_horizontal_split() {
-                            CursorIcon::ColResize
-                        } else {
-                            CursorIcon::RowResize
-                        }
-                    })
-                })
+            })
         } else {
             None
         };

@@ -364,24 +364,25 @@ impl CompositorHandler for Villain {
         })
         .last()
         .unwrap();
-        let visible_window = self
-            .window_for_surface(&root)
-            .is_some_and(|window| self.space.element_location(&window).is_some());
+        let root_window = self.window_for_surface(&root);
+        let root_workspace = root_window
+            .as_ref()
+            .and_then(|window| self.workspace_for_window(window));
+        let visible_window = root_window
+            .as_ref()
+            .is_some_and(|window| self.space.element_location(window).is_some());
         let overview_window = !visible_window
-            && self.window_for_surface(&root).is_some_and(|window| {
-                self.workspace_for_window(&window).is_some_and(|index| {
+            && root_window.as_ref().is_some_and(|window| {
+                root_workspace.is_some_and(|index| {
                     self.overview_workspace_live(index)
                         && self.workspace_preview_scene(index).is_some_and(|scene| {
-                            scene.windows.iter().any(|(visible, _)| visible == &window)
+                            scene.windows.iter().any(|(visible, _)| visible == window)
                         })
                 })
             });
         if visible_window
             || overview_window
-            || self
-                .window_for_surface(&root)
-                .and_then(|window| self.workspace_for_window(&window))
-                .is_some_and(|index| self.workspace_scene_visible(index))
+            || root_workspace.is_some_and(|index| self.workspace_scene_visible(index))
             || self.layer_surface_visible(&root)
             || self.cursor.uses_surface(&root)
         {
@@ -390,7 +391,12 @@ impl CompositorHandler for Villain {
 
         // The first commit is the handshake: we tell the client which state
         // the compositor accepts, then the client can commit its first buffer.
-        if let Some(window) = self.window_for_surface(surface) {
+        let committed_window = if root == *surface {
+            root_window
+        } else {
+            self.window_for_surface(surface)
+        };
+        if let Some(window) = committed_window {
             // Update the window's bounding box from the newly committed
             // surface. Space uses this geometry to decide what gets rendered
             // on each output.
