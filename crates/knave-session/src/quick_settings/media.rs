@@ -18,7 +18,15 @@ async fn connection() -> zbus::Result<Connection> {
 }
 
 async fn player(connection: &Connection, bus_name: String) -> Option<(MediaPlayer, String)> {
-    let root = Proxy::new(connection, bus_name.as_str(), PATH, ROOT)
+    let root = zbus::proxy::Builder::<Proxy<'_>>::new(connection)
+        .destination(bus_name.as_str())
+        .ok()?
+        .path(PATH)
+        .ok()?
+        .interface(ROOT)
+        .ok()?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
         .await
         .ok()?;
     let player = zbus::fdo::PropertiesProxy::builder(connection)

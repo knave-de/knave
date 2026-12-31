@@ -1363,11 +1363,6 @@ impl Config {
             return Err(ConfigError::Invalid("compositor.modkey is empty".into()));
         }
         for output in &self.compositor.output.display {
-            if output.name.trim().is_empty() {
-                return Err(ConfigError::Invalid(
-                    "compositor.output.display.name must not be empty".into(),
-                ));
-            }
             if let Some(workspaces) = &output.workspaces {
                 if !(1..=MAX_PREDEFINED_WORKSPACES).contains(&workspaces.count) {
                     return Err(ConfigError::Invalid(
@@ -1395,11 +1390,6 @@ impl Config {
                         "workspace IDs must be unique within an output rule".into(),
                     ));
                 }
-            }
-            if let Some(mode) = &output.mode {
-                parse_output_mode(mode).map_err(|error| {
-                    ConfigError::Invalid(format!("compositor.output.display.mode {error}"))
-                })?;
             }
         }
         for device in &self.compositor.device {

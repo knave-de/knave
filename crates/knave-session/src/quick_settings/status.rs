@@ -74,9 +74,12 @@ impl Source {
         backoff: &mut u64,
     ) -> Result<(), String> {
         let bus = upower::system_connection().await?;
+        // Listen only to the manager object so per-AP Wi-Fi signal/bitrate
+        // updates do not trigger full network refreshes.
         let signals = MatchRule::builder()
             .msg_type(Type::Signal)
             .sender(network::NAME)
+            .and_then(|rule| rule.path("/org/freedesktop/NetworkManager"))
             .map_err(|e| e.to_string())?
             .build();
         let owners = MatchRule::builder()
