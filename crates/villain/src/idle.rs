@@ -57,6 +57,9 @@ impl Villain {
         self.idle.notifier.notify_activity(&self.seat);
     }
     pub(crate) fn update_inhibition(&mut self) {
+        if self.idle.inhibitors.is_empty() && !self.idle.notifier.is_inhibited() {
+            return;
+        }
         self.idle.inhibitors.retain(Resource::is_alive);
         let inhibit = !self.session_lock.active
             && self.idle.inhibitors.iter().any(|s| {

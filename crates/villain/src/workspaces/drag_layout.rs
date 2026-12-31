@@ -89,23 +89,30 @@ impl Villain {
     }
 
     pub(crate) fn tiled_slots(&self) -> Vec<(Window, Geometry)> {
-        self.workspace_layout(self.active_workspace)
-            .into_iter()
+        self.tiled_slots_with_layout(&self.workspace_layout(self.active_workspace))
+    }
+
+    pub(crate) fn tiled_slots_with_layout(
+        &self,
+        layout: &[crate::workspaces::WindowPlacement],
+    ) -> Vec<(Window, Geometry)> {
+        layout
+            .iter()
             .filter(|entry| entry.4 && entry.5 && !entry.2 && !entry.3)
-            .map(|entry| (entry.0, entry.1))
+            .map(|entry| (entry.0.clone(), entry.1))
             .collect()
     }
 
     pub(crate) fn stack_weights(&self) -> Vec<(WindowId, u32)> {
         let workspace = &self.workspaces[self.active_workspace];
+        let (hidden, _) = workspace.hidden_mask();
         workspace
             .windows
             .iter()
-            .filter(|entry| {
-                entry.floating.is_none() && !entry.minimized && !workspace.hidden_by_parent(entry)
-            })
+            .enumerate()
+            .filter(|(i, entry)| entry.floating.is_none() && !entry.minimized && !hidden[*i])
             .skip(1)
-            .map(|entry| (entry.id, entry.stack_weight))
+            .map(|(_, entry)| (entry.id, entry.stack_weight))
             .collect()
     }
 

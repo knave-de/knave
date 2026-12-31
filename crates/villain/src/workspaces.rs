@@ -216,7 +216,7 @@ pub(crate) struct SplitContext {
 }
 
 type Geometry = Rectangle<i32, smithay::utils::Logical>;
-type WindowPlacement = (Window, Geometry, bool, bool, bool, bool);
+pub(crate) type WindowPlacement = (Window, Geometry, bool, bool, bool, bool);
 
 pub(crate) struct WorkspacePreviewScene {
     pub windows: Vec<(Window, Geometry)>,
@@ -390,18 +390,32 @@ fn window_identity(window: &Window) -> Option<(String, String)> {
 }
 
 impl Workspace {
-    fn stacking_path(&self, window: &Window) -> Vec<(bool, u64, u64)> {
-        let mut entry = self.windows.iter().find(|entry| entry.window == *window);
+    fn id_index(&self) -> std::collections::HashMap<WindowId, usize> {
+        self.windows
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| (entry.id, i))
+            .collect()
+    }
+
+    fn stacking_path_indexed(
+        &self,
+        index: usize,
+        id_to_index: &std::collections::HashMap<WindowId, usize>,
+    ) -> Vec<(bool, u64, u64)> {
+        let mut current = Some(index);
         let mut path = Vec::new();
         // Parent hints are client-controlled; bound traversal even for cycles.
         for _ in 0..self.windows.len() {
-            let Some(current) = entry.filter(|entry| entry.floating.is_some()) else {
+            let Some(idx) = current else {
                 break;
             };
-            path.push((current.stay_on_top, current.stacking_order, current.id.0));
-            entry = current
-                .parent
-                .and_then(|id| self.windows.iter().find(|e| e.id == id));
+            let entry = &self.windows[idx];
+            if entry.floating.is_none() {
+                break;
+            }
+            path.push((entry.stay_on_top, entry.stacking_order, entry.id.0));
+            current = entry.parent.and_then(|id| id_to_index.get(&id).copied());
         }
         path.reverse();
         path
@@ -423,16 +437,102 @@ impl Workspace {
             parent = self
                 .windows
                 .iter()
-                .find(|entry| entry.id == id)
-                .and_then(|entry| entry.parent);
+                .find(|candidate| candidate.id == id)
+                .and_then(|candidate| candidate.parent);
         }
         false
     }
 
+    fn descendant_of_indexed(
+        &self,
+        start: usize,
+        ancestor: WindowId,
+        id_to_index: &std::collections::HashMap<WindowId, usize>,
+    ) -> bool {
+        let mut parent = self.windows[start].parent;
+        for _ in 0..self.windows.len() {
+            let Some(id) = parent else {
+                break;
+            };
+            if id == ancestor {
+                return true;
+            }
+            parent = id_to_index
+                .get(&id)
+                .and_then(|&idx| self.windows[idx].parent);
+        }
+        false
+    }
+
+    /// Compute in O(W) time whether each window has any minimized ancestor.
+    /// Client-controlled parent hints may form cycles; active-stack marks break them.
+    pub(crate) fn hidden_mask(&self) -> (Vec<bool>, std::collections::HashMap<WindowId, usize>) {
+        let len = self.windows.len();
+        let id_to_index = self.id_index();
+        let mut memo: Vec<Option<bool>> = vec![None; len];
+        let mut visiting = vec![false; len];
+        let mut chain = Vec::new();
+        for start in 0..len {
+            if memo[start].is_some() {
+                continue;
+            }
+            chain.clear();
+            let mut cur = self.windows[start].parent;
+            let mut hidden = false;
+            let mut steps = 0usize;
+            while let Some(pid) = cur {
+                if steps >= len {
+                    break;
+                }
+                steps += 1;
+                let Some(&pidx) = id_to_index.get(&pid) else {
+                    break;
+                };
+                if self.windows[pidx].minimized {
+                    hidden = true;
+                    break;
+                }
+                if let Some(known) = memo[pidx] {
+                    hidden = known;
+                    break;
+                }
+                if visiting[pidx] {
+                    // Cycle with no minimized ancestor seen on this branch.
+                    break;
+                }
+                visiting[pidx] = true;
+                chain.push(pidx);
+                cur = self.windows[pidx].parent;
+            }
+            memo[start] = Some(hidden);
+            for idx in chain.drain(..) {
+                visiting[idx] = false;
+                if hidden {
+                    memo[idx] = Some(true);
+                }
+            }
+        }
+        (
+            memo.into_iter().map(|v| v.unwrap_or(false)).collect(),
+            id_to_index,
+        )
+    }
+
     fn hidden_by_parent(&self, entry: &WorkspaceWindow) -> bool {
-        self.windows
-            .iter()
-            .any(|parent| parent.minimized && self.descendant_of(entry, parent.id))
+        let mut parent = entry.parent;
+        for _ in 0..self.windows.len() {
+            let Some(id) = parent else {
+                break;
+            };
+            let Some(ancestor) = self.windows.iter().find(|candidate| candidate.id == id) else {
+                break;
+            };
+            if ancestor.minimized {
+                return true;
+            }
+            parent = ancestor.parent;
+        }
+        false
     }
 }
 
@@ -567,11 +667,21 @@ impl Villain {
     }
 
     pub(crate) fn split_under_pointer(&self) -> Option<SplitContext> {
+        let has_top_layer = self.layer_under_pointer(true).is_some();
+        let has_exclusive = self.exclusive_layer_focus().is_some();
+        self.split_under_pointer_with(has_top_layer, has_exclusive)
+    }
+
+    pub(crate) fn split_under_pointer_with(
+        &self,
+        has_top_layer: bool,
+        has_exclusive_layer: bool,
+    ) -> Option<SplitContext> {
         if !self.host_focused
             || self.pointer.is_grabbed()
             || self.keyboard.is_grabbed()
-            || self.exclusive_layer_focus().is_some()
-            || self.layer_under_pointer(true).is_some()
+            || has_exclusive_layer
+            || has_top_layer
         {
             return None;
         }
@@ -863,23 +973,23 @@ impl Villain {
 
     pub(crate) fn workspace_layout(&self, index: usize) -> Vec<WindowPlacement> {
         let workspace = &self.workspaces[index];
+        let (hidden, id_to_index) = workspace.hidden_mask();
         let fullscreen = workspace.fullscreen.filter(|id| {
-            workspace.windows.iter().any(|entry| {
-                entry.id == *id && !entry.minimized && !workspace.hidden_by_parent(entry)
-            })
+            id_to_index
+                .get(id)
+                .is_some_and(|&i| !workspace.windows[i].minimized && !hidden[i])
         });
         let maximized = workspace.maximized.filter(|id| {
-            workspace.windows.iter().any(|entry| {
-                entry.id == *id && !entry.minimized && !workspace.hidden_by_parent(entry)
-            })
+            id_to_index
+                .get(id)
+                .is_some_and(|&i| !workspace.windows[i].minimized && !hidden[i])
         });
         let exclusive = fullscreen.or(maximized);
         let count = workspace
             .windows
             .iter()
-            .filter(|entry| {
-                !entry.minimized && !workspace.hidden_by_parent(entry) && entry.floating.is_none()
-            })
+            .enumerate()
+            .filter(|(i, entry)| !entry.minimized && !hidden[*i] && entry.floating.is_none())
             .count();
         let output = self.workspace_output_geometry(index);
         let usable = self.workspace_usable_area(index);
@@ -891,11 +1001,10 @@ impl Villain {
         let weights: Vec<_> = workspace
             .windows
             .iter()
-            .filter(|entry| {
-                !entry.minimized && !workspace.hidden_by_parent(entry) && entry.floating.is_none()
-            })
+            .enumerate()
+            .filter(|(i, entry)| !entry.minimized && !hidden[*i] && entry.floating.is_none())
             .skip(1)
-            .map(|entry| entry.stack_weight)
+            .map(|(_, entry)| entry.stack_weight)
             .collect();
         let layout = master_stack_layout(
             area.size,
@@ -905,14 +1014,15 @@ impl Villain {
             &weights,
         );
         let mut tiles = layout.into_iter();
-        let mut result = Vec::new();
-        for entry in &workspace.windows {
+        let mut result = Vec::with_capacity(workspace.windows.len());
+        let mut keyed = Vec::with_capacity(workspace.windows.len());
+        for (i, entry) in workspace.windows.iter().enumerate() {
             let is_fullscreen = workspace.fullscreen == Some(entry.id);
             let is_maximized = workspace.maximized == Some(entry.id);
             let base = if let Some(rect) = entry.floating {
                 let (min, max) = self.window_constraints(&entry.window);
                 constrain_geometry(rect, output.size, min, max)
-            } else if !entry.minimized && !workspace.hidden_by_parent(entry) {
+            } else if !entry.minimized && !hidden[i] {
                 let (loc, size) = tiles.next().unwrap();
                 Rectangle::new(loc + area.loc, size)
             } else {
@@ -951,38 +1061,40 @@ impl Villain {
                 rect.size.h -= height;
             }
             let visible = !entry.minimized
-                && !workspace.hidden_by_parent(entry)
+                && !hidden[i]
                 && exclusive.is_none_or(|owner| {
                     owner == entry.id
-                        || (entry.floating.is_some() && workspace.descendant_of(entry, owner))
+                        || (entry.floating.is_some()
+                            && workspace.descendant_of_indexed(i, owner, &id_to_index))
                 });
-            result.push((
-                entry.window.clone(),
-                rect,
-                is_fullscreen,
-                is_maximized,
-                entry.floating.is_none(),
-                visible,
+            let is_tiled = entry.floating.is_none();
+            let layer = if is_fullscreen || is_maximized {
+                1u8
+            } else if is_tiled {
+                0u8
+            } else {
+                2u8
+            };
+            let path = if layer == 2 {
+                workspace.stacking_path_indexed(i, &id_to_index)
+            } else {
+                Vec::new()
+            };
+            keyed.push((
+                (layer, path),
+                (
+                    entry.window.clone(),
+                    rect,
+                    is_fullscreen,
+                    is_maximized,
+                    is_tiled,
+                    visible,
+                ),
             ));
         }
         // Map tiles first, then the expanded window, then its floating dialogs.
-        result.sort_by_cached_key(|(window, _, fullscreen, maximized, tiled, _)| {
-            let layer = if *fullscreen || *maximized {
-                1
-            } else if *tiled {
-                0
-            } else {
-                2
-            };
-            (
-                layer,
-                if layer == 2 {
-                    workspace.stacking_path(window)
-                } else {
-                    Vec::new()
-                },
-            )
-        });
+        keyed.sort_by(|a, b| a.0.cmp(&b.0));
+        result.extend(keyed.into_iter().map(|(_, placement)| placement));
         result
     }
 
@@ -1358,6 +1470,9 @@ impl Villain {
     }
 
     pub fn reap_children(&mut self) {
+        if !crate::shutdown::take_child_exited() {
+            return;
+        }
         let mut lock_exited = false;
         self.children
             .retain_mut(|(_, child)| match child.try_wait() {
@@ -2565,21 +2680,25 @@ impl Villain {
     }
 
     fn last_visible_window(&self, index: usize) -> Option<Window> {
-        let history = self.workspaces[index].focus_history.iter().rev().copied();
-        for id in history {
-            if self.window_is_visible(index, id) {
-                return self.workspaces[index]
-                    .windows
+        let layout = self.workspace_layout(index);
+        let windows = &self.workspaces[index].windows;
+        for id in self.workspaces[index].focus_history.iter().rev().copied() {
+            if let Some(entry) = windows.iter().find(|entry| entry.id == id)
+                && layout
                     .iter()
-                    .find(|entry| entry.id == id)
-                    .map(|entry| entry.window.clone());
+                    .any(|(window, _, _, _, _, visible)| *visible && *window == entry.window)
+            {
+                return Some(entry.window.clone());
             }
         }
-        self.workspaces[index]
-            .windows
+        windows
             .iter()
             .rev()
-            .find(|entry| self.window_is_visible(index, entry.id))
+            .find(|entry| {
+                layout
+                    .iter()
+                    .any(|(window, _, _, _, _, visible)| *visible && *window == entry.window)
+            })
             .map(|entry| entry.window.clone())
     }
 
@@ -2594,13 +2713,10 @@ impl Villain {
         {
             return true;
         }
-        self.workspaces[self.active_workspace]
-            .windows
-            .iter()
-            .any(|entry| {
-                self.window_is_visible(self.active_workspace, entry.id)
-                    && KeyboardFocus::for_window(&entry.window).as_ref() == Some(&focus)
-            })
+        let layout = self.workspace_layout(self.active_workspace);
+        layout.iter().any(|(window, _, _, _, _, visible)| {
+            *visible && KeyboardFocus::for_window(window).as_ref() == Some(&focus)
+        })
     }
 
     pub(crate) fn focus_managed_window(&mut self, window: &Window) -> bool {
@@ -2870,17 +2986,24 @@ impl Villain {
         self.input_window_at(self.pointer_location)
     }
 
-    fn input_window_at(
+    fn pointer_workspace_layout(
         &self,
         location: Point<f64, smithay::utils::Logical>,
-    ) -> Option<(Window, Point<i32, smithay::utils::Logical>)> {
-        // Match rendered bounds while a client retains an old or oversized buffer.
-        let pointer_location = location;
+    ) -> Option<(usize, Vec<WindowPlacement>)> {
         let workspace = if self.outputs_extended() {
-            self.workspace_at(pointer_location)?
+            self.workspace_at(location)?
         } else {
             self.active_workspace
         };
+        Some((workspace, self.workspace_layout(workspace)))
+    }
+
+    pub(crate) fn input_window_at_with_layout(
+        &self,
+        pointer_location: Point<f64, smithay::utils::Logical>,
+        workspace: usize,
+        layout: &[WindowPlacement],
+    ) -> Option<(Window, Point<i32, smithay::utils::Logical>)> {
         let animating = if self.outputs_extended() {
             self.output_for_workspace(workspace)
                 .is_some_and(|output| self.output_animating(output))
@@ -2891,7 +3014,6 @@ impl Villain {
         if animating && (!self.workspace_motion.active() || fullscreen.is_none()) {
             return None;
         }
-        let layout = self.workspace_layout(workspace);
         for window in self.space.elements().rev() {
             // Let XWayland process pointer enter during the slide, before
             // giving the fullscreen client X11 keyboard focus on completion.
@@ -2928,15 +3050,21 @@ impl Villain {
         None
     }
 
-    fn border_window_at(
+    fn input_window_at(
         &self,
         location: Point<f64, smithay::utils::Logical>,
     ) -> Option<(Window, Point<i32, smithay::utils::Logical>)> {
-        let workspace = if self.outputs_extended() {
-            self.workspace_at(location)?
-        } else {
-            self.active_workspace
-        };
+        // Match rendered bounds while a client retains an old or oversized buffer.
+        let (workspace, layout) = self.pointer_workspace_layout(location)?;
+        self.input_window_at_with_layout(location, workspace, &layout)
+    }
+
+    fn border_window_at_with_layout(
+        &self,
+        location: Point<f64, smithay::utils::Logical>,
+        workspace: usize,
+        layout: &[WindowPlacement],
+    ) -> Option<(Window, Point<i32, smithay::utils::Logical>)> {
         let animating = if self.outputs_extended() {
             self.output_for_workspace(workspace)
                 .is_some_and(|output| self.output_animating(output))
@@ -2946,7 +3074,6 @@ impl Villain {
         if animating {
             return None;
         }
-        let layout = self.workspace_layout(workspace);
         for window in self.space.elements().rev() {
             if self.outputs_extended() && self.workspace_for_window(window) != Some(workspace) {
                 continue;
@@ -2968,19 +3095,46 @@ impl Villain {
     }
 
     fn focus_layer_at(&mut self, location: Point<f64, smithay::utils::Logical>) -> bool {
+        let top_layer = self
+            .host_focused
+            .then(|| self.layer_at(location, true))
+            .flatten();
+        let ws_layout = self.pointer_workspace_layout(location);
+        let input_hit = ws_layout
+            .as_ref()
+            .and_then(|(ws, layout)| self.input_window_at_with_layout(location, *ws, layout));
+        let border_hit = if input_hit.is_none() {
+            ws_layout
+                .as_ref()
+                .and_then(|(ws, layout)| self.border_window_at_with_layout(location, *ws, layout))
+        } else {
+            None
+        };
+        self.focus_layer_at_with(
+            location,
+            top_layer.as_ref().and_then(|(_, _, f)| f.as_ref()),
+            input_hit.is_some() || border_hit.is_some(),
+        )
+    }
+
+    fn focus_layer_at_with(
+        &mut self,
+        location: Point<f64, smithay::utils::Logical>,
+        top_focus: Option<&KeyboardFocus>,
+        has_window_hit: bool,
+    ) -> bool {
         if let Some(focus) = self.exclusive_layer_focus() {
             self.focus_layer(focus);
             return true;
         }
         if self.host_focused
-            && let Some((_, _, Some(focus))) = self.layer_at(location, true)
+            && let Some(focus) = top_focus
         {
-            self.focus_layer(focus);
+            self.focus_layer(focus.clone());
             return true;
         }
         if self.host_focused
-            && self.input_window_at(location).is_none()
-            && self.border_window_at(location).is_none()
+            && !has_window_hit
             && let Some((_, _, Some(focus))) = self.layer_at(location, false)
         {
             self.focus_layer(focus);
@@ -2995,17 +3149,34 @@ impl Villain {
 
     pub(crate) fn focus_window_at(&mut self, location: Point<f64, smithay::utils::Logical>) {
         self.focus_output_at(location);
-        if self.focus_layer_at(location) {
+        let top_layer = self
+            .host_focused
+            .then(|| self.layer_at(location, true))
+            .flatten();
+        let ws_layout = self.pointer_workspace_layout(location);
+        let input_hit = ws_layout
+            .as_ref()
+            .and_then(|(ws, layout)| self.input_window_at_with_layout(location, *ws, layout));
+        let border_hit = if input_hit.is_none() {
+            ws_layout
+                .as_ref()
+                .and_then(|(ws, layout)| self.border_window_at_with_layout(location, *ws, layout))
+        } else {
+            None
+        };
+        let hit = input_hit.or(border_hit);
+        if self.focus_layer_at_with(
+            location,
+            top_layer.as_ref().and_then(|(_, _, f)| f.as_ref()),
+            hit.is_some(),
+        ) {
             return;
         }
-        if self.host_focused && matches!(self.layer_at(location, true), Some((_, _, None))) {
+        if self.host_focused && matches!(top_layer, Some((_, _, None))) {
             // A noninteractive panel receives the click, not the obscured window.
             self.restore_active_workspace_focus();
             return;
         }
-        let hit = self
-            .input_window_at(location)
-            .or_else(|| self.border_window_at(location));
         let keyboard_surface =
             hit.as_ref()
                 .filter(|_| self.host_focused)
@@ -3188,19 +3359,33 @@ impl Villain {
         if std::mem::take(&mut self.interaction_cleanup_pending) {
             self.release_pointer_buttons();
         }
-        let split_cursor =
-            (self.split_drag_active || self.split_under_pointer().is_some()).then(|| {
-                if self
-                    .master_position(self.active_workspace)
-                    .is_horizontal_split()
-                {
-                    smithay::input::pointer::CursorIcon::ColResize
-                } else {
-                    smithay::input::pointer::CursorIcon::RowResize
-                }
-            });
+        let has_top_layer = self.layer_under_pointer(true).is_some();
+        let has_exclusive_layer = self.exclusive_layer_focus().is_some();
+        let layout = self.workspace_layout(self.active_workspace);
+        let hit =
+            self.input_window_at_with_layout(self.pointer_location, self.active_workspace, &layout);
+        let split_hit = self.split_drag_active
+            || self
+                .split_under_pointer_with(has_top_layer, has_exclusive_layer)
+                .is_some();
+        let split_cursor = split_hit.then(|| {
+            if self
+                .master_position(self.active_workspace)
+                .is_horizontal_split()
+            {
+                smithay::input::pointer::CursorIcon::ColResize
+            } else {
+                smithay::input::pointer::CursorIcon::RowResize
+            }
+        });
         self.cursor.set_split_override(split_cursor);
-        self.update_interaction_cursor();
+        self.update_interaction_cursor_with(
+            has_top_layer,
+            has_exclusive_layer,
+            hit.as_ref(),
+            &layout,
+            split_hit,
+        );
     }
 
     pub fn remove_window(&mut self, surface: &ToplevelSurface) {
