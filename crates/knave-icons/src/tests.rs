@@ -132,6 +132,19 @@ fn hicolor_is_tried_before_other_themes_then_pixmaps() {
         [9, 9, 9, 255]
     );
     assert!(icons.load("missing", 48).unwrap().is_none());
+    assert_eq!(
+        icons.found_cache.get(&("shared".to_owned(), 48)),
+        Some(&Some(d.0.join("hicolor/48x48/apps/shared.png")))
+    );
+    assert_eq!(
+        icons.found_cache.get(&("missing".to_owned(), 48)),
+        Some(&None)
+    );
+    assert!(
+        icons.themes.as_ref().unwrap()[0]
+            .dir_order
+            .contains_key(&48)
+    );
 }
 
 #[test]

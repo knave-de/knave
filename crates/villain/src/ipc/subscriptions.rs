@@ -302,6 +302,13 @@ mod tests {
             let frame = subscriptions
                 .prepare_snapshot(snapshot.clone())
                 .expect("visibility change emits snapshot");
+            let mut expected = serde_json::to_vec(&DesktopResponse::Snapshot(DesktopSnapshot {
+                generation,
+                ..snapshot.clone()
+            }))
+            .unwrap();
+            expected.push(b'\n');
+            assert_eq!(&*frame, expected.as_slice());
             let DesktopResponse::Snapshot(published) = serde_json::from_slice(&frame).unwrap()
             else {
                 panic!("expected a snapshot");

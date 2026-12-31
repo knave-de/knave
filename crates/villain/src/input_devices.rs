@@ -260,6 +260,16 @@ mod tests {
     }
 
     #[test]
+    fn pathological_wildcards_finish_quickly() {
+        let pattern = "*a*a*a*a*a*a*a*a*b";
+        let input = "a".repeat(60);
+        let started = std::time::Instant::now();
+        assert!(!matches(pattern, &input));
+        assert!(matches(pattern, &format!("{input}b")));
+        assert!(started.elapsed() < std::time::Duration::from_millis(50));
+    }
+
+    #[test]
     fn enabled_defaults_to_true_and_the_last_matching_rule_wins() {
         use knave_config::CompositorDeviceConfig;
 

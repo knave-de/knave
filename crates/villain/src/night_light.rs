@@ -408,8 +408,18 @@ mod tests {
                 .unwrap();
         assert_close(sample_rgba(&mut renderer, &mut frame5, 4, 4), gains(2500));
 
-        // Disabling drops the cached target immediately.
+        // Frame 6: third output (slot 2) grows dynamically without panicking.
+        let out6 = night
+            .apply(2, &mut renderer, small, 1.0, vec![left_el()])
+            .unwrap();
+        assert_eq!(night.cache.len(), 3);
+        let mut frame6 =
+            crate::appearance::render::render_night_texture(&mut renderer, small_phys, 1.0, &out6)
+                .unwrap();
+        assert_close(sample_rgba(&mut renderer, &mut frame6, 4, 4), gains(2500));
+
+        // Disabling drops all cached targets immediately.
         night.set(None).unwrap();
-        assert!(night.cache.iter().all(Option::is_none));
+        assert!(night.cache.is_empty());
     }
 }
