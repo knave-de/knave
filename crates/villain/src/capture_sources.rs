@@ -31,10 +31,10 @@ impl ForeignToplevelListHandler for Villain {
     }
 }
 
-pub(crate) fn update_windows(state: &mut Villain) {
-    let info = state.window_info();
+pub(crate) fn update_windows(state: &mut Villain, info: &[knave_desktop_api::WindowSummary]) {
+    let live: std::collections::HashSet<u64> = info.iter().map(|window| window.id.0).collect();
     state.capture.windows.retain(|id, handle| {
-        if info.iter().any(|window| window.id.0 == *id) {
+        if live.contains(id) {
             return true;
         }
         state.foreign_toplevel_state.remove_toplevel(handle);

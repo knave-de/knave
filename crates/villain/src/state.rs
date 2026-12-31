@@ -14,7 +14,7 @@ use smithay::{
     input::{SeatHandler, SeatState, keyboard::KeyboardHandle},
     reexports::{
         calloop::{
-            EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction,
+            EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
             generic::Generic,
             timer::{TimeoutAction, Timer},
         },
@@ -185,8 +185,8 @@ pub struct Villain {
     )>,
     pub repaint_needed: bool,
     pub frame_clock: crate::frame_clock::FrameClock,
-    cursor_timer_generation: u64,
-    heap_trim_generation: u64,
+    cursor_timer_token: Option<RegistrationToken>,
+    heap_trim_timer_token: Option<RegistrationToken>,
     pub(crate) loop_handle: LoopHandle<'static, Self>,
 }
 
@@ -389,8 +389,8 @@ impl Villain {
             titlebar_click: None,
             repaint_needed: true,
             frame_clock: Default::default(),
-            cursor_timer_generation: 0,
-            heap_trim_generation: 0,
+            cursor_timer_token: None,
+            heap_trim_timer_token: None,
             loop_handle: event_loop.handle(),
         }
     }
@@ -497,44 +497,44 @@ impl Villain {
     }
 
     /// Schedule exactly one future wake-up for an animated server cursor.
-    /// Incrementing the generation makes older one-shot timers harmless.
+    /// Removes any pending timer instead of letting superseded timers wake the loop.
     pub fn schedule_cursor_frame(&mut self, delay: Option<std::time::Duration>) {
-        self.cursor_timer_generation = self.cursor_timer_generation.wrapping_add(1);
-        let generation = self.cursor_timer_generation;
+        if let Some(token) = self.cursor_timer_token.take() {
+            self.loop_handle.remove(token);
+        }
         let Some(delay) = delay else {
             return;
         };
-        let result =
-            self.loop_handle
-                .insert_source(Timer::from_duration(delay), move |_, _, state| {
-                    if state.cursor_timer_generation == generation {
-                        state.request_repaint();
-                    }
-                    TimeoutAction::Drop
-                });
-        if let Err(error) = result {
-            tracing::warn!(%error, "could not schedule cursor animation frame");
+        match self
+            .loop_handle
+            .insert_source(Timer::from_duration(delay), move |_, _, state| {
+                state.cursor_timer_token = None;
+                state.request_repaint();
+                TimeoutAction::Drop
+            }) {
+            Ok(token) => self.cursor_timer_token = Some(token),
+            Err(error) => tracing::warn!(%error, "could not schedule cursor animation frame"),
         }
     }
 
     /// Returns memory freed by closing windows once their buffers have been
-    /// dropped. Newer requests supersede older timers, so closing several
+    /// dropped. Newer requests replace older timers, so closing several
     /// windows trims once. Overview hides do not trim: a reopen would fault
     /// the freed pages back in while building its first frame.
     pub(crate) fn schedule_heap_trim(&mut self) {
-        self.heap_trim_generation = self.heap_trim_generation.wrapping_add(1);
-        let generation = self.heap_trim_generation;
-        let result = self.loop_handle.insert_source(
+        if let Some(token) = self.heap_trim_timer_token.take() {
+            self.loop_handle.remove(token);
+        }
+        match self.loop_handle.insert_source(
             Timer::from_duration(std::time::Duration::from_secs(1)),
             move |_, _, state| {
-                if state.heap_trim_generation == generation {
-                    crate::heap::trim();
-                }
+                state.heap_trim_timer_token = None;
+                crate::heap::trim();
                 TimeoutAction::Drop
             },
-        );
-        if let Err(error) = result {
-            tracing::debug!(%error, "could not schedule heap trim");
+        ) {
+            Ok(token) => self.heap_trim_timer_token = Some(token),
+            Err(error) => tracing::debug!(%error, "could not schedule heap trim"),
         }
     }
 

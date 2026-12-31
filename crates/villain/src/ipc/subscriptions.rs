@@ -145,8 +145,11 @@ impl Subscriptions {
             .snapshot
             .as_ref()
             .expect("snapshot initialized before subscription");
-        let mut frame = serde_json::to_vec(&DesktopResponse::Snapshot(snapshot.clone()))
-            .expect("snapshot serializes");
+        // Matches `DesktopResponse::Snapshot` (`tag = "type", content = "payload"`)
+        // without cloning the entire snapshot just to serialize it.
+        let mut frame = Vec::from(&b"{\"type\":\"snapshot\",\"payload\":"[..]);
+        serde_json::to_writer(&mut frame, snapshot).expect("snapshot serializes");
+        frame.extend_from_slice(b"}");
         if frame.len() as u64 >= MAX_SNAPSHOT_FRAME_BYTES {
             frame = serde_json::to_vec(&DesktopResponse::Error(DesktopError {
                 code: DesktopErrorCode::Unavailable,

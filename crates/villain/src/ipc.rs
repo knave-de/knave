@@ -1054,13 +1054,14 @@ impl Villain {
             self.request_repaint();
         }
         self.desktop_state_dirty = false;
-        crate::capture_sources::update_windows(self);
+        let windows = self.window_info();
+        crate::capture_sources::update_windows(self, &windows);
         let snapshot = DesktopSnapshot {
             generation: 0,
             overview_visible: self.overview_visible,
             overview_layout: self.overview_visible.then(|| self.overview_layout()),
             workspaces: self.workspace_info(),
-            windows: self.window_info(),
+            windows,
         };
         crate::foreign_toplevel::publish(self, &snapshot.windows);
         crate::ext_workspace::publish(self, &snapshot.workspaces);

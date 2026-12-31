@@ -305,10 +305,42 @@ pub(super) fn shadow_element(
             .abs()
             .max(i32::from(shadow.offset_y).abs())
         + 1;
-    let area = Rectangle::new(
-        (body.loc.x - extent, body.loc.y - extent).into(),
-        (body.size.w + extent * 2, body.size.h + extent * 2).into(),
-    );
+    let left = body.loc.x - extent;
+    let top = body.loc.y - extent;
+    let right = body.loc.x + body.size.w + extent;
+    let bottom = body.loc.y + body.size.h + extent;
+    // Clip each side to its outer strip plus rounded-corner cutouts so opaque
+    // window interiors are never shaded 4-12x over.
+    let (x0, y0, x1, y1) = match side {
+        0 => {
+            let corner = radii[0].max(radii[1]).ceil() as i32 + 1;
+            (left, top, right, (body.loc.y + corner).min(bottom))
+        }
+        1 => {
+            let corner = radii[1].max(radii[2]).ceil() as i32 + 1;
+            (
+                (body.loc.x + body.size.w - corner).max(left),
+                top,
+                right,
+                bottom,
+            )
+        }
+        2 => {
+            let corner = radii[2].max(radii[3]).ceil() as i32 + 1;
+            (
+                left,
+                (body.loc.y + body.size.h - corner).max(top),
+                right,
+                bottom,
+            )
+        }
+        3 => {
+            let corner = radii[3].max(radii[0]).ceil() as i32 + 1;
+            (left, top, (body.loc.x + corner).min(right), bottom)
+        }
+        _ => (left, top, right, bottom),
+    };
+    let area = Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into());
     shape(
         program,
         area,

@@ -5,7 +5,7 @@
 //! output is SDR sRGB and no visible surface declares a non-sRGB description,
 //! the pipeline returns the original elements untouched (zero overhead).
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use smithay::{
     backend::{
@@ -39,10 +39,32 @@ use crate::{
 
 const MAX_PIXELS: i64 = 36 * 1024 * 1024;
 
+type Key = (
+    smithay::backend::renderer::element::Id,
+    smithay::backend::renderer::utils::CommitCounter,
+    Rectangle<i32, Physical>,
+    u32,
+);
+
+/// Persistent per-output intermediate target so HDR / wide-gamut frames reuse
+/// one texture with partial damage tracking instead of allocating a new FP16
+/// buffer every frame (16-66 MiB/frame at 1080p-4K).
+struct ColorSlot {
+    texture: GlesTexture,
+    pixels: Size<i32, Physical>,
+    output_scale: f64,
+    tracker: OutputDamageTracker,
+    damage_valid: bool,
+    buffer: Option<TextureBuffer<GlesTexture>>,
+    keys: Vec<Key>,
+    size: Size<i32, Logical>,
+}
+
 #[derive(Default)]
 pub(crate) struct ColorPipeline {
     program: Option<GlesTexProgram>,
     fp16_supported: Option<bool>,
+    slots: HashMap<String, ColorSlot>,
 }
 
 impl ColorPipeline {
@@ -106,11 +128,13 @@ impl ColorPipeline {
             .map_err(EffectError::Renderer)
     }
 
-    /// Transform `elements` into `output_desc` through an FP16/linear intermediate
-    /// buffer when the output is HDR or the active workspace carries a non-sRGB
-    /// surface description.
+    /// Transform `elements` into `output_desc` through a persistent per-output
+    /// FP16/linear intermediate buffer when the output is HDR or the active
+    /// workspace carries a non-sRGB surface description.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply(
         &mut self,
+        output_name: &str,
         renderer: &mut GlesRenderer,
         output_desc: &ColorDescription,
         source_desc: Option<&ColorDescription>,
@@ -126,6 +150,8 @@ impl ColorPipeline {
                     || src.luminances.max > output_desc.luminances.max * 1.02
             });
         if !needs_transform {
+            // Release intermediate VRAM immediately once color transform is unused.
+            self.slots.remove(output_name);
             return Ok(elements);
         }
         let pixels: Size<i32, Physical> = size.to_physical_precise_round(output_scale);
@@ -133,20 +159,75 @@ impl ColorPipeline {
         {
             return Err(EffectError::TargetTooLarge);
         }
-        let mut texture = self.create_intermediate(renderer, pixels)?;
-        {
-            let mut framebuffer = renderer.bind(&mut texture).map_err(EffectError::Renderer)?;
-            let mut tracker = OutputDamageTracker::new(pixels, output_scale, Transform::Normal);
-            tracker
-                .render_output(
-                    renderer,
-                    &mut framebuffer,
-                    0,
-                    &elements,
-                    [0.0, 0.0, 0.0, 1.0],
+        let keys: Vec<Key> = elements
+            .iter()
+            .map(|e| {
+                (
+                    e.id().clone(),
+                    e.current_commit(),
+                    e.geometry(Scale::from(output_scale)),
+                    e.alpha().to_bits(),
                 )
-                .map_err(EffectError::Damage)?;
+            })
+            .collect();
+        let target_matches = self.slots.get(output_name).is_some_and(|entry| {
+            entry.pixels == pixels && entry.output_scale.to_bits() == output_scale.to_bits()
+        });
+        if !target_matches {
+            self.slots.remove(output_name);
+            let texture = self.create_intermediate(renderer, pixels)?;
+            self.slots.insert(
+                output_name.to_owned(),
+                ColorSlot {
+                    texture,
+                    pixels,
+                    output_scale,
+                    tracker: OutputDamageTracker::new(pixels, output_scale, Transform::Normal),
+                    damage_valid: false,
+                    buffer: None,
+                    keys: Vec::new(),
+                    size,
+                },
+            );
         }
+        let entry = self
+            .slots
+            .get_mut(output_name)
+            .expect("color slot initialized above");
+        let scene_hit = entry.damage_valid && entry.keys == keys && entry.size == size;
+        if !scene_hit || entry.buffer.is_none() {
+            let age = usize::from(entry.damage_valid);
+            // Invalidate before rendering so a failed frame cannot leave stale pixels valid.
+            entry.damage_valid = false;
+            entry.buffer = None;
+            {
+                let mut framebuffer = renderer
+                    .bind(&mut entry.texture)
+                    .map_err(EffectError::Renderer)?;
+                entry
+                    .tracker
+                    .render_output(
+                        renderer,
+                        &mut framebuffer,
+                        age,
+                        &elements,
+                        [0.0, 0.0, 0.0, 1.0],
+                    )
+                    .map_err(EffectError::Damage)?;
+            }
+            entry.damage_valid = true;
+            entry.keys = keys;
+            entry.size = size;
+            entry.buffer = Some(TextureBuffer::from_texture(
+                renderer,
+                entry.texture.clone(),
+                1,
+                Transform::Normal,
+                None,
+            ));
+        }
+        // Clone the reusable buffer handle before ensuring the shader program (borrow split).
+        let buffer = entry.buffer.clone().expect("color buffer initialized");
         let program = self.ensure_program(renderer)?.clone();
         // Untagged desktop surfaces are SDR sRGB; anchor their white at the
         // output's configured SDR reference luminance when driving an HDR display.
@@ -163,7 +244,6 @@ impl ColorPipeline {
             output_desc.luminances.reference
         };
         let matrix = gamut_matrix_col_major(src.primaries, output_desc.primaries);
-        let buffer = TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None);
         let inner = TextureRenderElement::from_texture_buffer(
             (0.0, 0.0),
             &buffer,
@@ -195,8 +275,6 @@ impl ColorPipeline {
                 Uniform::new("dst_max_nits", output_desc.luminances.max as f32),
             ],
         );
-        let _ = Scale::<f64>::from(output_scale);
-        let _ = elements.iter().map(Element::current_commit).count();
         Ok(vec![OverviewRenderElement::Night(element)])
     }
 }
@@ -241,12 +319,15 @@ impl Villain {
         scale: f64,
         elements: Vec<OverviewRenderElement>,
     ) -> Result<Vec<OverviewRenderElement>, EffectError> {
-        if !resolve_color_management_enabled(&self.config.output.display, &output.name()) {
+        let output_name = output.name();
+        if !resolve_color_management_enabled(&self.config.output.display, &output_name) {
+            self.color_pipeline.slots.remove(&output_name);
             return Ok(elements);
         }
         let output_desc = self.output_color_description_for_hdr(output, hdr_active);
         let source_desc = self.active_source_color_description(output);
         self.color_pipeline.apply(
+            &output_name,
             renderer,
             &output_desc,
             source_desc.as_deref(),
