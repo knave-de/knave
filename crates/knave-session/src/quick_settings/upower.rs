@@ -28,7 +28,15 @@ where
     T: TryFrom<zbus::zvariant::OwnedValue>,
     <T as TryFrom<zbus::zvariant::OwnedValue>>::Error: Into<zbus::Error>,
 {
-    let proxy = zbus::Proxy::new(connection, NAME, path, DEVICE_IFACE)
+    let proxy = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(connection)
+        .destination(NAME)
+        .map_err(|e| e.to_string())?
+        .path(path)
+        .map_err(|e| e.to_string())?
+        .interface(DEVICE_IFACE)
+        .map_err(|e| e.to_string())?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
         .await
         .map_err(|e| e.to_string())?;
     proxy.get_property(name).await.map_err(|e| e.to_string())

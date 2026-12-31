@@ -123,48 +123,151 @@ fn downscale_if_large(src: &[u8], w: u32, h: u32, max_dim: u32) -> (Vec<u8>, u32
 }
 
 fn box_blur_rgba(buf: &mut [u8], w: u32, h: u32, radius: u32) {
-    let r = radius as i32;
+    let r = radius as usize;
     let wu = w as usize;
     let hu = h as usize;
+    if r == 0 || wu == 0 || hu == 0 {
+        return;
+    }
     let mut temp = vec![0u8; buf.len()];
-    // Horizontal pass
+    // Horizontal sliding-window pass: O(W*H) independent of radius.
     for y in 0..hu {
-        for x in 0..wu {
-            let mut sum = [0u32; 4];
-            let mut count = 0u32;
-            let x0 = (x as i32 - r).max(0) as usize;
-            let x1 = (x as i32 + r).min(wu as i32 - 1) as usize;
-            for sx in x0..=x1 {
-                let i = (y * wu + sx) * 4;
-                for c in 0..4 {
-                    sum[c] += buf[i + c] as u32;
-                }
-                count += 1;
+        let row = y * wu;
+        let mut sum = [0u32; 4];
+        let mut count = 0u32;
+        let init_end = r.min(wu - 1);
+        for sx in 0..=init_end {
+            let i = (row + sx) * 4;
+            for c in 0..4 {
+                sum[c] += buf[i + c] as u32;
             }
-            let di = (y * wu + x) * 4;
+            count += 1;
+        }
+        for x in 0..wu {
+            let di = (row + x) * 4;
             for c in 0..4 {
                 temp[di + c] = (sum[c] / count) as u8;
             }
-        }
-    }
-    // Vertical pass
-    for y in 0..hu {
-        let y0 = (y as i32 - r).max(0) as usize;
-        let y1 = (y as i32 + r).min(hu as i32 - 1) as usize;
-        for x in 0..wu {
-            let mut sum = [0u32; 4];
-            let mut count = 0u32;
-            for sy in y0..=y1 {
-                let i = (sy * wu + x) * 4;
+            if x >= r {
+                let ri = (row + x - r) * 4;
                 for c in 0..4 {
-                    sum[c] += temp[i + c] as u32;
+                    sum[c] -= buf[ri + c] as u32;
+                }
+                count -= 1;
+            }
+            let add_x = x + r + 1;
+            if add_x < wu {
+                let ai = (row + add_x) * 4;
+                for c in 0..4 {
+                    sum[c] += buf[ai + c] as u32;
                 }
                 count += 1;
             }
+        }
+    }
+    // Vertical sliding-window pass: O(W*H) independent of radius.
+    for x in 0..wu {
+        let mut sum = [0u32; 4];
+        let mut count = 0u32;
+        let init_end = r.min(hu - 1);
+        for sy in 0..=init_end {
+            let i = (sy * wu + x) * 4;
+            for c in 0..4 {
+                sum[c] += temp[i + c] as u32;
+            }
+            count += 1;
+        }
+        for y in 0..hu {
             let di = (y * wu + x) * 4;
             for c in 0..4 {
                 buf[di + c] = (sum[c] / count) as u8;
             }
+            if y >= r {
+                let ri = ((y - r) * wu + x) * 4;
+                for c in 0..4 {
+                    sum[c] -= temp[ri + c] as u32;
+                }
+                count -= 1;
+            }
+            let add_y = y + r + 1;
+            if add_y < hu {
+                let ai = (add_y * wu + x) * 4;
+                for c in 0..4 {
+                    sum[c] += temp[ai + c] as u32;
+                }
+                count += 1;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::box_blur_rgba;
+
+    fn naive_box_blur_rgba(buf: &mut [u8], w: u32, h: u32, radius: u32) {
+        let r = radius as i32;
+        let wu = w as usize;
+        let hu = h as usize;
+        let mut temp = vec![0u8; buf.len()];
+        for y in 0..hu {
+            for x in 0..wu {
+                let mut sum = [0u32; 4];
+                let mut count = 0u32;
+                let x0 = (x as i32 - r).max(0) as usize;
+                let x1 = (x as i32 + r).min(wu as i32 - 1) as usize;
+                for sx in x0..=x1 {
+                    let i = (y * wu + sx) * 4;
+                    for c in 0..4 {
+                        sum[c] += buf[i + c] as u32;
+                    }
+                    count += 1;
+                }
+                let di = (y * wu + x) * 4;
+                for c in 0..4 {
+                    temp[di + c] = (sum[c] / count) as u8;
+                }
+            }
+        }
+        for y in 0..hu {
+            let y0 = (y as i32 - r).max(0) as usize;
+            let y1 = (y as i32 + r).min(hu as i32 - 1) as usize;
+            for x in 0..wu {
+                let mut sum = [0u32; 4];
+                let mut count = 0u32;
+                for sy in y0..=y1 {
+                    let i = (sy * wu + x) * 4;
+                    for c in 0..4 {
+                        sum[c] += temp[i + c] as u32;
+                    }
+                    count += 1;
+                }
+                let di = (y * wu + x) * 4;
+                for c in 0..4 {
+                    buf[di + c] = (sum[c] / count) as u8;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sliding_window_box_blur_matches_naive_pixels() {
+        for (w, h, radius) in [
+            (1, 1, 0),
+            (5, 3, 10),
+            (37, 23, 0),
+            (37, 23, 1),
+            (37, 23, 8),
+            (37, 23, 24),
+        ] {
+            let seed: Vec<u8> = (0..(w * h * 4) as usize)
+                .map(|i| ((i * 73 + 19) % 256) as u8)
+                .collect();
+            let mut fast = seed.clone();
+            let mut slow = seed;
+            box_blur_rgba(&mut fast, w, h, radius);
+            naive_box_blur_rgba(&mut slow, w, h, radius);
+            assert_eq!(fast, slow, "mismatch for {w}x{h} radius={radius}");
         }
     }
 }

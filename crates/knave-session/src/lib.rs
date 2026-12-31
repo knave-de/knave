@@ -44,6 +44,8 @@ const MAX_RESTARTS: u32 = 3;
 const XWAYLAND_WAIT: Duration = Duration::from_secs(60);
 
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(unix)]
+static WAKE_WRITE_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
 #[derive(Debug, Error)]
 pub enum SessionError {
@@ -113,6 +115,7 @@ fn supervise(
 ) -> Result<(), SessionError> {
     SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
     install_signal_handlers();
+    let wake_pipe = WakePipe::install();
     let runtime = runtime_directory()?;
     let settings = gtk_settings::Policy::start(&runtime, config.effective_gtk_button_layout())?;
     let profile = Some(settings.profile());
@@ -253,10 +256,14 @@ fn supervise(
         reap_startup_commands(&mut startup_commands);
 
         let restart = config.session.restart_on_failure;
+        let mut next_retry: Option<Instant> = None;
         for shell in &mut shells {
             shell.poll(restart);
+            if let Some(at) = shell.retry_at {
+                next_retry = Some(next_retry.map_or(at, |best| best.min(at)));
+            }
         }
-        thread::sleep(POLL_INTERVAL);
+        wake_pipe.wait(next_retry);
     }
 }
 
@@ -979,25 +986,138 @@ fn bind_to_parent_lifetime(command: &mut Command) {
 #[cfg(not(target_os = "linux"))]
 fn bind_to_parent_lifetime(_command: &mut Command) {}
 
-extern "C" fn request_shutdown(_: i32) {
+extern "C" fn notify_supervisor_signal(_: i32) {
+    #[cfg(unix)]
+    {
+        let fd = WAKE_WRITE_FD.load(Ordering::Relaxed);
+        if fd >= 0 {
+            let byte = 1u8;
+            unsafe {
+                #[cfg(target_os = "linux")]
+                let saved_errno = *libc::__errno_location();
+                let _ = libc::write(fd, (&byte as *const u8).cast(), 1);
+                #[cfg(target_os = "linux")]
+                {
+                    *libc::__errno_location() = saved_errno;
+                }
+            }
+        }
+    }
+}
+
+extern "C" fn request_shutdown(sig: i32) {
     SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+    notify_supervisor_signal(sig);
 }
 
 fn install_signal_handlers() {
     #[cfg(unix)]
     unsafe {
-        libc::signal(
-            libc::SIGINT,
-            request_shutdown as *const () as libc::sighandler_t,
-        );
-        libc::signal(
-            libc::SIGTERM,
-            request_shutdown as *const () as libc::sighandler_t,
-        );
-        libc::signal(
-            libc::SIGHUP,
-            request_shutdown as *const () as libc::sighandler_t,
-        );
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = request_shutdown as *const () as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut());
+        libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut());
+        libc::sigaction(libc::SIGHUP, &action, std::ptr::null_mut());
+
+        // Wake the supervisor on child exit instead of polling every 50 ms.
+        let mut chld: libc::sigaction = std::mem::zeroed();
+        chld.sa_sigaction = notify_supervisor_signal as *const () as libc::sighandler_t;
+        chld.sa_flags = libc::SA_RESTART | libc::SA_NOCLDSTOP;
+        libc::sigemptyset(&mut chld.sa_mask);
+        libc::sigaction(libc::SIGCHLD, &chld, std::ptr::null_mut());
+    }
+}
+
+#[cfg(unix)]
+struct WakePipe {
+    read_fd: i32,
+    write_fd: i32,
+}
+
+#[cfg(unix)]
+impl WakePipe {
+    fn install() -> Option<Self> {
+        let mut fds = [0i32; 2];
+        // SAFETY: creating a private non-blocking self-pipe for signal wakeups.
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
+            return None;
+        }
+        WAKE_WRITE_FD.store(fds[1], Ordering::Release);
+        Some(Self {
+            read_fd: fds[0],
+            write_fd: fds[1],
+        })
+    }
+
+    fn wait(&self, next_retry: Option<Instant>) {
+        let timeout_ms = match next_retry {
+            Some(at) => {
+                let remaining = at.saturating_duration_since(Instant::now());
+                remaining.as_millis().min(i32::MAX as u128) as i32
+            }
+            None => -1,
+        };
+        if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut pfd = libc::pollfd {
+            fd: self.read_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pfd` points to a valid single-element pollfd referencing our open read fd.
+        unsafe {
+            let _ = libc::poll(&mut pfd, 1, timeout_ms);
+        }
+        let mut buf = [0u8; 64];
+        loop {
+            // SAFETY: draining our non-blocking pipe read fd into a local stack buffer.
+            let n = unsafe { libc::read(self.read_fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for WakePipe {
+    fn drop(&mut self) {
+        WAKE_WRITE_FD.store(-1, Ordering::Release);
+        unsafe {
+            libc::close(self.read_fd);
+            libc::close(self.write_fd);
+        }
+    }
+}
+
+#[cfg(unix)]
+trait WaitOrSleep {
+    fn wait(&self, next_retry: Option<Instant>);
+}
+
+#[cfg(unix)]
+impl WaitOrSleep for Option<WakePipe> {
+    fn wait(&self, next_retry: Option<Instant>) {
+        match self {
+            Some(pipe) => pipe.wait(next_retry),
+            None => thread::sleep(POLL_INTERVAL),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+struct WakePipe;
+
+#[cfg(not(unix))]
+impl WakePipe {
+    fn install() -> Self {
+        Self
+    }
+    fn wait(&self, _next_retry: Option<Instant>) {
+        thread::sleep(POLL_INTERVAL);
     }
 }
 

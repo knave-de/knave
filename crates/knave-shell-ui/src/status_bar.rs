@@ -278,6 +278,39 @@ impl StatusBar {
         status: crate::status_icons::SystemStatus,
         config: &BarConfig,
     ) -> Self {
+        Self::with_config_and_policy(
+            revision,
+            width,
+            height,
+            desktop,
+            notifications_enabled,
+            notifications,
+            applets,
+            focused_icon,
+            current,
+            status,
+            config,
+            None,
+        )
+        .expect("bundled shell theme stylesheet is valid")
+    }
+
+    /// Compose the bar and apply an optional user theme policy in a single stylesheet parse.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_config_and_policy(
+        revision: u64,
+        width: f32,
+        height: f32,
+        desktop: Option<&DesktopSnapshot>,
+        notifications_enabled: bool,
+        notifications: Option<&NotificationSnapshot>,
+        applets: &[Applet],
+        focused_icon: Option<&knave_ui::UiImage>,
+        current: CurrentWorkspace<'_>,
+        status: crate::status_icons::SystemStatus,
+        config: &BarConfig,
+        user_theme: Option<(knave_ui::toolkit::ThemePolicy, &str)>,
+    ) -> Result<Self, knave_ui::toolkit::StylesheetError> {
         let metrics = Metrics::new(height);
         let focus = desktop.and_then(|snapshot| current.window(snapshot));
         let title = focus
@@ -352,7 +385,12 @@ impl StatusBar {
 
         let theme = knave_ui::toolkit::Theme::Dark;
         let toolkit_root = build_toolkit_root(&scene, desktop, current, config.position);
-        let toolkit_scene = build_toolkit_scene(toolkit_root.clone(), theme);
+        let toolkit_scene = if let Some((policy, css)) = user_theme {
+            scene.set_theme_policy(policy);
+            build_toolkit_scene_with_policy(toolkit_root.clone(), policy, css)?
+        } else {
+            build_toolkit_scene(toolkit_root.clone(), theme)
+        };
         let mut result = Self {
             status,
             scene,
@@ -362,7 +400,7 @@ impl StatusBar {
             size: [width, height],
         };
         result.refresh_toolkit_output();
-        result
+        Ok(result)
     }
 }
 
@@ -1472,6 +1510,17 @@ fn build_toolkit_scene(root: Element, theme: knave_ui::toolkit::Theme) -> Toolki
         .set_desktop_theme(theme, crate::styles::STYLESHEET)
         .expect("shared shell stylesheet is valid");
     toolkit_scene
+}
+
+fn build_toolkit_scene_with_policy(
+    root: Element,
+    policy: knave_ui::toolkit::ThemePolicy,
+    css: &str,
+) -> Result<ToolkitScene, knave_ui::toolkit::StylesheetError> {
+    let mut toolkit_scene = ToolkitScene::new(crate::styles::root(root, policy.scheme))
+        .expect("status bar element identities are unique");
+    toolkit_scene.set_theme_policy_stylesheets(policy, crate::styles::STYLESHEET, css)?;
+    Ok(toolkit_scene)
 }
 
 struct StatusTextMetrics;

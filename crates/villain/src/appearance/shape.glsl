@@ -27,11 +27,12 @@ void main() {
         // Partition by nearest box edge. Side settings do not bleed onto opposite edges.
         vec4 edge = vec4(-p.y, p.x-body.z, p.y-body.w, -p.x);
         float selected = side < 0.5 ? edge.x : side < 1.5 ? edge.y : side < 2.5 ? edge.z : edge.w;
-        if (selected < max(max(edge.x, edge.y), max(edge.z, edge.w)) || d < 0.0) { gl_FragColor = vec4(0.0); return; }
+        if (selected < max(max(edge.x, edge.y), max(edge.z, edge.w)) || d < 0.0) discard;
         float shifted = distance_box(p - shadow_data.xy, body.zw, radii) - shadow_data.w;
         float sigma = max(shadow_data.z, 0.25);
-        float strength = exp(-0.5 * pow(max(shifted, 0.0) / sigma, 2.0));
-        if (shifted > sigma * 4.0) strength = 0.0;
+        if (shifted > sigma * 4.0) discard;
+        float t = max(shifted, 0.0) / sigma;
+        float strength = exp(-0.5 * t * t);
         float a = shadow_color.a * strength * alpha;
         gl_FragColor = vec4(shadow_color.rgb * a, a);
         return;

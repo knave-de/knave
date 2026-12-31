@@ -79,13 +79,13 @@ async fn snapshot(connection: &Connection, details: bool) -> zbus::Result<Networ
         ..Network::default()
     };
     for path in active.into_iter().take(64) {
-        let active = Proxy::new(
-            connection,
-            NAME,
-            path,
-            "org.freedesktop.NetworkManager.Connection.Active",
-        )
-        .await?;
+        let active = zbus::proxy::Builder::<Proxy<'_>>::new(connection)
+            .destination(NAME)?
+            .path(path)?
+            .interface("org.freedesktop.NetworkManager.Connection.Active")?
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await?;
         if !matches!(active.get_property::<u32>("State").await, Ok(2)) {
             continue;
         }
@@ -93,13 +93,13 @@ async fn snapshot(connection: &Connection, details: bool) -> zbus::Result<Networ
             "802-3-ethernet" if result.ethernet.is_none() => {
                 let devices: Vec<OwnedObjectPath> = active.get_property("Devices").await?;
                 if let Some(path) = devices.into_iter().next() {
-                    let device = Proxy::new(
-                        connection,
-                        NAME,
-                        path,
-                        "org.freedesktop.NetworkManager.Device",
-                    )
-                    .await?;
+                    let device = zbus::proxy::Builder::<Proxy<'_>>::new(connection)
+                        .destination(NAME)?
+                        .path(path)?
+                        .interface("org.freedesktop.NetworkManager.Device")?
+                        .cache_properties(zbus::proxy::CacheProperties::No)
+                        .build()
+                        .await?;
                     result.ethernet = Some(device.get_property("Interface").await?);
                 }
             }

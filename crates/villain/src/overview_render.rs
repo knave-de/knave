@@ -62,6 +62,7 @@ fn log_slow_total(path: &'static str, started: Option<Instant>, elements: usize)
 smithay::backend::renderer::element::render_elements! {
     pub OverviewRenderElement<=GlesRenderer>;
     Night=smithay::backend::renderer::gles::element::TextureShaderElement,
+    Color=crate::color_pipeline::SharedShaderElement,
     Mirror=smithay::backend::renderer::element::texture::TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>,
     Cursor=CursorRenderElement,
     Overlay=smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<GlesRenderer>,

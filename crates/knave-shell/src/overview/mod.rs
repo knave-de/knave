@@ -84,6 +84,7 @@ pub struct Overview {
     workspace: Option<WorkspaceId>,
     scene: Scene,
     display: DisplayList,
+    bar_commands: Vec<knave_ui::DisplayCommand>,
     targets: HashMap<ElementId, Target>,
     dock_hit_regions: Vec<(knave_ui::Rect, String)>,
     dock_context: Option<(String, [f32; 2])>,
@@ -141,7 +142,7 @@ impl Overview {
         }
     }
     fn status_bar_component(&self, width: f32) -> StatusBar {
-        let mut bar = StatusBar::with_config(
+        StatusBar::with_config_and_policy(
             0,
             width,
             self.bar_height(),
@@ -153,13 +154,12 @@ impl Overview {
             knave_shell_ui::status_bar::CurrentWorkspace::Focused,
             self.system_status,
             &self.bar_config,
-        );
-        bar.set_user_policy(
-            self.scene.theme_policy(),
-            self.scene.user_theme_stylesheet(),
+            Some((
+                self.scene.theme_policy(),
+                self.scene.user_theme_stylesheet(),
+            )),
         )
-        .expect("selected shell theme stylesheet is valid");
-        bar
+        .expect("selected shell theme stylesheet is valid")
     }
     pub fn new() -> Self {
         Self::with_theme(knave_ui::toolkit::Theme::Dark)
@@ -171,6 +171,7 @@ impl Overview {
             .expect("bundled shell theme stylesheet is valid");
         Self {
             display: DisplayList::default(),
+            bar_commands: Vec::new(),
             snapshot: None,
             notifications: None,
             bar_config: Default::default(),
@@ -681,6 +682,26 @@ impl Overview {
                     scene.event(Input::PointerMove(p));
                 }
                 self.scene = scene;
+                let mut bar_commands = self.status_bar_component(self.size[0]).display.commands;
+                if self.bottom_bar() {
+                    use knave_ui::DisplayCommand::*;
+                    let offset_y = self.bar_y();
+                    for command in &mut bar_commands {
+                        match command {
+                            Shape { bounds, clip, .. }
+                            | Text { bounds, clip, .. }
+                            | RichText { bounds, clip, .. }
+                            | Image { bounds, clip, .. } => {
+                                bounds.y += offset_y;
+                                if let Some(rect) = clip {
+                                    rect.y += offset_y;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                self.bar_commands = bar_commands;
             }
             Err(error) => {
                 self.error = Some(error.to_string());
@@ -1170,25 +1191,9 @@ impl Application for Overview {
             self.rebuild(text);
         }
         self.display = self.scene.display_list(size, text).clone();
-        let mut commands = self.status_bar_component(size[0]).display.commands;
-        if self.bottom_bar() {
-            use knave_ui::DisplayCommand::*;
-            for command in &mut commands {
-                match command {
-                    Shape { bounds, clip, .. }
-                    | Text { bounds, clip, .. }
-                    | RichText { bounds, clip, .. }
-                    | Image { bounds, clip, .. } => {
-                        bounds.y += self.bar_y();
-                        if let Some(rect) = clip {
-                            rect.y += self.bar_y();
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        self.display.commands.extend(commands);
+        self.display
+            .commands
+            .extend(self.bar_commands.iter().cloned());
         self.display.clear_color = knave_ui::Color::rgba(0, 0, 0, 0);
         &self.display
     }

@@ -1531,9 +1531,6 @@ impl Villain {
         let Some(index) = self.workspace_for_window(window) else {
             return;
         };
-        let Some((app_id, title)) = window_identity(window) else {
-            return;
-        };
         let Some(position) = self.workspaces[index]
             .windows
             .iter()
@@ -1541,9 +1538,13 @@ impl Villain {
         else {
             return;
         };
+        // Skip before locking/cloning app_id and title on every subsequent commit.
         if self.workspaces[index].windows[position].initial_rules_applied {
             return;
         }
+        let Some((app_id, title)) = window_identity(window) else {
+            return;
+        };
         self.workspaces[index].windows[position].initial_rules_applied = true;
 
         let actions = self.config.window_rules.for_window(&app_id, &title);

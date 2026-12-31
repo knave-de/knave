@@ -9,20 +9,35 @@ use smithay::reexports::input::{
 
 /// Case-insensitive glob match supporting `*` (any run) and `?` (one character).
 pub fn matches(pattern: &str, name: &str) -> bool {
-    let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
-    let name: Vec<char> = name.to_lowercase().chars().collect();
+    let pattern: Vec<char> = pattern.chars().flat_map(char::to_lowercase).collect();
+    let name: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
     glob(&pattern, &name)
 }
 
 fn glob(pattern: &[char], name: &[char]) -> bool {
-    match pattern.split_first() {
-        None => name.is_empty(),
-        Some(('*', rest)) => (0..=name.len()).any(|skip| glob(rest, &name[skip..])),
-        Some(('?', rest)) => matches!(name.split_first(), Some((_, tail)) if glob(rest, tail)),
-        Some((head, rest)) => {
-            matches!(name.split_first(), Some((ch, tail)) if ch == head && glob(rest, tail))
+    let (mut p, mut n) = (0usize, 0usize);
+    let mut star_p: Option<usize> = None;
+    let mut star_n = 0usize;
+    while n < name.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[n]) {
+            p += 1;
+            n += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star_p = Some(p);
+            star_n = n;
+            p += 1;
+        } else if let Some(sp) = star_p {
+            p = sp + 1;
+            star_n += 1;
+            n = star_n;
+        } else {
+            return false;
         }
     }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
 }
 
 /// libinput exposes tapping only on touchpads, so a tap-capable device is
@@ -242,6 +257,16 @@ mod tests {
         assert!(!matches("*Mouse", "AT Translated Set 2 keyboard"));
         assert!(!matches("", "not empty"));
         assert!(!matches("Tou?hpad", "Touhpad"));
+    }
+
+    #[test]
+    fn pathological_wildcards_finish_quickly() {
+        let pattern = "*a*a*a*a*a*a*a*a*b";
+        let input = "a".repeat(60);
+        let started = std::time::Instant::now();
+        assert!(!matches(pattern, &input));
+        assert!(matches(pattern, &format!("{input}b")));
+        assert!(started.elapsed() < std::time::Duration::from_millis(50));
     }
 
     #[test]

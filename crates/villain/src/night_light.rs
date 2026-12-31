@@ -47,8 +47,8 @@ struct NightSlot {
 pub struct NightLight {
     pub temperature: Option<u16>,
     program: Option<GlesTexProgram>,
-    // One reusable offscreen target and frame cache per simultaneously rendered output.
-    cache: [Option<NightSlot>; 2],
+    // One reusable offscreen target and frame cache per rendered output.
+    cache: Vec<Option<NightSlot>>,
 }
 
 impl NightLight {
@@ -59,12 +59,12 @@ impl NightLight {
         self.temperature = temperature;
         if temperature.is_none() {
             // Release offscreen targets immediately when Night Light is turned off.
-            self.cache = Default::default();
+            self.cache.clear();
         }
         Ok(())
     }
 
-    /// `slot` selects the output's reusable offscreen target; it must be below two.
+    /// `slot` selects the output's reusable offscreen target.
     pub fn apply(
         &mut self,
         slot: usize,
@@ -87,12 +87,15 @@ impl NightLight {
                 (
                     e.id().clone(),
                     e.current_commit(),
-                    e.geometry(Scale::from(1.0)),
+                    e.geometry(Scale::from(output_scale)),
                     e.alpha().to_bits(),
                 )
             })
             .collect();
 
+        if self.cache.len() <= slot {
+            self.cache.resize_with(slot + 1, || None);
+        }
         let slot_entry = &mut self.cache[slot];
         let target_matches = slot_entry.as_ref().is_some_and(|entry| {
             entry.pixels == pixels && entry.output_scale.to_bits() == output_scale.to_bits()
@@ -405,8 +408,18 @@ mod tests {
                 .unwrap();
         assert_close(sample_rgba(&mut renderer, &mut frame5, 4, 4), gains(2500));
 
-        // Disabling drops the cached target immediately.
+        // Frame 6: third output (slot 2) grows dynamically without panicking.
+        let out6 = night
+            .apply(2, &mut renderer, small, 1.0, vec![left_el()])
+            .unwrap();
+        assert_eq!(night.cache.len(), 3);
+        let mut frame6 =
+            crate::appearance::render::render_night_texture(&mut renderer, small_phys, 1.0, &out6)
+                .unwrap();
+        assert_close(sample_rgba(&mut renderer, &mut frame6, 4, 4), gains(2500));
+
+        // Disabling drops all cached targets immediately.
         night.set(None).unwrap();
-        assert!(night.cache.iter().all(Option::is_none));
+        assert!(night.cache.is_empty());
     }
 }

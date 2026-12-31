@@ -26,9 +26,12 @@ struct Localized {
     rank: usize,
     value: String,
 }
-fn offer(slot: &mut Option<Localized>, rank: usize, value: String) {
+fn offer(slot: &mut Option<Localized>, rank: usize, make: impl FnOnce() -> String) {
     if slot.as_ref().is_none_or(|current| rank < current.rank) {
-        *slot = Some(Localized { rank, value });
+        *slot = Some(Localized {
+            rank,
+            value: make(),
+        });
     }
 }
 
@@ -69,10 +72,10 @@ pub(crate) fn parse(text: &str, locales: &[String]) -> Entry {
         };
         let value = value.trim();
         match key {
-            "Name" => offer(&mut name, rank, unescape(value)),
-            "GenericName" => offer(&mut generic, rank, unescape(value)),
-            "Comment" => offer(&mut comment, rank, unescape(value)),
-            "Keywords" => offer(&mut keywords, rank, value.to_owned()),
+            "Name" => offer(&mut name, rank, || unescape(value)),
+            "GenericName" => offer(&mut generic, rank, || unescape(value)),
+            "Comment" => offer(&mut comment, rank, || unescape(value)),
+            "Keywords" => offer(&mut keywords, rank, || value.to_owned()),
             _ if locale.is_some() => {}
             "Type" => entry.is_application = value == "Application",
             "Exec" => entry.exec = unescape(value),
