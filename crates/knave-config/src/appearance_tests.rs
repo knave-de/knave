@@ -197,15 +197,12 @@ fn shipped_appearance_examples_validate() {
 #[test]
 fn appearance_helpers_report_effective_theme_and_contrast() {
     let mut appearance = AppearanceConfig::default();
-    assert_eq!(appearance.theme, Theme::System);
     assert_eq!(appearance.effective_theme(), Theme::Dark);
     assert!(!appearance.high_contrast());
     appearance.theme = Theme::Light;
     appearance.contrast = ContrastPreference::High;
     assert_eq!(appearance.effective_theme(), Theme::Light);
     assert!(appearance.high_contrast());
-    appearance.theme = Theme::Dark;
-    assert_eq!(appearance.effective_theme(), Theme::Dark);
 }
 
 #[test]

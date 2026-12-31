@@ -6,7 +6,7 @@ fn usage() -> &'static str {
     "usage:
   knave version
   knave session start|check
-  knave config path|init|check|print
+  knave config path|init|check|migrate|print
   knave update [--check]
   knave lock
   knave reload
@@ -90,6 +90,26 @@ fn run(args: &[String]) -> Result<(), String> {
             "check" => {
                 let document = checked_config()?;
                 println!("valid {}", document.path().display());
+            }
+            "migrate" => {
+                let files = ConfigDocument::migrate().map_err(|e| e.to_string())?;
+                if files.is_empty() {
+                    println!("configuration is up to date");
+                }
+                let mut failures = Vec::new();
+                for file in files {
+                    match file {
+                        Ok(file) => println!(
+                            "updated {}: {}",
+                            file.path.display(),
+                            file.changes.join("; ")
+                        ),
+                        Err(error) => failures.push(error.to_string()),
+                    }
+                }
+                if !failures.is_empty() {
+                    return Err(failures.join("\n"));
+                }
             }
             "print" => print!(
                 "{}",

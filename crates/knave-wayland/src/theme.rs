@@ -130,12 +130,12 @@ mod tests {
         fs::write(theme.join("light.css"), ":root { --accent: #abcdef; }").unwrap();
         fs::write(
             &config,
-            "[appearance.theme]\ntheme = \"custom\"\nmode = \"system\"\n",
+            "[appearance.theme]\ntheme = \"custom\"\nmode = \"dark\"\n",
         )
         .unwrap();
-        let system = Selection::at(&config, &base).unwrap();
-        assert_eq!(system.policy.scheme, Theme::Dark);
-        assert_eq!(system.css, css);
+        let dark = Selection::at(&config, &base).unwrap();
+        assert_eq!(dark.policy.scheme, Theme::Dark);
+        assert_eq!(dark.css, css);
         fs::write(
             &config,
             "[appearance.theme]\ntheme = \"custom\"\nmode = \"light\"\ncontrast = \"high\"\nchroma = \"monochrome\"\n",

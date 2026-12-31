@@ -74,10 +74,32 @@ pub enum SessionError {
     Process(String),
 }
 
+/// Update configuration files from an earlier release. Login is the one place
+/// that reaches every user of every kind of install. A failure is not fatal:
+/// startup recovery handles a file that is still rejected.
+fn migrate_configuration() {
+    match ConfigDocument::migrate() {
+        Ok(files) => {
+            for file in files {
+                match file {
+                    Ok(file) => eprintln!(
+                        "knave-session: updated {}: {}",
+                        file.path.display(),
+                        file.changes.join("; ")
+                    ),
+                    Err(error) => eprintln!("knave-session: configuration migration: {error}"),
+                }
+            }
+        }
+        Err(error) => eprintln!("knave-session: configuration migration: {error}"),
+    }
+}
+
 /// Load the canonical configuration and run the desktop session.
 pub fn run_default(
     direct_device: impl FnOnce(&SessionBackend) -> Option<PathBuf>,
 ) -> Result<(), SessionError> {
+    migrate_configuration();
     let document =
         ConfigDocument::for_startup().map_err(|error| SessionError::Process(error.to_string()))?;
     let executable =
